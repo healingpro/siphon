@@ -14,64 +14,133 @@ priv fn show_minimized() -> bool needs { Mac } {
     !Mac.kind(value, Mac.class_named(c"NSNumber")) || Mac.boolean(value)
 }
 
-priv fn ax_flag(element: Obj, name: str) -> bool needs { Mac } {
-    let .Some(value) = ax(element, name) else { return false }
+priv fn ax_flag_read(element: Obj, name: str, deadline: f64, mut busy: bool) -> bool needs { Mac, Ax } {
+    let .Some(value) = ax_read(element, name, deadline, mut busy) else { return false }
     Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.boolean(value)
 }
 
 // None means the app isn't answering. Each further question would also wait for
 // the timeout. NSRunningApplication can report a stale value, so ask AX.
-priv fn hidden_state(owner: Obj) -> Option<bool> needs { Mac } {
-    let raw: u64 = 0
-    let error = Mac.attribute(owner, ns("AXHidden"), mut raw)
-    if error == -25204 { return .None } // kAXErrorCannotComplete
-    if error != 0 || raw == 0 { return .Some(false) }
-    .Some(Mac.boolean(Mac.later(Obj { raw })))
+priv fn hidden_state(owner: Obj) -> Option<bool> needs { Mac, Ax } {
+    let busy = false
+    let value = ax_flag_read(owner, "AXHidden", 0.0, mut busy)
+    if busy { return .None }
+    .Some(value)
 }
 
 // A sheet or popover can hold focus, so fall back to the window behind it.
-priv fn focused_window(owner: Obj) -> Option<Obj> needs { Mac } {
+priv fn read_focused_window(owner: Obj, deadline: f64, mut busy: bool) -> Option<Obj> needs { Mac, Ax } {
     let names = ["AXFocusedWindow", "AXMainWindow"]
     for name in names {
-        let .Some(window) = ax(owner, name) else { continue }
-        if attr_is(window, "AXRole", "AXWindow") { return .Some(window) }
+        let .Some(window) = ax_read(owner, name, deadline, mut busy) else {
+            if busy { return .None }
+            continue
+        }
+        let ok = ax_is(window, "AXRole", "AXWindow", deadline, mut busy)
+        let _ = Ax.timeout(window, 0.0)
+        if ok { return .Some(window) }
+        if busy { return .None }
     }
     .None
 }
 
+priv fn focused_window(owner: Obj) -> Option<Obj> needs { Mac, Ax } {
+    let busy = false
+    read_focused_window(owner, Ax.clock() + 0.1, mut busy)
+}
+
+// A minimized window can have more children or tabs than fit in one tick.
+priv struct TabBar {
+    children: Option<Obj> = .None
+    child: u64 = 0
+    found_group: bool = false
+    items: Option<Obj> = .None
+    item: u64 = 0
+    needs_title: bool = false
+    titles: Vec<Obj> = []
+}
+
+priv fn release_bar(move bar: TabBar) needs { Mac } {
+    if bar.children is .Some(children) { Mac.release(children) }
+    if bar.items is .Some(items) { Mac.release(items) }
+    for title in bar.titles { Mac.release(title) }
+}
+
 // Titles of the unselected tabs in a native tab bar. None means no tab bar.
-priv fn background_tabs(window: Obj) -> Option<Vec<Obj>> needs { Mac } {
-    let .Some(children) = ax(window, "AXChildren") else { return .None }
-    for i in 0..Mac.count(children) {
-        let child = Mac.at(children, i)
-        if !attr_is(child, "AXRole", "AXTabGroup") { continue }
-        // Panes inside a window have the same role. Only a tab bar is this short.
-        if bounds(child).h > 60.0 { continue }
-        let titles: Vec<Obj> = []
-        if ax(child, "AXTabs") is .Some(tabs) {
-            for j in 0..Mac.count(tabs) {
-                let tab = Mac.at(tabs, j)
-                if !ax_flag(tab, "AXValue") { titles.push(ax(tab, "AXTitle") ?? ns("")) }
+priv fn background_tabs(mut bar: TabBar, window: Obj, deadline: f64, mut busy: bool) -> Option<Vec<Obj>> needs { Mac, Ax } {
+    defer { let _ = Ax.timeout(window, 0.0) }
+    if bar.children.is_none() {
+        let .Some(children) = ax_read(window, "AXChildren", deadline, mut busy) else { return .None }
+        bar.children = .Some(Mac.retain(children))
+    }
+    let .Some(children) = bar.children else { return .None }
+    while !bar.found_group && bar.child < Mac.count(children) {
+        let child = Mac.at(children, bar.child)
+        defer { let _ = Ax.timeout(child, 0.0) }
+        if ax_is(child, "AXRole", "AXTabGroup", deadline, mut busy) {
+            // Panes inside a window have the same role. Only a tab bar is this short.
+            let frame = ax_bounds(child, deadline, mut busy)
+            if busy { return .None }
+            if frame.h <= 60.0 {
+                bar.found_group = true
+                break
             }
         }
-        return .Some(titles)
+        if busy { return .None }
+        bar.child += 1
     }
-    .None
+    if !bar.found_group { return .None }
+    if bar.items.is_none() {
+        let group = Mac.at(children, bar.child)
+        defer { let _ = Ax.timeout(group, 0.0) }
+        let .Some(items) = ax_read(group, "AXTabs", deadline, mut busy) else {
+            if busy { return .None }
+            return .Some([])
+        }
+        bar.items = .Some(Mac.retain(items))
+    }
+    let .Some(items) = bar.items else { return .None }
+    while bar.item < Mac.count(items) {
+        let tab = Mac.at(items, bar.item)
+        defer { let _ = Ax.timeout(tab, 0.0) }
+        if !bar.needs_title {
+            let selected = ax_flag_read(tab, "AXValue", deadline, mut busy)
+            if busy { return .None }
+            bar.needs_title = !selected
+        }
+        if bar.needs_title {
+            let title = ax_read(tab, "AXTitle", deadline, mut busy) ?? ns("")
+            if busy { return .None }
+            bar.titles.push(Mac.retain(title))
+            bar.needs_title = false
+        }
+        bar.item += 1
+    }
+    .Some(std.mem.take(mut bar.titles))
 }
 
 // AX lists one window per tab group until the group is minimized, then lists
 // every tab. A background tab has no tab bar of its own, shares the selected
 // tab's frame and is named in its tab bar. Keep anything that doesn't match.
-priv fn group_tabs(windows: Vec<Window>) -> Vec<Window> needs { Mac } {
-    let tabs: Vec<Option<Vec<Obj>>> = []
-    for window in windows {
-        let minimized: Option<Obj> = if window.status == .Minimized { window.element } else { .None }
-        tabs.push(if minimized is .Some(element) { background_tabs(element) } else { .Some([]) })
+priv fn group_tabs(mut scan: Scan, deadline: f64, mut busy: bool) -> Vec<Window> needs { Mac, Ax } {
+    // Each finished window contributes one entry, including those without a bar.
+    while !busy && scan.tabs.len() < scan.found.len() {
+        let window = scan.found[scan.tabs.len()]
+        if window.status == .Minimized && window.element is .Some(element) {
+            let titles = background_tabs(mut scan.bar, element, deadline, mut busy)
+            if busy { break }
+            scan.tabs.push(move titles)
+            release_bar(std.mem.replace(mut scan.bar, move TabBar {}))
+        } else { scan.tabs.push(.Some([])) }
     }
+    if busy { return scan.found.clone() }
+    // Claim from a copy so the scan owns every retained title until cleanup,
+    // even if applying the completed result is deferred for a mouse press.
+    let tabs = scan.tabs.clone()
     let kept: Vec<Window> = []
-    for i in 0..windows.len() {
-        let window = windows[i]
-        if tabs[i].is_some() || !claim_tab(window, windows, mut tabs) { kept.push(window) }
+    for i in 0..scan.found.len() {
+        let window = scan.found[i]
+        if tabs[i].is_some() || !claim_tab(window, scan.found, mut tabs) { kept.push(window.clone()) }
     }
     kept
 }
@@ -108,8 +177,7 @@ priv fn position(recent: Vec<Focus>, element: Option<Obj>, id: u32) -> u64 needs
 }
 
 // Newest first. Entries are retained and may outlive their windows, so cap them.
-priv fn remember(mut recent: Vec<Focus>, element: Obj) needs { Mac, Private } {
-    let id = window_id(element)
+priv fn remember_id(mut recent: Vec<Focus>, element: Obj, id: u32) needs { Mac } {
     let i = position(recent, .Some(element), id)
     if i == 0 && recent.len() > 0 { return }
     let kept = if i < recent.len() { recent.remove(i) ?? Focus { element, id } }
@@ -118,33 +186,131 @@ priv fn remember(mut recent: Vec<Focus>, element: Obj) needs { Mac, Private } {
     if recent.len() > 128 { Mac.release((recent.pop() ?? kept).element) }
 }
 
-// Windows never seen focused come last. Those on this Space keep their AX order.
-priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private } {
-    let found: Vec<Window> = []
-    let pid = Mac.pid(application)
-    let owner = Mac.later(Mac.ax_app(pid))
-    let _ = Mac.timeout(owner, 0.2)
-    let answer = hidden_state(owner)
-    let hidden = answer ?? false
-    let focused: Option<Obj> = if answer.is_some() && Mac.active(application) { focused_window(owner) } else { .None }
-    let server = server()
-    let spaces: Vec<Space> = if server is .Some(s) { all_spaces(s) } else { [] }
-    let listed: Option<Obj> = if answer.is_some() { ax(owner, "AXWindows") } else { .None }
-    if listed is .Some(windows) {
-        for i in 0..Mac.count(windows) {
-            let element = Mac.at(windows, i)
-            if !attr_is(element, "AXRole", "AXWindow") { continue }
-            let frame = bounds(element)
-            if frame.w <= 0.0 || frame.h <= 0.0 { continue }
-            let status: Status = if ax_flag(element, "AXMinimized") { .Minimized } else if hidden { .Hidden } else { .Open }
-            if status == .Minimized && !minimized { continue }
-            let active = if focused is .Some(window) { Mac.equal(window, element) } else { false }
-            let id = window_id(element)
-            let spot = if server is .Some(s) && id != 0 { locate(s, spaces, id) ?? NOWHERE } else { NOWHERE }
-            found.push(Window { element: .Some(element), id, title: ax(element, "AXTitle") ?? ns(""), frame, status, active, spot })
+priv fn remember(mut recent: Vec<Focus>, element: Obj) needs { Mac, Private } {
+    remember_id(mut recent, element, window_id(element))
+}
+
+priv struct WindowList {
+    windows: Vec<Window>
+    complete: bool
+}
+
+// One window needs six AX replies. Keep intermediate values even when a
+// single window takes longer to answer than the entire tick budget.
+@derive(Copy)
+priv struct Entry {
+    role_checked: bool = false
+    frame: Option<Rect> = .None
+    status: Option<Status> = .None
+    id: Option<u32> = .None
+}
+
+priv struct Scan {
+    hidden: Option<bool> = .None
+    focus_checked: bool = false
+    focused: Option<Obj> = .None
+    ax_windows: Option<Obj> = .None
+    next_index: u64 = 0
+    entry: Entry = Entry {}
+    found: Vec<Window> = []
+    bar: TabBar = TabBar {}
+    tabs: Vec<Option<Vec<Obj>>> = []
+}
+
+priv fn release_scan(move scan: Scan) needs { Mac } {
+    if scan.ax_windows is .Some(listed) { Mac.release(listed) }
+    if scan.focused is .Some(focused) { Mac.release(focused) }
+    for window in scan.found {
+        if window.element is .Some(element) { Mac.release(element) }
+        Mac.release(window.title)
+    }
+    release_bar(move scan.bar)
+    for bar in scan.tabs {
+        if bar is .Some(titles) {
+            for title in titles { Mac.release(title) }
         }
     }
-    let result = group_tabs(found)
+}
+
+priv fn read_header(mut scan: Scan, application: Obj, deadline: f64, mut busy: bool) needs { Mac, Ax } {
+    if scan.ax_windows.is_some() { return }
+    let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
+    defer { let _ = Ax.timeout(owner, 0.0) }
+    if scan.hidden.is_none() {
+        let hidden = ax_flag_read(owner, "AXHidden", deadline, mut busy)
+        if busy { return }
+        scan.hidden = .Some(hidden)
+    }
+    if !scan.focus_checked {
+        if Mac.active(application) {
+            if read_focused_window(owner, deadline, mut busy) is .Some(window) {
+                scan.focused = .Some(Mac.retain(window))
+            }
+            if busy { return }
+        }
+        scan.focus_checked = true
+    }
+    if ax_read(owner, "AXWindows", deadline, mut busy) is .Some(windows) {
+        scan.ax_windows = .Some(Mac.retain(windows))
+    }
+}
+
+priv fn read_window_entry(mut entry: Entry, element: Obj, hidden: bool, minimized: bool, focused: Option<Obj>,
+                          server: Option<Server>, spaces: Vec<Space>, deadline: f64,
+                          mut busy: bool) -> Option<Window> needs { Mac, Private, Ax } {
+    // Reset per-element timeout to global default so retained elements don't carry a stale timeout into raise_window.
+    defer { let _ = Ax.timeout(element, 0.0) }
+    if !entry.role_checked {
+        if !ax_is(element, "AXRole", "AXWindow", deadline, mut busy) { return .None }
+        entry.role_checked = true
+    }
+    if entry.frame.is_none() {
+        let frame = ax_bounds(element, deadline, mut busy)
+        if busy || frame.w <= 0.0 || frame.h <= 0.0 { return .None }
+        entry.frame = .Some(frame)
+    }
+    if entry.status.is_none() {
+        let is_min = ax_flag_read(element, "AXMinimized", deadline, mut busy)
+        if busy { return .None }
+        entry.status = .Some(if is_min { .Minimized } else if hidden { .Hidden } else { .Open })
+    }
+    let status = entry.status ?? .Open
+    if status == .Minimized && !minimized { return .None }
+    if entry.id.is_none() {
+        let id = read_window_id(element, deadline, mut busy)
+        if busy { return .None }
+        entry.id = .Some(id)
+    }
+    let id = entry.id ?? 0
+    let title = ax_read(element, "AXTitle", deadline, mut busy) ?? ns("")
+    if busy { return .None }
+    let active = if focused is .Some(window) { Mac.equal(window, element) } else { false }
+    let spot = if server is .Some(s) && id != 0 { locate(s, spaces, id) ?? NOWHERE } else { NOWHERE }
+    .Some(Window { element: .Some(Mac.retain(element)), id, title: Mac.retain(title),
+                   frame: entry.frame ?? EMPTY, status, active, spot })
+}
+
+// Windows never seen focused come last. Those on this Space keep their AX order.
+priv fn scan_windows(mut scan: Scan, application: Obj, recent: Vec<Focus>, minimized: bool,
+                     here_only: bool, budget: f64) -> WindowList needs { Mac, Private, Ax } {
+    let pid = Mac.pid(application)
+    let deadline = if budget > 0.0 { Ax.clock() + budget } else { 0.0 }
+    let busy = false
+    read_header(mut scan, application, deadline, mut busy)
+    let hidden = scan.hidden ?? false
+    let server = server()
+    let spaces: Vec<Space> = if server is .Some(s) { all_spaces(s) } else { [] }
+    if scan.ax_windows is .Some(windows) {
+        while scan.next_index < Mac.count(windows) {
+            let element = Mac.at(windows, scan.next_index)
+            let entry = read_window_entry(mut scan.entry, element, hidden, minimized, scan.focused, server, spaces, deadline, mut busy)
+            if busy { break }
+            if entry is .Some(w) { scan.found.push(move w) }
+            scan.next_index += 1
+            scan.entry = Entry {}
+        }
+    }
+    let result = group_tabs(mut scan, deadline, mut busy)
     if server is .Some(s) && !here_only {
         for window in distant_windows(s, spaces, pid, hidden) {
             if result.find_index({ known => known.id == window.id }).is_none() { result.push(window.clone()) }
@@ -156,7 +322,19 @@ priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here
         for i in 0..result.len() { result[i].spot = NOWHERE }
     }
     result.sort_by_key { window => position(recent, window.element, window.id) }
-    result
+    WindowList { windows: move result, complete: !busy }
+}
+
+// A single pass returns objects from the caller's current autorelease pool.
+priv fn read_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool, budget: f64) -> WindowList needs { Mac, Private, Ax } {
+    let scan = Scan {}
+    let listed = scan_windows(mut scan, application, recent, minimized, here_only, budget)
+    release_scan(move scan)
+    listed
+}
+
+priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private, Ax } {
+    read_windows(application, recent, minimized, here_only, 0.2).windows
 }
 
 // Follows keyboard focus in the frontmost app. Only one app is watched at a time.
@@ -170,19 +348,27 @@ priv struct Watch {
 @c_fn("siphon_focus_changed")
 pub fn focus_changed(_observer: u64, _element: u64, _name: u64, context: u64) {
     provide { std.Unsafe } {
-        provide { Mac, Private } {
+        provide { Mac, Private, LiveAx } {
             let _ = std.hot.try_with_box_mut<App, ()>(context) { state => note_focus(mut state) }
         }
     }
 }
 
-priv fn note_focus(mut state: App) needs { Mac, Private } {
+priv fn note_focus(mut state: App) needs { Mac, Private, Ax } {
     if state.watch.pid == 0 { return }
     let owner = Mac.later(Mac.ax_app(state.watch.pid))
-    let _ = Mac.timeout(owner, 0.08)
-    state.watch.missed = hidden_state(owner).is_none()
-    if state.watch.missed { return }
-    if focused_window(owner) is .Some(window) { remember(mut state.recent, window) }
+    let deadline = Ax.clock() + 0.08
+    let busy = false
+    let _ = ax_flag_read(owner, "AXHidden", deadline, mut busy)
+    let focused: Option<Obj> = if !busy { read_focused_window(owner, deadline, mut busy) } else { .None }
+    if focused is .Some(window) {
+        let id = read_window_id(window, deadline, mut busy)
+        let _ = Ax.timeout(window, 0.0)
+        state.watch.missed = busy
+        if !busy { remember_id(mut state.recent, window, id) }
+        return
+    }
+    state.watch.missed = busy
 }
 
 priv fn unfollow(mut state: App) needs { Mac } {
@@ -193,7 +379,7 @@ priv fn unfollow(mut state: App) needs { Mac } {
     Mac.cf_release(observer)
 }
 
-priv fn follow(mut state: App) needs { Mac, Private } {
+priv fn follow(mut state: App) needs { Mac, Private, Ax } {
     let .Some(front) = Mac.frontmost(workspace()) else { return }
     let pid = Mac.pid(front)
     if state.trusted && pid == state.watch.pid {

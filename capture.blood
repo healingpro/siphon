@@ -37,13 +37,16 @@ priv fn match_window(tile: Tile, windows: Obj, pid: i32) -> Option<Obj> needs { 
 priv fn deliver(token: u64, generation: u64, index: u64, kept: u64) needs { Mac, objc.BlockSys } {
     let task = Mac.task() {
         defer Mac.cf_release(kept)
-        let _ = std.hot.try_with_box<App, ()>(token) { state =>
+        let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
             if state.generation != generation { return }
-            let .Some(preview) = state.preview else { return }
-            if index >= preview.tiles.len() { return }
-            let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
-            Mac.image(preview.tiles[index].image, thumbnail)
-            Mac.release(thumbnail)
+            let .Some(preview) = std.mem.take(mut state.preview) else { return }
+            if index < preview.tiles.len() {
+                let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
+                Mac.image(preview.tiles[index].image, thumbnail)
+                Mac.release(thumbnail)
+                preview.tiles[index].captured = true
+            }
+            state.preview = .Some(move preview)
         }
     }
     Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
@@ -93,7 +96,7 @@ priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
                 let windows = Mac.windows(kept)
                 let pid = Mac.pid(preview.application)
                 for i in 0..preview.tiles.len() {
-                    if !preview.tiles[i].here { continue }
+                    if !preview.tiles[i].here || preview.tiles[i].captured { continue }
                     if match_window(preview.tiles[i], windows, pid) is .Some(window) {
                         capture_image(token, generation, i, window)
                     }

@@ -30,21 +30,30 @@ priv struct Layout {
     frame: Rect, gap: Rect, columns: u64, tile_w: f64, tile_h: f64, grid_h: f64
 }
 
-priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -> Option<Layout> {
-    if count == 0 { return .None }
+@derive(Copy)
+priv struct Bounds { edge: Edge, left: f64, right: f64, bottom: f64, top: f64 }
+
+priv fn dock_bounds(icon: Rect, screen: Rect, visible: Rect, zoom: f64) -> Bounds {
     let edge = edge_for(icon, screen)
     // A zero-delay preview can open before the icon has finished growing.
     let pad = 6.0 + std.f64.max(0.0, zoom - std.f64.min(icon.w, icon.h))
     let left = visible.x + 8.0
     let right = visible.x + visible.w - 8.0
     let bottom = visible.y + 8.0
+    let top = visible.y + visible.h - 8.0
     match edge {
         .Left => left = std.f64.max(left, icon.x + icon.w + pad)
         .Right => right = std.f64.min(right, icon.x - pad)
         .Bottom => bottom = std.f64.max(bottom, icon.y + icon.h + pad)
     }
-    let width = right - left
-    let height = visible.y + visible.h - 8.0 - bottom
+    Bounds { edge, left, right, bottom, top }
+}
+
+priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -> Option<Layout> {
+    if count == 0 { return .None }
+    let b = dock_bounds(icon, screen, visible, zoom)
+    let width = b.right - b.left
+    let height = b.top - b.bottom
     if width < 160.0 || height < 120.0 { return .None }
     let columns = std.num.min(count, std.num.max(1, ((width - 16.0) / 232.0).to_u64()))
     let rows = (count + columns - 1) / columns
@@ -54,20 +63,59 @@ priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -
     let w = columns.to_f64() * tile_w + 16.0
     let h = std.f64.min(grid_h + 48.0, height)
     let mid = center(icon)
-    let x = match edge {
-        .Left => left
-        .Right => right - w
-        .Bottom => std.f64.max(left, std.f64.min(mid.x - w / 2.0, right - w))
+    let x = match b.edge {
+        .Left => b.left
+        .Right => b.right - w
+        .Bottom => std.f64.max(b.left, std.f64.min(mid.x - w / 2.0, b.right - w))
     }
-    let y = if edge == .Bottom { bottom } else {
-        std.f64.max(bottom, std.f64.min(mid.y - h / 2.0, bottom + height - h))
+    let y = if b.edge == .Bottom { b.bottom } else {
+        std.f64.max(b.bottom, std.f64.min(mid.y - h / 2.0, b.top - h))
     }
     let frame = rect(x.round(), y.round(), w, h)
     // AX can stop reporting a hit just inside the icon's visible boundary.
-    let gap = match edge {
+    let gap = match b.edge {
         .Bottom => rect(icon.x, mid.y, icon.w, frame.y - mid.y)
         .Left => rect(mid.x, icon.y, frame.x - mid.x, icon.h)
         .Right => rect(frame.x + w, icon.y, mid.x - frame.x - w, icon.h)
     }
     .Some(Layout { frame, gap, columns, tile_w, tile_h, grid_h })
+}
+
+priv fn max_scroll(g: Layout) -> f64 {
+    std.f64.max(0.0, g.grid_h - (g.frame.h - 48.0))
+}
+
+priv fn target_scroll(g: Layout, index: u64, pinned: Rect) -> f64 {
+    // A bottom-Dock panel can grow upward before the grid starts scrolling.
+    let desired_vis_y = g.frame.y + g.frame.h - 40.0 - (pinned.y + pinned.h)
+    let row = (index / g.columns).to_f64()
+    std.f64.max(0.0, std.f64.min(row * g.tile_h - desired_vis_y, max_scroll(g)))
+}
+
+priv fn tile_rect_at(g: Layout, index: u64, scroll_y: f64) -> Rect {
+    let col = (index % g.columns).to_f64()
+    let row = (index / g.columns).to_f64()
+    rect(g.frame.x + 8.0 + col * g.tile_w,
+         g.frame.y + g.frame.h - 40.0 - (row + 1.0) * g.tile_h + scroll_y,
+         g.tile_w, g.tile_h)
+}
+
+priv fn tile_rect(g: Layout, index: u64) -> Rect { tile_rect_at(g, index, 0.0) }
+
+// Keep a hovered tile at its previous screen position when the panel resizes,
+// without detaching from the Dock or leaving the visible display area.
+priv fn anchored_layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64,
+                        pinned: Rect, index: u64, scroll_y: f64) -> Option<Layout> {
+    let .Some(g) = layout(icon, screen, visible, zoom, count) else { return .None }
+    let b = dock_bounds(icon, screen, visible, zoom)
+    let col = (index % g.columns).to_f64()
+    let row = (index / g.columns).to_f64()
+    let x = if b.edge == .Bottom {
+        std.f64.max(b.left, std.f64.min(pinned.x - 8.0 - col * g.tile_w, b.right - g.frame.w)).round()
+    } else { g.frame.x }
+    let y = if b.edge == .Bottom { g.frame.y } else {
+        std.f64.max(b.bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h - scroll_y + 40.0 - g.frame.h, b.top - g.frame.h)).round()
+    }
+    let frame = rect(x, y, g.frame.w, g.frame.h)
+    .Some(Layout { frame, ..move g })
 }

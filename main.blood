@@ -31,6 +31,7 @@ priv struct App {
     jump: Option<Jump> = .None
     jump_end: JumpEnd = .Arrived
     watch: Watch = Watch {}
+    pending: Option<Pending> = .None
     preview: Option<Preview> = .None
     highlight: Option<u64> = .None
 }
@@ -44,7 +45,7 @@ priv fn launch_settings(mut state: App, at_login: bool) needs { Mac } {
     if !Mac.visible(state.menu.status) && !at_login { show_settings(mut state) }
 }
 
-priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Private, objc.BlockSys } {
+priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Private, Ax, objc.BlockSys } {
     if selector == Mac.sel(c"tick:") { tick(mut state) }
     else if selector == Mac.sel(c"refresh:") { refresh(mut state) }
     else if selector == Mac.sel(c"appActivated:") { follow(mut state) }
@@ -96,7 +97,7 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
 @c_fn("siphon_handle")
 pub fn handle(delegate: Obj, selector: u64, sender: u64) {
     provide { std.Unsafe } {
-        provide { Mac, Private, objc.BlockSys } {
+        provide { Mac, Private, LiveAx, objc.BlockSys } {
             // Nested delegate notifications can arrive synchronously during AppKit calls.
             let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
                 dispatch(mut state, selector, sender)

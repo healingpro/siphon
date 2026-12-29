@@ -49,6 +49,10 @@ priv extern service Mac {
     @objc("visibleFrame") fn visible_frame(obj: Obj) -> Rect
     @objc("mouseLocation") fn mouse(obj: Obj) -> Point
     @objc("pressedMouseButtons") fn buttons(obj: Obj) -> u64
+    @objc("currentEvent") fn app_event(obj: Obj) -> Option<Obj>
+    @objc("window") fn event_window(obj: Obj) -> Option<Obj>
+    @objc("type") fn event_type(obj: Obj) -> u64
+    @objc("timestamp") fn event_time(obj: Obj) -> f64
     @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(obj: Obj, delay: f64, target: Obj, sel: u64, info: u64, repeats: bool) -> Obj
     @c_symbol("siphon_handle") fn handler() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
     @c_symbol("siphon_reopen") fn reopen() -> std.ffi.CFn<fn(Obj, u64, Obj, bool) -> bool>
@@ -130,6 +134,7 @@ priv extern service Mac {
     @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(obj: Obj, move frame: Rect, style: u64, backing: u64, deferred: bool) -> Obj
     @objc("initWithFrame:") fn init_frame(obj: Obj, move frame: Rect) -> Obj
     @objc("setFrame:") fn set_frame(obj: Obj, move frame: Rect)
+    @objc("setFrame:display:") fn set_window_frame(obj: Obj, move frame: Rect, display: bool)
     @objc("setReleasedWhenClosed:") fn release_on_close(obj: Obj, value: bool)
     @objc("setContentView:") fn content(obj: Obj, view: Obj)
     @objc("contentView") fn content_view(obj: Obj) -> Obj
@@ -140,6 +145,7 @@ priv extern service Mac {
     @objc("setOpaque:") fn opaque(obj: Obj, value: bool)
     @objc("setBackgroundColor:") fn background(obj: Obj, color: u64)
     @objc("setHasShadow:") fn shadow(obj: Obj, value: bool)
+    @objc("invalidateShadow") fn invalidate_shadow(obj: Obj)
     @objc("clearColor") fn clear(obj: Obj) -> Obj
     @objc("controlAccentColor") fn accent(obj: Obj) -> Obj
     @objc("colorWithAlphaComponent:") fn alpha(obj: Obj, value: f64) -> Obj
@@ -176,6 +182,8 @@ priv extern service Mac {
     @objc("scrollRectToVisible:") fn reveal(obj: Obj, move area: Rect) -> bool
     @objc("setScrollerStyle:") fn scroller(obj: Obj, n: i64)
     @objc("setDocumentView:") fn document(obj: Obj, view: Obj)
+    @objc("documentVisibleRect") fn doc_visible(obj: Obj) -> Rect
+    @objc("scrollPoint:") fn scroll_point(obj: Obj, move point: Point)
     @objc("setImage:") fn image(obj: Obj, value: Obj)
     @objc("setImageScaling:") fn scaling(obj: Obj, n: u64)
     @objc("labelWithString:") fn label(obj: Obj, text: Obj) -> Obj
@@ -195,6 +203,7 @@ priv extern service Mac {
     @objc("isVisible") fn visible(obj: Obj) -> bool
     @objc("convertPointFromScreen:") fn from_screen(obj: Obj, move point: Point) -> Point
     @objc("convertPoint:fromView:") fn from_view(obj: Obj, move point: Point, view: u64) -> Point
+    @objc("convertPoint:toView:") fn to_view(obj: Obj, move point: Point, view: u64) -> Point
     @objc("bounds") fn bounds(obj: Obj) -> Rect
     @objc("hitTest:") fn hit_test(obj: Obj, move point: Point) -> Option<Obj>
     @objc("performClick:") fn click(obj: Obj, sender: u64)
