@@ -128,13 +128,14 @@ jobs:
           swiftc "$RUNNER_TEMP/w.swift" -o "$RUNNER_TEMP/w"
           P="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
           defaults read "$P" || true
-          reset() { defaults delete "$P" || true; rm -f "$P"; killall cfprefsd replayd || true; sleep 2; }
+          # replayd keeps approvals in memory and saves them when it exits normally.
+          reset() { killall -9 replayd || true; rm -f "$P"; killall -9 cfprefsd || true; sleep 1; rm -f "$P"; ls -la "$(dirname "$P")" || true; }
           echo "== before"; "$RUNNER_TEMP/w"
           reset; make test-dock > /dev/null 2>&1 || true
           echo "== after ScreenCaptureKit"; "$RUNNER_TEMP/w"; defaults read "$P" || true
           screencapture -x probe-kit.png
           killall UserNotificationCenter || true
-          reset; make test-spaces 2>&1 | grep -E "passed|Failed|Clicks|Full-screen" || true
+          reset; make test-spaces 2>&1 | grep -E "passed|Failed|Clicks|Full-screen|DIAG" || true
           echo "== after window server"; "$RUNNER_TEMP/w"; defaults read "$P" || true
           screencapture -x probe-server.png
 
