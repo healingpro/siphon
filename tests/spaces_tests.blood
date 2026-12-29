@@ -1,5 +1,16 @@
 namespace siphon
 
+test "capture helpers are excluded without dropping standalone panels or documents" {
+    // WindowServer values from a streamed window and its child on macOS 15.
+    let tags: u64 = 0x20000001000c2080
+    assert attached_helper(125, tags, [187, 125], false)
+    assert attached_helper(125, tags, [187], true)
+    assert !attached_helper(125, tags, [187], false)
+    assert !attached_helper(0, tags, [187, 125], false)
+    assert !attached_helper(0, 0x300000100482001, [187, 125], false)
+    assert !attached_helper(125, 0x300000100482001, [187, 125], false)
+}
+
 test "a window's Space comes from the Spaces it is on" {
     let spaces: Vec<Space> = [
         Space { id: 3, place: .Desktop(1), current: true },

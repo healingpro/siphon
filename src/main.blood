@@ -27,6 +27,10 @@ priv struct App {
     reveal: u64 = 0
     generation: u64 = 0
     worker: Obj
+    cache: Obj
+    captures: Obj
+    warm: Vec<Warm> = []
+    peek: Option<Peek> = .None
     recent: Vec<Focus> = []
     jump: Option<Jump> = .None
     jump_end: JumpEnd = .Arrived
@@ -47,6 +51,7 @@ priv fn launch_settings(mut state: App, at_login: bool) needs { Mac } {
 
 priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Private, Ax, objc.BlockSys } {
     if selector == Mac.sel(c"tick:") { tick(mut state) }
+    else if selector == Mac.sel(c"expireStreams:") { expire(mut state, now()) }
     else if selector == Mac.sel(c"refresh:") { refresh(mut state) }
     else if selector == Mac.sel(c"appActivated:") { follow(mut state) }
     else if selector == Mac.sel(c"applicationDidFinishLaunching:") {
@@ -59,7 +64,7 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         let _ = Mac.timer(timers, 2.0, state.delegate, Mac.sel(c"refresh:"), 0, true)
         let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
     } else if selector == Mac.sel(c"applicationWillTerminate:") {
-        dismiss(mut state)
+        let _ = shutdown_captures(mut state)
         end_jump(mut state, .Replaced)
         unfollow(mut state)
     } else if selector == Mac.sel(c"showSettings:") {
@@ -80,6 +85,12 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
             Mac.save_integer(defaults(), Mac.integer(Obj { raw: sender }), delay_key(s.hover.control.raw == sender))
             refresh_delays(s)
         }
+        else if selector == Mac.sel(c"changeCapture:") {
+            save_capture(s, Obj { raw: sender })
+            dismiss(mut state)
+            flush_captures(mut state)
+            state.hover = Hover {}
+        }
         else if selector == Mac.sel(c"toggleMinimized:") {
             Mac.save_integer(defaults(), Mac.get_state(s.minimized.control), minimized_key())
         }
@@ -89,6 +100,8 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         else if selector == Mac.sel(c"menuNeedsUpdate:") { fill_exclusions(Obj { raw: sender }, state.delegate) }
         else if selector == Mac.sel(c"toggleExcluded:") {
             if Mac.represented(Obj { raw: sender }) is .Some(bundle) { toggle_excluded(bundle) }
+            dismiss(mut state)
+            flush_captures(mut state)
             refresh_windows(s)
         }
     }
@@ -115,25 +128,33 @@ pub fn reopen(delegate: Obj, _sel: u64, _app: Obj, _visible: bool) -> bool {
 }
 
 priv fn new_delegate() -> Obj needs { Mac } {
+    delegate_with_output(Mac.sample_handler())
+}
+
+priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> ()>) -> Obj needs { Mac } {
     register_grid()
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
-        c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:",
+        c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
         c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
-        c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
+        c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
     ]
     for name in selectors {
         let _ = Mac.method(cls, Mac.sel(name), Mac.handler().raw(), c"v@:@")
     }
     let _ = Mac.method(cls, Mac.sel(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.reopen().raw(), c"B@:@B")
+    let _ = Mac.method(cls, Mac.sel(c"stream:didOutputSampleBuffer:ofType:"), output.raw(), c"v@:@^{opaqueCMSampleBuffer=}q")
+    let _ = Mac.method(cls, Mac.sel(c"stream:didStopWithError:"), Mac.stop_handler().raw(), c"v@:@@")
     Mac.register(cls)
     let delegate = Mac.new(cls)
     let system = Mac.system()
     let _ = Mac.timeout(system, 0.08)
     let worker = create(c"NSOperationQueue")
     Mac.serial(worker, 1)
-    let state = std.hot.box_new(move App { delegate, system, worker, menu: menu(delegate) })
+    let cache = create(c"NSCache")
+    Mac.limit(cache, 32)
+    let state = std.hot.box_new(move App { delegate, system, worker, cache, captures: Mac.group_create(), menu: menu(delegate) })
     Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
     delegate
 }

@@ -32,75 +32,382 @@ priv fn match_window(tile: Tile, windows: Obj, pid: i32) -> Option<Obj> needs { 
     .None
 }
 
-// Only raw, explicitly retained results cross queues. Access App and
-// its views exclusively on the main queue, after checking the generation.
-priv fn deliver(token: u64, generation: u64, index: u64, kept: u64) needs { Mac, objc.BlockSys } {
-    let task = Mac.task() {
-        defer Mac.cf_release(kept)
-        let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
-            if state.generation != generation { return }
-            let .Some(preview) = std.mem.take(mut state.preview) else { return }
-            if index < preview.tiles.len() {
-                let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
-                Mac.image(preview.tiles[index].image, thumbnail)
-                Mac.release(thumbnail)
-                preview.tiles[index].captured = true
-            }
-            state.preview = .Some(move preview)
+// A stream belongs to exactly one tile or the idle list. Never
+// repoint a stream at another window: its queued frames can outlive the view.
+@derive(Copy)
+priv struct Warm {
+    stream: Obj, source: Obj, application: Obj, id: u32, until: f64
+}
+
+priv fn cache_key(application: Obj, id: u32) -> Obj needs { Mac } {
+    number((std.num.max(0, Mac.pid(application)).to_u64() << 32) | id.to_u64())
+}
+
+// Keep the stream alive until replayd has torn down its frame queues.
+priv fn finish_stream(stream: Obj, group: Obj) needs { Mac, objc.BlockSys } {
+    let kept = Mac.retain(stream)
+    let finished = Mac.stream_completion() { _ =>
+        Mac.release(kept)
+        Mac.group_leave(group)
+    }
+    Mac.stop_stream(stream, finished)
+    objc.release(move finished)
+}
+
+priv fn stop(delegate: Obj, stream: Obj) needs { Mac, objc.BlockSys } {
+    let _ = Mac.remove_output(stream, delegate, 0, 0)
+    Mac.associate(stream, Mac.sel(c"siphonStopped"), flag(true), 1)
+    // If startup is still pending, its completion owns the stop instead.
+    if Mac.associated(stream, Mac.sel(c"siphonStarted")) is .Some(group) {
+        finish_stream(stream, group)
+    }
+    Mac.release(stream)
+}
+
+priv fn retire(delegate: Obj, item: Warm) needs { Mac, objc.BlockSys } {
+    stop(delegate, item.stream)
+    Mac.release(item.application)
+    Mac.release(item.source)
+}
+
+priv fn expire(mut state: App, time: f64) needs { Mac, objc.BlockSys } {
+    let i: u64 = 0
+    while i < state.warm.len() {
+        let item = state.warm[i]
+        if time >= item.until || Mac.terminated(item.application) {
+            retire(state.delegate, item)
+            let _ = state.warm.remove(i) ?? item
+        } else { i += 1 }
+    }
+}
+
+priv fn flush_captures(mut state: App) needs { Mac, objc.BlockSys } {
+    for item in state.warm { retire(state.delegate, item) }
+    state.warm.clear()
+    Mac.empty_cache(state.cache)
+}
+
+// Only process exit needs to wait. Keep the run loop available to callbacks
+// and bound the wait in case the capture service has stopped responding.
+priv fn shutdown_captures(mut state: App) -> bool needs { Mac, objc.BlockSys } {
+    dismiss(mut state)
+    flush_captures(mut state)
+    let deadline = now() + 4.0
+    while Mac.group_wait(state.captures, 0) != 0 {
+        if now() >= deadline { return false }
+        Mac.until(Mac.current_loop(Mac.class_named(c"NSRunLoop")), Mac.date(Mac.class_named(c"NSDate"), 0.01))
+    }
+    true
+}
+
+// Losing either permission must invalidate pending deliveries as well as
+// remove retained frames. Icon-only previews can stay open.
+priv fn revoke_capture(mut state: App) needs { Mac, objc.BlockSys } {
+    if state.preview is .Some(p) && p.capture_enabled {
+        dismiss(mut state)
+        state.hover = Hover {}
+    }
+    flush_captures(mut state)
+}
+
+priv fn park(mut state: App) needs { Mac, objc.BlockSys } {
+    close_peek(mut state)
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    let seconds = keep_alive()
+    let until = now() + seconds.to_f64()
+    let previous = state.warm.len()
+    for tile in mut preview.tiles {
+        let .Some(stream) = std.mem.take(mut tile.stream) else { continue }
+        if seconds > 0 && tile.id != 0 && tile.captured && tile.first_frame_deadline == 0.0 && tile.source is .Some(source) {
+            state.warm.push(Warm {
+                stream, source: Mac.retain(source), application: Mac.retain(preview.application), id: tile.id, until
+            })
+        } else { stop(state.delegate, stream) }
+    }
+    state.preview = .Some(move preview)
+    if state.warm.len() == previous { return }
+    // Menu tracking pauses hover ticks. Give each dismissal one deadline
+    // in both modes. Reopened streams have left the idle list by then.
+    let timer = Mac.timer(Mac.class_named(c"NSTimer"), seconds.to_f64(), state.delegate, Mac.sel(c"expireStreams:"), 0, false)
+    Mac.add_timer(Mac.current_loop(Mac.class_named(c"NSRunLoop")), timer, ns("NSEventTrackingRunLoopMode"))
+    // Bound GPU surfaces even when sweeping across several Dock icons.
+    if state.warm.len() > 8 {
+        let excess = state.warm.len() - 8
+        for i in 0..excess { retire(state.delegate, state.warm[i]) }
+        state.warm = state.warm.slice(excess, state.warm.len())
+    }
+}
+
+priv fn fallback(state: App, mut tile: Tile, application: Obj) needs { Mac } {
+    if tile.id != 0 { Mac.remove_key(state.cache, cache_key(application, tile.id)) }
+    tile.captured = false
+    tile.first_frame_deadline = 0.0
+    if Mac.icon(application) is .Some(icon) { Mac.image(tile.image, icon) }
+    else { Mac.clear_image(tile.image, 0) }
+}
+
+// A blank display can resume sending frames on the same stream.
+priv fn unavailable(mut state: App, stream: Obj, ended: bool) needs { Mac, objc.BlockSys } {
+    for i in 0..state.warm.len() {
+        if state.warm[i].stream != stream { continue }
+        let item = state.warm[i]
+        Mac.remove_key(state.cache, cache_key(item.application, item.id))
+        if ended {
+            let _ = state.warm.remove(i) ?? item
+            retire(state.delegate, item)
         }
+        return
+    }
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    for tile in mut preview.tiles {
+        if tile.stream != .Some(stream) { continue }
+        if ended {
+            tile.stream = .None
+            stop(state.delegate, stream)
+        }
+        fallback(state, mut tile, preview.application)
+        break
+    }
+    state.preview = .Some(move preview)
+}
+
+// Start and failure callbacks may run on a framework queue. Retain the
+// stream until the main queue has compared its identity with the live set.
+priv fn report_failure(token: u64, stream: Obj) needs { Mac, objc.BlockSys } {
+    let kept = Mac.retain(stream)
+    let task = Mac.task() {
+        defer Mac.release(kept)
+        let _ = std.hot.try_with_box_mut<App, ()>(token) { state => unavailable(mut state, kept, true) }
     }
     Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
     objc.release(move task)
 }
 
-priv fn capture_image(token: u64, generation: u64, index: u64, window: Obj) needs { Mac, objc.BlockSys } {
+@c_fn("siphon_stopped")
+pub fn stopped(delegate: Obj, _cmd: u64, stream: Obj, _error: u64) {
+    provide { Mac, objc.BlockSys } { report_failure(key(delegate), stream) }
+}
+
+priv fn frame_image(raw: u64) -> Obj needs { Mac } {
+    Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), raw, move Point { x: 0.0, y: 0.0 })
+}
+
+// A late full-resolution frame may arrive during the switch back to
+// thumbnails, even after dismissal. Keep the cache bounded to tile sizes.
+priv fn cache_frame(state: App, application: Obj, id: u32, image: Obj) needs { Mac } {
+    let size = Mac.image_size(image)
+    if id != 0 && size.x <= 216.0 * 3.0 && size.y <= 128.0 * 3.0 {
+        Mac.save(state.cache, image, cache_key(application, id))
+    }
+}
+
+priv fn receive(mut state: App, stream: Obj, image: Obj) needs { Mac } {
+    for item in state.warm {
+        if item.stream == stream {
+            cache_frame(state, item.application, item.id, image)
+            return
+        }
+    }
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    if state.peek is .Some(peek) && preview.tiles[peek.index].stream == .Some(stream) {
+        Mac.image(peek.image, image)
+    }
+    for tile in mut preview.tiles {
+        if tile.stream != .Some(stream) { continue }
+        Mac.image(tile.image, image)
+        tile.captured = true
+        tile.first_frame_deadline = 0.0
+        cache_frame(state, preview.application, tile.id, image)
+        break
+    }
+    state.preview = .Some(move preview)
+}
+
+// A static window may have no updates after the first frame. ScreenCaptureKit
+// identifies image-bearing samples as Started (4) or Complete (0).
+priv fn image_status(status: i64) -> bool { status == 0 || status == 4 }
+
+priv fn sample_status(buffer: u64) -> Option<i64> needs { Mac, std.Unsafe } {
+    let .Some(info) = Mac.attachments(buffer, false) else { return .None }
+    let address = symbol(c"SCStreamFrameInfoStatus")
+    if address == 0 || Mac.count(info) == 0 { return .None }
+    let status = std.ffi.Ptr.from_raw<u64>(address).read()
+    let .Some(value) = Mac.get(Mac.at(info, 0), Obj { raw: status }) else { return .None }
+    .Some(Mac.integer(value))
+}
+
+// SCStream delivers on the main dispatch queue. Never retain the sample
+// buffer past the callback.
+@c_fn("siphon_sample")
+pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
+    provide { Mac, std.Unsafe, objc.BlockSys } {
+        if kind != 0 || buffer == 0 { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let .Some(frame_status) = sample_status(buffer) else { return }
+        if frame_status == 2 { // Blank
+            let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => unavailable(mut state, stream, false) }
+        } else if frame_status == 5 { // Stopped
+            report_failure(key(delegate), stream)
+        }
+        if !image_status(frame_status) { return }
+        let pixels = Mac.pixels(buffer)
+        if pixels == 0 { return }
+        let raw: u64 = 0
+        if Mac.make_image(pixels, 0, mut raw) != 0 || raw == 0 { return }
+        defer Mac.cf_release(raw)
+        let image = frame_image(raw)
+        defer Mac.release(image)
+        let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => receive(mut state, stream, image) }
+    }
+}
+
+priv fn thumbnail_scale(w: f64, h: f64, quality: i64, native: f64) -> f64 {
+    let fit = quality.to_f64() * std.f64.min(216.0 / w, 128.0 / h)
+    std.f64.min(native, fit)
+}
+
+// The macOS 15 runner delivered idle samples at 432 x 169. Align both
+// scaled dimensions to pixel pairs and keep native window pixels exact.
+priv fn stream_dimension(points: f64, scale: f64, native: f64) -> u64 {
+    let pixels = points * scale
+    if scale < native { return std.num.max(1, (pixels / 2.0).round().to_u64()) * 2 }
+    std.num.max(2, pixels.round().to_u64())
+}
+
+priv fn stream_config(frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac } {
+    let native = std.f64.max(1.0, Mac.pixel_scale(filter).to_f64())
+    let scale = if full { native } else { thumbnail_scale(frame.w, frame.h, quality(), native) }
+    let config = create(c"SCStreamConfiguration")
+    Mac.fit(config, true)
+    Mac.width(config, stream_dimension(frame.w, scale, native))
+    Mac.height(config, stream_dimension(frame.h, scale, native))
+    Mac.cursor(config, false)
+    Mac.ignore_shadow(config, true)
+    Mac.depth(config, 3)
+    Mac.interval(config, move MediaTime { value: 1, scale: frame_rate().to_i32(), flags: 1, epoch: 0 })
+    config
+}
+
+// Reconfigure the existing stream so a peek needs no second capture session.
+priv fn resize_stream(stream: Obj, window: Obj, full: bool) needs { Mac } {
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
-    let config = create(c"SCStreamConfiguration")
-    defer Mac.release(config)
-    let scale = std.f64.min(432.0 / frame.w, 256.0 / frame.h)
-    Mac.width(config, std.num.max(2, (frame.w * scale).round().to_u64()))
-    Mac.height(config, std.num.max(2, (frame.h * scale).round().to_u64()))
-    Mac.cursor(config, false)
-    Mac.ignore_shadow(config, true)
-    let done = Mac.completion() { image, error =>
-        if image == 0 || error != 0 { return }
-        deliver(token, generation, index, Mac.cf_retain(image))
-    }
-    Mac.capture(Mac.class_named(c"SCScreenshotManager"), filter, config, done)
-    objc.release(move done)
+    let config = stream_config(frame, filter, full)
+    Mac.configure(stream, config, 0)
+    Mac.release(config)
 }
 
-// ScreenCaptureKit can fail or never answer for a window on another Space. The
-// window server still has its contents, so read those on a background queue.
-priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id: u32) needs { Mac, Private, objc.BlockSys } {
-    let task = Mac.task() {
-        let kept = grab_image(id)
-        if kept != 0 { deliver(token, generation, index, kept) }
+priv fn start_stream(delegate: Obj, group: Obj, window: Obj) -> Option<Obj> needs { Mac, objc.BlockSys } {
+    let frame = Mac.frame(window)
+    let queue = symbol(c"_dispatch_main_q")
+    if frame.w <= 0.0 || frame.h <= 0.0 || queue == 0 { return .None }
+    let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
+    defer Mac.release(filter)
+    let config = stream_config(frame, filter, false)
+    defer Mac.release(config)
+    let .Some(stream) = Mac.init_stream(Mac.alloc(Mac.class_named(c"SCStream")), filter, config, delegate) else { return .None }
+    if !Mac.add_output(stream, delegate, 0, queue, 0) {
+        Mac.release(stream)
+        return .None
     }
-    Mac.enqueue(worker, task)
-    objc.release(move task)
+    let token = key(delegate)
+    let kept = Mac.retain(stream)
+    Mac.group_enter(group)
+    let started = Mac.stream_completion() { error =>
+        let failed = error != 0
+        // Serialize startup with dismissal so exactly one path stops a
+        // successful capture, even when the tile disappears during startup.
+        let task = Mac.task() {
+            defer Mac.release(kept)
+            if failed {
+                Mac.group_leave(group)
+                let _ = std.hot.try_with_box_mut<App, ()>(token) { state => unavailable(mut state, kept, true) }
+            } else if Mac.associated(kept, Mac.sel(c"siphonStopped")).is_some() {
+                finish_stream(kept, group)
+            } else {
+                Mac.associate(kept, Mac.sel(c"siphonStarted"), group, 1)
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
+        objc.release(move task)
+    }
+    Mac.start_stream(stream, started)
+    objc.release(move started)
+    .Some(stream)
+}
+
+priv fn visible_tile(tile: Tile, viewport: Rect) -> bool needs { Mac } {
+    let f = Mac.frame(tile.container)
+    f.y < viewport.y + viewport.h && f.y + f.h > viewport.y
+}
+
+priv fn sync_streams(state: App, mut preview: Preview, time: f64, discovered: bool) needs { Mac, objc.BlockSys } {
+    let viewport = Mac.doc_visible(preview.scroll)
+    if !discovered && preview.viewport == .Some(viewport) { return }
+    for tile in mut preview.tiles {
+        if !visible_tile(tile, viewport) {
+            if tile.stream is .Some(stream) { stop(state.delegate, stream) }
+            tile.stream = .None
+            tile.first_frame_deadline = 0.0
+            continue
+        }
+        if tile.stream.is_some() { continue }
+        // Only time out placeholders while a visible tile awaits capture.
+        // Discovery and scrolling within the same row must not reset the clock.
+        if tile.captured && !visible_tile(tile, preview.viewport ?? EMPTY) {
+            tile.first_frame_deadline = time + 2.5
+        }
+        let .Some(window) = tile.source else { continue }
+        tile.stream = start_stream(state.delegate, state.captures, window)
+        if tile.stream.is_none() { fallback(state, mut tile, preview.application) }
+        else if tile.first_frame_deadline == 0.0 { tile.first_frame_deadline = time + 2.5 }
+    }
+    preview.viewport = .Some(viewport)
+}
+
+priv fn bind_sources(state: App, mut preview: Preview, windows: Obj) needs { Mac, objc.BlockSys } {
+    let pid = Mac.pid(preview.application)
+    for tile in mut preview.tiles {
+        if !tile.here || tile.source.is_some() { continue }
+        if match_window(tile, windows, pid) is .Some(window) {
+            tile.source = .Some(Mac.retain(window))
+        } else { fallback(state, mut tile, preview.application) }
+    }
+    // Two AX windows resolving to the same source are ambiguous. Never
+    // guess which title owns it, even when the frames coincide.
+    let ids = Set.new<u32>()
+    let duplicates = Set.new<u32>()
+    for tile in preview.tiles {
+        let .Some(w) = tile.source else { continue }
+        let id = Mac.window_id(w)
+        if !ids.insert(id) { let _ = duplicates.insert(id) }
+    }
+    for tile in mut preview.tiles {
+        if tile.id != 0 { continue }
+        let .Some(window) = tile.source else { continue }
+        let id = Mac.window_id(window)
+        if duplicates.contains(id) {
+            Mac.release(window)
+            tile.source = .None
+            fallback(state, mut tile, preview.application)
+        }
+    }
+    sync_streams(state, mut preview, now(), true)
 }
 
 priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
     let done = Mac.completion() { content, error =>
-        if content == 0 || error != 0 { return }
-        let kept = Mac.retain(Obj { raw: content })
+        let kept = if content != 0 && error == 0 { Mac.retain(Mac.windows(Obj { raw: content })) } else { create(c"NSArray") }
         let task = Mac.task() {
             defer Mac.release(kept)
-            let _ = std.hot.try_with_box<App, ()>(token) { state =>
+            let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
                 if state.generation != generation { return }
-                let .Some(preview) = state.preview else { return }
-                let windows = Mac.windows(kept)
-                let pid = Mac.pid(preview.application)
-                for i in 0..preview.tiles.len() {
-                    if !preview.tiles[i].here || preview.tiles[i].captured { continue }
-                    if match_window(preview.tiles[i], windows, pid) is .Some(window) {
-                        capture_image(token, generation, i, window)
-                    }
-                }
+                let .Some(preview) = std.mem.take(mut state.preview) else { return }
+                bind_sources(state, mut preview, kept)
+                state.preview = .Some(move preview)
             }
         }
         Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
@@ -108,4 +415,136 @@ priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
     }
     Mac.shareable(Mac.class_named(c"SCShareableContent"), true, false, done)
     objc.release(move done)
+}
+
+// Window-server grabs can be several megabytes each. Downsample on the
+// worker before caching, keeping the original only for the hovered peek.
+priv fn distant_thumbnail(raw: u64, quality: i64) -> u64 needs { Mac } {
+    if raw == 0 { return 0 }
+    let w = Mac.pixel_width(raw).to_f64()
+    let h = Mac.pixel_height(raw).to_f64()
+    if w == 0.0 || h == 0.0 { return 0 }
+    let scale = thumbnail_scale(w, h, quality, 1.0)
+    if scale >= 1.0 { return Mac.cf_retain(raw) }
+    let width = std.num.max(1, (w * scale).round().to_u64())
+    let height = std.num.max(1, (h * scale).round().to_u64())
+    let rgb = Mac.device_rgb()
+    if rgb == 0 { return 0 }
+    defer Mac.cf_release(rgb)
+    // Eight bits per channel, premultiplied alpha last.
+    let context = Mac.bitmap(0, width, height, 8, 0, rgb, 1)
+    if context == 0 { return 0 }
+    defer Mac.cf_release(context)
+    Mac.draw(context, move rect(0.0, 0.0, width.to_f64(), height.to_f64()), raw)
+    Mac.bitmap_image(context)
+}
+
+// ScreenCaptureKit may never answer for another Space. Keep at most one
+// window-server request outstanding per visible tile on a serial worker.
+priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id: u32, full: bool) needs { Mac, Private, objc.BlockSys } {
+    let scale = quality()
+    let task = Mac.task() {
+        let original = grab_image(id, full)
+        let raw = distant_thumbnail(original, scale)
+        let large = if full { original } else { 0 }
+        if !full && original != 0 { Mac.cf_release(original) }
+        let done = Mac.task() {
+            defer { if raw != 0 { Mac.cf_release(raw) } }
+            defer { if large != 0 { Mac.cf_release(large) } }
+            let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
+                if state.generation != generation { return }
+                let .Some(preview) = std.mem.take(mut state.preview) else { return }
+                if index < preview.tiles.len() && preview.tiles[index].id == id && !preview.tiles[index].here {
+                    preview.tiles[index].pending_frame = false
+                    if raw != 0 {
+                        let image = frame_image(raw)
+                        Mac.image(preview.tiles[index].image, image)
+                        preview.tiles[index].captured = true
+                        preview.tiles[index].first_frame_deadline = 0.0
+                        Mac.save(state.cache, image, cache_key(preview.application, id))
+                        if large != 0 && state.peek is .Some(peek) && peek.index == index {
+                            let full_image = frame_image(large)
+                            Mac.image(peek.image, full_image)
+                            Mac.release(full_image)
+                        }
+                        Mac.release(image)
+                    } else { fallback(state, mut preview.tiles[index], preview.application) }
+                }
+                state.preview = .Some(move preview)
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), done)
+        objc.release(move done)
+    }
+    Mac.enqueue(worker, task)
+    objc.release(move task)
+}
+
+priv fn refresh_frames(mut state: App, time: f64) needs { Mac, Private, objc.BlockSys } {
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    if preview.capture_enabled {
+        sync_streams(state, mut preview, time, false)
+        let peek: Option<u64> = if time >= preview.peek_after { state.highlight } else { .None }
+        for i in 0..preview.tiles.len() {
+            if preview.tiles[i].first_frame_deadline > 0.0 && time >= preview.tiles[i].first_frame_deadline {
+                // A successful start can still yield no samples. Release a
+                // silent stream and discard any cached placeholder.
+                if preview.tiles[i].stream is .Some(stream) {
+                    stop(state.delegate, stream)
+                    preview.tiles[i].stream = .None
+                }
+                fallback(state, mut preview.tiles[i], preview.application)
+            }
+            let tile = preview.tiles[i]
+            if tile.here || tile.id == 0 || tile.pending_frame || time < tile.next_frame { continue }
+            if !visible_tile(tile, preview.viewport ?? EMPTY) { continue }
+            preview.tiles[i].pending_frame = true
+            // Unlike streams, the fallback copies a full-size image even
+            // when nothing changed. Cap polling to avoid saturating the worker.
+            preview.tiles[i].next_frame = time + 1.0 / std.num.min(10, frame_rate()).to_f64()
+            capture_distant(state.worker, key(state.delegate), state.generation, i, tile.id, peek == .Some(i))
+        }
+    }
+    state.preview = .Some(move preview)
+    update_peek(mut state, time)
+}
+
+priv fn start_captures(mut state: App) needs { Mac, Private, objc.BlockSys } {
+    if !Mac.recording() { return }
+    let time = now()
+    expire(mut state, time)
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    preview.capture_enabled = true
+    for tile in mut preview.tiles {
+        if tile.id == 0 { continue }
+        if !tile.captured && Mac.get(state.cache, cache_key(preview.application, tile.id)) is .Some(image) {
+            Mac.image(tile.image, image)
+            tile.captured = true
+        }
+        for i in 0..state.warm.len() {
+            let item = state.warm[i]
+            if item.id != tile.id || !Mac.equal(item.application, preview.application) { continue }
+            let _ = state.warm.remove(i) ?? item
+            // The retained SCWindow describes the original size. Rediscover
+            // resized windows and switch capture paths on Space changes.
+            let frame = Mac.frame(item.source)
+            if !tile.here || frame.w != tile.frame.w || frame.h != tile.frame.h {
+                retire(state.delegate, item)
+                break
+            }
+            Mac.release(item.application)
+            tile.source = .Some(item.source)
+            if tile.captured {
+                tile.stream = .Some(item.stream)
+                tile.first_frame_deadline = 0.0
+            } else {
+                // A static window need not emit another sample after eviction.
+                stop(state.delegate, item.stream)
+            }
+            break
+        }
+    }
+    if preview.tiles.any({ t => t.here && t.source.is_none() }) { capture(key(state.delegate), state.generation) }
+    state.preview = .Some(move preview)
+    refresh_frames(mut state, time)
 }

@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1, 2 and 3 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows.
+**Current state.** Phases 1 through 4 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -64,12 +64,12 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** previews update continuously without wasting resources.
 
-- [ ] **Live thumbnails:** previews update while the panel is open, including video.
-- [ ] **Full-size peek:** hovering a thumbnail shows the window at full size without changing focus.
-- [ ] **Thumbnail cache:** captured images are reused for faster display.
-- [ ] **Capture quality:** adjustable.
-- [ ] **Frame rate:** adjustable for live previews.
-- [ ] **Stream keep-alive:** configurable time to retain streams for faster reopening.
+- [x] **Live thumbnails:** previews update while the panel is open, including video.
+- [x] **Full-size peek:** hovering a thumbnail shows the window at full size without changing focus.
+- [x] **Thumbnail cache:** captured images are reused for faster display.
+- [x] **Capture quality:** adjustable.
+- [x] **Frame rate:** adjustable for live previews.
+- [x] **Stream keep-alive:** configurable time to retain streams for faster reopening.
 
 **Done when:** no frame appears under another window's title, streams stop after the keep-alive time, and unavailable images still fall back to app icon and title.
 

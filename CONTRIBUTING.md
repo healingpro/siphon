@@ -15,7 +15,7 @@ If an idea isn't on the roadmap, open an issue to discuss it first. Standalone w
 Fork the repository, clone your fork, and create a branch from `main`. Follow the [build instructions](README.md#build-and-run) for Apple Silicon, macOS 15 or later, Xcode Command Line Tools, Blood, and app permissions.
 
 - Keep the app in [src/](src/) and the test suites in [tests/](tests/). Both use Blood. [timing.blood](src/timing.blood) contains the timing rules and [hover.blood](src/hover.blood) tracks the pointer.
-- See [access.blood](src/access.blood) for Dock detection, [reveal.blood](src/reveal.blood) for auto-hide, [windows.blood](src/windows.blood) for window order and status, [spaces.blood](src/spaces.blood) for other Spaces, [exclude.blood](src/exclude.blood) for excluded apps, [capture.blood](src/capture.blood) for snapshots and [panel.blood](src/panel.blood) for previews. [mac.blood](src/mac.blood) declares the system bindings.
+- See [access.blood](src/access.blood) for Dock detection, [reveal.blood](src/reveal.blood) for auto-hide, [windows.blood](src/windows.blood) for window order and status, [spaces.blood](src/spaces.blood) for other Spaces, [exclude.blood](src/exclude.blood) for excluded apps, [capture.blood](src/capture.blood) for live streams, [peek.blood](src/peek.blood) for full-size hover previews and [panel.blood](src/panel.blood) for previews. [mac.blood](src/mac.blood) declares the system bindings.
 - Run `make test` in a graphical macOS session. It runs Blood tests, checks, and lint, then runs the graphical panel and settings tests. Use `make test-live` for the opt-in pointer checks.
 - Run `blood build` to check the build. For changes to app behavior, use `make run` and repeat the [manual checks](README.md#verify).
 

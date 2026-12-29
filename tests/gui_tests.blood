@@ -39,6 +39,8 @@ test "AppKit integration" {
             Mac.remove_key(defaults(), minimized_key())
             Mac.remove_key(defaults(), space_key())
             Mac.remove_key(defaults(), excluded_key())
+            for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
+            assert quality() == 2 && frame_rate() == 15 && keep_alive() == 2
             assert delay(true) == 250 && delay(false) == 350
             Mac.save_integer(defaults(), -1, delay_key(true))
             Mac.save_integer(defaults(), 1001, delay_key(false))
@@ -63,6 +65,9 @@ test "AppKit integration" {
         assert Mac.integer(s.hover.control) == delay(true).to_i64()
         assert Mac.integer(s.dismissal.control) == delay(false).to_i64()
         if mode == "relaunch" {
+            assert quality() == 3 && frame_rate() == 5 && keep_alive() == 0
+            assert Mac.integer(s.quality.control) == 3 && Mac.integer(s.rate.control) == 5 && Mac.integer(s.keep.control) == 0
+            for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
             assert Mac.get_state(s.hide.control) == 1
             Mac.click(s.hide.control, 0)
             assert Mac.visible(menu.status)
@@ -97,6 +102,20 @@ test "AppKit integration" {
         Mac.set_integer(s.hover.control, 0)
         handle(delegate, Mac.sel(c"changeDelay:"), s.hover.control.raw)
         assert delay(true) == 0 && delay(false) == 750
+        query(s, "capture")
+        assert !Mac.is_hidden(s.quality.control) && !Mac.is_hidden(s.rate.control) && !Mac.is_hidden(s.keep.control)
+        assert Mac.is_hidden(s.dismissal.control)
+        query(s, "frame rate")
+        assert Mac.is_hidden(s.keep.control) && !Mac.is_hidden(s.rate.control)
+        Mac.set_integer(s.rate.control, 5)
+        handle(delegate, Mac.sel(c"changeCapture:"), s.rate.control.raw)
+        query(s, "capture")
+        Mac.set_integer(s.quality.control, 3)
+        handle(delegate, Mac.sel(c"changeCapture:"), s.quality.control.raw)
+        Mac.set_integer(s.keep.control, 0)
+        handle(delegate, Mac.sel(c"changeCapture:"), s.keep.control.raw)
+        assert quality() == 3 && frame_rate() == 5 && keep_alive() == 0
+        assert Mac.contains(Mac.value(s.rate.detail), ns("5 frames"))
         query(s, "windows")
         assert !Mac.is_hidden(s.minimized.control) && !Mac.is_hidden(s.excluded.control)
         assert Mac.is_hidden(s.hover.control) && Mac.is_hidden(s.access.control)

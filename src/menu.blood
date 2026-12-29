@@ -66,10 +66,11 @@ priv fn permissions_page(name: str) needs { Mac } {
     let _ = Mac.open(workspace(), Mac.url(Mac.class_named(c"NSURL"), url))
 }
 
-priv fn refresh(mut state: App) needs { Mac, Private, Ax } {
+priv fn refresh(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     state.trusted = Mac.trusted()
     let recording = Mac.recording()
     let ready = state.trusted && recording
+    if !ready { revoke_capture(mut state) }
     Mac.state(state.menu.access, if state.trusted { 1 } else { 0 })
     Mac.state(state.menu.record, if recording { 1 } else { 0 })
     let button = Mac.status_button(state.menu.status)
