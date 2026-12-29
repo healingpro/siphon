@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   build:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -31,32 +33,48 @@ jobs:
             exit 1
           fi
 
-  # Branch protection requires the exact check name "verify".
+  # Keep the required "verify" check even when the macOS matrix is skipped.
   verify:
-    needs: build
+    needs: [changes, build]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.build.result }}" = success
+      - run: |
+          test "${{ needs.changes.result }}" = success
+          if [[ "${{ needs.changes.outputs.docs_only }}" == true ]]; then
+            test "${{ needs.build.result }}" = skipped
+          else
+            test "${{ needs.build.result }}" = success
+          fi
 
   changes:
     runs-on: ubuntu-latest
     outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
       graphical: ${{ steps.diff.outputs.graphical }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: diff
-        name: Check for graphical test inputs
+        name: Select macOS checks from the full diff
         env:
           # Compare the PR merge commit with its base, or the whole push with its previous tip.
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "No comparison base. Running graphical checks."
+            echo "No comparison base. Running all checks."
             echo "graphical=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Build by default. Check both sides of moves so a source file moved
+          # into a skill still counts as a deletion from the app.
+          if git diff --quiet --no-renames "$BASE" HEAD -- . \
+            ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "graphical=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
