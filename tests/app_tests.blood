@@ -565,6 +565,21 @@ priv fn wait_panel(application: Obj, owner: Obj, title: Obj, phase: str) -> Pane
     fail Problem { what: "no preview named after the fixture's window opened $phase" }
 }
 
+// Closing Settings can bring Preview forward. Put Finder there instead, so the
+// click below has something to change.
+priv fn leave_preview(preview: Obj) needs { Mac } fails { Problem } {
+    let finders = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.finder"))
+    if Mac.count(finders) == 0 { fail Problem { what: "Finder isn't running" } }
+    let finder = Mac.at(finders, 0)
+    let until = now() + 5.0
+    while now() < until {
+        let _ = Mac.activate_app(finder, 0)
+        pump(0.5)
+        if front_pid() == Mac.pid(finder) { return }
+    }
+    if front_pid() == Mac.pid(preview) { fail Problem { what: "Preview stayed in front after Settings closed" } }
+}
+
 priv fn click_at(p: Point) needs { Mac, Pointer } {
     let kinds: Vec<u32> = [1, 2]
     for kind in kinds {
@@ -672,6 +687,7 @@ priv fn denied(bundle: str, token: u64, mut session: Session)
     // The panel's material shows what lies behind it, and the reference had no Settings window there.
     if ax(settings, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
     pump(0.5)
+    leave_preview(preview)?
 
     let owner = Mac.later(Mac.ax_app(pid))
     let _ = Mac.timeout(owner, 2.0)
