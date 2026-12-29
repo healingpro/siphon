@@ -26,6 +26,11 @@ priv struct App {
     hover: Hover = Hover {}
     reveal: u64 = 0
     generation: u64 = 0
+    worker: Obj
+    recent: Vec<Focus> = []
+    jump: Option<Jump> = .None
+    jump_end: JumpEnd = .Arrived
+    watch: Watch = Watch {}
     preview: Option<Preview> = .None
     highlight: Option<u64> = .None
 }
@@ -39,11 +44,14 @@ priv fn launch_settings(mut state: App, at_login: bool) needs { Mac } {
     if !Mac.visible(state.menu.status) && !at_login { show_settings(mut state) }
 }
 
-priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, WindowID, objc.BlockSys } {
+priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Private, objc.BlockSys } {
     if selector == Mac.sel(c"tick:") { tick(mut state) }
     else if selector == Mac.sel(c"refresh:") { refresh(mut state) }
+    else if selector == Mac.sel(c"appActivated:") { follow(mut state) }
     else if selector == Mac.sel(c"applicationDidFinishLaunching:") {
         refresh(mut state)
+        Mac.subscribe(Mac.notifications(workspace()), state.delegate, Mac.sel(c"appActivated:"),
+                      ns("NSWorkspaceDidActivateApplicationNotification"), 0)
         launch_settings(mut state, login_launch())
         if !state.trusted { let _ = request_access() }
         let timers = Mac.class_named(c"NSTimer")
@@ -51,6 +59,8 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Window
         let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
     } else if selector == Mac.sel(c"applicationWillTerminate:") {
         dismiss(mut state)
+        end_jump(mut state, .Replaced)
+        unfollow(mut state)
     } else if selector == Mac.sel(c"showSettings:") {
         show_settings(mut state)
     } else if selector == Mac.sel(c"focus:") {
@@ -69,13 +79,24 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Window
             Mac.save_integer(defaults(), Mac.integer(Obj { raw: sender }), delay_key(s.hover.control.raw == sender))
             refresh_delays(s)
         }
+        else if selector == Mac.sel(c"toggleMinimized:") {
+            Mac.save_integer(defaults(), Mac.get_state(s.minimized.control), minimized_key())
+        }
+        else if selector == Mac.sel(c"toggleSpace:") {
+            Mac.save_integer(defaults(), Mac.get_state(s.space.control), space_key())
+        }
+        else if selector == Mac.sel(c"menuNeedsUpdate:") { fill_exclusions(Obj { raw: sender }, state.delegate) }
+        else if selector == Mac.sel(c"toggleExcluded:") {
+            if Mac.represented(Obj { raw: sender }) is .Some(bundle) { toggle_excluded(bundle) }
+            refresh_windows(s)
+        }
     }
 }
 
 @c_fn("siphon_handle")
 pub fn handle(delegate: Obj, selector: u64, sender: u64) {
     provide { std.Unsafe } {
-        provide { Mac, WindowID, objc.BlockSys } {
+        provide { Mac, Private, objc.BlockSys } {
             // Nested delegate notifications can arrive synchronously during AppKit calls.
             let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
                 dispatch(mut state, selector, sender)
@@ -98,7 +119,8 @@ priv fn new_delegate() -> Obj needs { Mac } {
     let selectors = [
         c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:",
         c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
-        c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:"
+        c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
+        c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
     ]
     for name in selectors {
         let _ = Mac.method(cls, Mac.sel(name), Mac.handler().raw(), c"v@:@")
@@ -108,7 +130,9 @@ priv fn new_delegate() -> Obj needs { Mac } {
     let delegate = Mac.new(cls)
     let system = Mac.system()
     let _ = Mac.timeout(system, 0.08)
-    let state = std.hot.box_new(move App { delegate, system, menu: menu(delegate) })
+    let worker = create(c"NSOperationQueue")
+    Mac.serial(worker, 1)
+    let state = std.hot.box_new(move App { delegate, system, worker, menu: menu(delegate) })
     Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
     delegate
 }

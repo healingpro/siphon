@@ -37,7 +37,7 @@ priv fn register_grid() needs { Mac } {
 
 // AX elements are retained until dismissal. The panel owns all tile views.
 priv struct Tile {
-    element: Obj, title: Obj, frame: Rect, id: u32
+    element: Option<Obj>, title: Obj, frame: Rect, id: u32, here: bool, minimized: bool
     container: Obj, image: Obj, button: Obj
 }
 
@@ -45,8 +45,22 @@ priv struct Preview {
     panel: Obj, application: Obj, gap: Rect, tiles: Vec<Tile>
 }
 
-priv fn tile(delegate: Obj, grid: Obj, element: Obj, icon: Option<Obj>, index: u64,
-             geometry: Layout, window: Rect, id: u32) -> Tile needs { Mac } {
+// Opposite corners, so both fit on the shortest tile.
+priv fn badge(text: str, x: f64, top: f64, right: bool) -> Obj needs { Mac } {
+    let colors = Mac.class_named(c"NSColor")
+    let w = if text.len() > 9 { 84.0 } else { 72.0 }
+    let field = label(ns(text), rect(0.0, 1.0, w, 15.0), 11.0)
+    Mac.alignment(field, 1)
+    Mac.color(field, Mac.white(colors))
+    let pill = view(c"NSView", rect(if right { x - w } else { x }, top - 18.0, w, 18.0))
+    rounded(pill, 9.0)
+    Mac.background(Mac.layer(pill), Mac.cg_color(Mac.alpha(Mac.black(colors), 0.7)))
+    Mac.add(pill, field)
+    pill
+}
+
+priv fn tile(delegate: Obj, grid: Obj, window: Window, icon: Option<Obj>, index: u64,
+             geometry: Layout) -> Tile needs { Mac } {
     let w = geometry.tile_w
     let h = geometry.tile_h
     let x = (index % geometry.columns).to_f64() * w
@@ -56,7 +70,19 @@ priv fn tile(delegate: Obj, grid: Obj, element: Obj, icon: Option<Obj>, index: u
     let image = image_view(rect(8.0, 30.0, w - 16.0, h - 38.0), icon)
     rounded(image, 6.0)
     Mac.add(container, image)
-    let title = ax(element, "AXTitle") ?? ns("")
+    let status = match window.status { .Open => "", .Minimized => "Minimized", .Hidden => "Hidden" }
+    if status.len() > 0 {
+        Mac.opacity(image, 0.5)
+        Mac.add(container, badge(status, 14.0, h - 14.0, false))
+    }
+    let place = place_label(window.spot.place)
+    if place.len() > 0 { Mac.add(container, badge(place, w - 14.0, 54.0, true)) }
+    if window.active {
+        let layer = Mac.layer(container)
+        Mac.border_width(layer, 2.0)
+        Mac.border_color(layer, Mac.cg_color(Mac.accent(Mac.class_named(c"NSColor"))))
+    }
+    let title = window.title
     let text = if Mac.length(title) > 0 { title } else { ns("Window ${index + 1}") }
     let caption = label(text, rect(10.0, 7.0, w - 20.0, 17.0), 12.0)
     Mac.alignment(caption, 2)
@@ -65,16 +91,20 @@ priv fn tile(delegate: Obj, grid: Obj, element: Obj, icon: Option<Obj>, index: u
     let button = view(c"NSButton", rect(0.0, 0.0, w, h))
     Mac.bordered(button, false)
     Mac.transparent(button, true)
+    let details: Vec<str> = [if window.active { "Active window" } else { status }, place]
+    let state = std.text.join(details.filter { s => !s.is_empty() }, ", ")
     Mac.accessibility(button, text)
+    Mac.accessibility_value(button, ns(state))
     Mac.tag(button, index.to_i64())
     Mac.target(button, delegate)
     Mac.action(button, Mac.sel(c"focus:"))
     Mac.add(container, button)
     Mac.add(grid, container)
-    Tile { element: Mac.retain(element), title: Mac.retain(title), frame: window, id, container, image, button }
+    let element: Option<Obj> = if window.element is .Some(value) { .Some(Mac.retain(value)) } else { .None }
+    Tile { element, title: Mac.retain(title), frame: window.frame, id: window.id, here: window.spot.here, minimized: window.status == .Minimized, container, image, button }
 }
 
-priv fn present(delegate: Obj, target: Target, elements: Vec<Obj>, geometry: Layout) -> Preview needs { Mac, WindowID } {
+priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: Layout) -> Preview needs { Mac } {
     let w = geometry.frame.w
     let h = geometry.frame.h
     let application = Mac.retain(target.application)
@@ -102,11 +132,9 @@ priv fn present(delegate: Obj, target: Target, elements: Vec<Obj>, geometry: Lay
     let grid = view(c"SiphonGrid", rect(0.0, 0.0, w - 16.0, geometry.grid_h))
     Mac.document(scroll, grid)
     Mac.add(glass, scroll)
-    let fp = Mac.lookup(-2, c"_AXUIElementGetWindow")
     let tiles: Vec<Tile> = []
-    for i in 0..elements.len() {
-        let element = elements[i]
-        tiles.push(move tile(delegate, grid, element, icon, i, geometry, bounds(element), window_id(fp, element)))
+    for i in 0..windows.len() {
+        tiles.push(move tile(delegate, grid, windows[i], icon, i, geometry))
     }
     Mac.show(panel)
     Preview { panel, application, gap: geometry.gap, tiles }
@@ -134,7 +162,7 @@ priv fn highlight(preview: Preview, mut current: Option<u64>, p: Point) needs { 
 priv fn close_preview(preview: Preview) needs { Mac } {
     Mac.hide(preview.panel, 0)
     for tile in preview.tiles {
-        Mac.release(tile.element)
+        if tile.element is .Some(element) { Mac.release(element) }
         Mac.release(tile.title)
     }
     Mac.release(preview.application)

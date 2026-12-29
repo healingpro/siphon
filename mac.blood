@@ -88,6 +88,28 @@ priv extern service Mac {
     @objc("standardUserDefaults") fn defaults(obj: Obj) -> Obj
     @objc("persistentDomainForName:") fn domain(obj: Obj, name: Obj) -> Option<Obj>
 
+    // Window focus and excluded apps
+    @objc("frontmostApplication") fn frontmost(obj: Obj) -> Option<Obj>
+    @objc("isActive") fn active(obj: Obj) -> bool
+    @objc("notificationCenter") fn notifications(obj: Obj) -> Obj
+    @objc("addObserver:selector:name:object:") fn subscribe(obj: Obj, target: Obj, selector: u64, name: Obj, sender: u64)
+    fn make_observer(pid: i32, callback: std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>, mut result: u64) -> i32 = "AXObserverCreate"
+    fn observe(observer: u64, element: Obj, name: Obj, context: u64) -> i32 = "AXObserverAddNotification"
+    fn observer_source(observer: u64) -> u64 = "AXObserverGetRunLoopSource"
+    @c_symbol("siphon_focus_changed") fn focus_handler() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>
+    @objc("arrayWithObject:") fn array_of(obj: Obj, value: Obj) -> Obj
+    fn window_list(options: u32, relative: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    @objc("bundleIdentifier") fn bundle_id(obj: Obj) -> Option<Obj>
+    @objc("activationPolicy") fn get_policy(obj: Obj) -> i64
+    @objc("stringArrayForKey:") fn strings(obj: Obj, key: Obj) -> Option<Obj>
+    @objc("setObject:forKey:") fn save(obj: Obj, value: Obj, key: Obj)
+    @objc("arrayWithArray:") fn array(obj: Obj, other: Obj) -> Obj
+    @objc("addObject:") fn add_object(obj: Obj, value: Obj)
+    @objc("removeObject:") fn remove_object(obj: Obj, value: Obj)
+    @objc("URLForApplicationWithBundleIdentifier:") fn app_url(obj: Obj, bundle: Obj) -> Option<Obj>
+    @objc("defaultManager") fn file_manager(obj: Obj) -> Obj
+    @objc("displayNameAtPath:") fn display_name(obj: Obj, path: Obj) -> Obj
+
     // Dock event tap
     fn can_post() -> bool = "CGPreflightPostEventAccess"
     fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
@@ -128,6 +150,11 @@ priv extern service Mac {
     @objc("setWantsLayer:") fn wants_layer(obj: Obj, value: bool)
     @objc("layer") fn layer(obj: Obj) -> Obj
     @objc("setCornerRadius:") fn radius(obj: Obj, n: f64)
+    @objc("setBorderWidth:") fn border_width(obj: Obj, n: f64)
+    @objc("setBorderColor:") fn border_color(obj: Obj, color: u64)
+    @objc("setAlphaValue:") fn opacity(obj: Obj, value: f64)
+    @objc("blackColor") fn black(obj: Obj) -> Obj
+    @objc("whiteColor") fn white(obj: Obj) -> Obj
     @objc("setMasksToBounds:") fn masks(obj: Obj, value: bool)
     @objc("setTitle:") fn title(obj: Obj, text: Obj)
     @objc("setTarget:") fn target(obj: Obj, value: Obj)
@@ -135,6 +162,7 @@ priv extern service Mac {
     @objc("setTag:") fn tag(obj: Obj, n: i64)
     @objc("tag") fn get_tag(obj: Obj) -> i64
     @objc("setAccessibilityLabel:") fn accessibility(obj: Obj, text: Obj)
+    @objc("setAccessibilityValue:") fn accessibility_value(obj: Obj, text: Obj)
     @objc("setBordered:") fn bordered(obj: Obj, value: bool)
     @objc("setTransparent:") fn transparent(obj: Obj, value: bool)
     @objc("addSubview:") fn add(obj: Obj, child: Obj)
@@ -144,6 +172,8 @@ priv extern service Mac {
     @objc("isEnabled") fn is_enabled(obj: Obj) -> bool
     @objc("setDrawsBackground:") fn draws_background(obj: Obj, value: bool)
     @objc("setHasVerticalScroller:") fn vertical(obj: Obj, value: bool)
+    @objc("setAutohidesScrollers:") fn hide_scroller(obj: Obj, value: bool)
+    @objc("scrollRectToVisible:") fn reveal(obj: Obj, move area: Rect) -> bool
     @objc("setScrollerStyle:") fn scroller(obj: Obj, n: i64)
     @objc("setDocumentView:") fn document(obj: Obj, view: Obj)
     @objc("setImage:") fn image(obj: Obj, value: Obj)
@@ -176,6 +206,8 @@ priv extern service Mac {
     @objc_block("once") fn completion(f: (u64, u64) -> ()) -> objc.OnceBlock<fn(u64, u64) -> ()>
     @objc_block("once") fn task(f: () -> ()) -> objc.OnceBlock<fn() -> ()>
     @objc("mainQueue") fn main_queue(obj: Obj) -> Obj
+    @objc("setMaxConcurrentOperationCount:") fn serial(obj: Obj, n: i64)
+    @objc("cancelAllOperations") fn cancel_all(obj: Obj)
     @objc("addOperationWithBlock:") fn enqueue(obj: Obj, b: objc.OnceBlock<fn() -> ()>)
     @objc("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:") fn shareable(obj: Obj, exclude: bool, onscreen: bool, b: objc.OnceBlock<fn(u64, u64) -> ()>)
     @objc("windows") fn windows(obj: Obj) -> Obj
@@ -207,6 +239,12 @@ priv extern service Mac {
     @objc("setSubmenu:") fn submenu(obj: Obj, menu: Obj)
     @objc("addItemWithTitle:action:keyEquivalent:") fn item(obj: Obj, title: Obj, selector: u64, shortcut: Obj) -> Obj
     @objc("addItem:") fn add_item(obj: Obj, item: Obj)
+    @objc("removeAllItems") fn clear_menu(obj: Obj)
+    @objc("numberOfItems") fn count_items(obj: Obj) -> i64
+    @objc("itemAtIndex:") fn item_at(obj: Obj, index: i64) -> Obj
+    @objc("setRepresentedObject:") fn represent(obj: Obj, value: Obj)
+    @objc("representedObject") fn represented(obj: Obj) -> Option<Obj>
+    @objc("initWithFrame:pullsDown:") fn init_popup(obj: Obj, move frame: Rect, pulls_down: bool) -> Obj
     @objc("separatorItem") fn separator(obj: Obj) -> Obj
     @objc("setToolTip:") fn tooltip(obj: Obj, value: Obj)
     @objc("setLength:") fn item_length(obj: Obj, value: f64)
@@ -241,6 +279,26 @@ priv extern service Mac {
     @objc("setMessageText:") fn message(obj: Obj, text: Obj)
     @objc("setInformativeText:") fn detail(obj: Obj, text: Obj)
     @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
+
+    // Test windows
+    @objc("isHidden") fn app_hidden(obj: Obj) -> bool
+    @objc("subviews") fn subviews(obj: Obj) -> Obj
+    @objc("addTabViewItem:") fn add_pane(obj: Obj, item: Obj)
+    @objc("setLabel:") fn pane_label(obj: Obj, text: Obj)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(obj: Obj, mask: u64, until: Obj, mode: Obj, dequeue: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send_event(obj: Obj, event: Obj)
+    @objc("propertyList") fn parse(obj: Obj) -> Obj
+    @objc("setAlphaValue:") fn window_alpha(obj: Obj, value: f64)
+    @objc("finishLaunching") fn finish_launching(obj: Obj)
+    @objc("setTabbingMode:") fn tabbing(obj: Obj, mode: i64)
+    @objc("addTabbedWindow:ordered:") fn add_tab(obj: Obj, window: Obj, order: i64)
+    @objc("performMiniaturize:") fn miniaturize(obj: Obj, sender: u64)
+    @objc("hide:") fn hide_app(obj: Obj, sender: u64)
+    @objc("isMiniaturized") fn is_minimized(obj: Obj) -> bool
+    @objc("tab") fn window_tab(obj: Obj) -> Obj
+    @objc("accessibilityValue") fn read_accessibility(obj: Obj) -> Option<Obj>
+    @objc("borderWidth") fn get_border(obj: Obj) -> f64
+    @objc("alphaValue") fn get_opacity(obj: Obj) -> f64
 
     // Run loop
     @objc("currentRunLoop") fn current_loop(obj: Obj) -> Obj

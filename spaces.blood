@@ -1,0 +1,376 @@
+namespace siphon
+
+// Accessibility only lists windows on the current Space. The window server
+// knows about all of them, so ask it for the rest. Every symbol is resolved at
+// run time. If one is missing, previews cover the current Space as before.
+priv extern service Private {
+    @indirect fn read_id(fp: u64, element: Obj, mut result: u32) -> i32
+    @indirect fn connection(fp: u64) -> i32
+    @indirect fn displays(fp: u64, connection: i32) -> Option<Obj>
+    @indirect fn spaces_of(fp: u64, connection: i32, mask: i32, windows: Obj) -> Option<Obj>
+    @indirect fn query(fp: u64, connection: i32, windows: Obj, count: i32) -> Option<Obj>
+    @indirect fn results(fp: u64, query: Obj) -> Option<Obj>
+    @indirect fn advance(fp: u64, rows: Obj) -> bool
+    @indirect fn row_id(fp: u64, rows: Obj) -> u32
+    @indirect fn row_bits(fp: u64, rows: Obj) -> u64
+    @indirect fn grab(fp: u64, connection: i32, mut window: u32, count: i32, options: u32) -> Option<Obj>
+    @indirect fn process(fp: u64, pid: i32, mut serial: u64) -> i32
+    @indirect fn bring_front(fp: u64, mut serial: u64, window: u32, options: u32) -> i32
+    @indirect fn post_record(fp: u64, mut serial: u64, @ptr record: [u8]) -> i32
+}
+
+priv struct Server {
+    connection: i32
+    spaces_of: u64, query: u64, results: u64, advance: u64
+    row_id: u64, parent: u64, tags: u64, attributes: u64
+}
+
+priv fn symbol(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.lookup(-2, name) }
+
+priv fn server() -> Option<Server> needs { Mac, Private } {
+    let connect = symbol(c"SLSMainConnectionID")
+    if connect == 0 { return .None }
+    let s = Server {
+        connection: Private.connection(connect)
+        spaces_of: symbol(c"SLSCopySpacesForWindows")
+        query: symbol(c"SLSWindowQueryWindows")
+        results: symbol(c"SLSWindowQueryResultCopyWindows")
+        advance: symbol(c"SLSWindowIteratorAdvance")
+        row_id: symbol(c"SLSWindowIteratorGetWindowID")
+        parent: symbol(c"SLSWindowIteratorGetParentID")
+        tags: symbol(c"SLSWindowIteratorGetTags")
+        attributes: symbol(c"SLSWindowIteratorGetAttributes")
+    }
+    // Listing a window that can't be identified or clicked is worse than leaving it out.
+    let needed: Vec<u64> = [
+        s.spaces_of, s.query, s.results, s.advance, s.row_id, s.parent, s.tags, s.attributes
+        symbol(c"SLSCopyManagedDisplaySpaces"), symbol(c"_AXUIElementGetWindow"), symbol(c"GetProcessForPID")
+        symbol(c"_SLPSSetFrontProcessWithOptions"), symbol(c"SLPSPostEventRecordTo")
+    ]
+    if needed.contains(0) { return .None }
+    .Some(s)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Place { Unknown, All, Desktop(u64), FullScreen }
+
+@derive(Copy, Eq, Show)
+priv struct Space { id: u64, place: Place, current: bool }
+
+@derive(Copy, Eq, Show)
+priv struct Spot { place: Place, here: bool }
+
+priv const NOWHERE: Spot = Spot { place: .Unknown, here: true }
+
+// Mission Control numbers desktops in order and leaves out full-screen Spaces.
+priv fn all_spaces(s: Server) -> Vec<Space> needs { Mac, Private } {
+    let found: Vec<Space> = []
+    let list = symbol(c"SLSCopyManagedDisplaySpaces")
+    if list == 0 { return found }
+    let .Some(copied) = Private.displays(list, s.connection) else { return found }
+    read_spaces(Mac.later(copied))
+}
+
+priv fn read_spaces(displays: Obj) -> Vec<Space> needs { Mac } {
+    let found: Vec<Space> = []
+    let number: u64 = 0
+    for i in 0..Mac.count(displays) {
+        let display = Mac.at(displays, i)
+        let .Some(spaces) = Mac.get(display, ns("Spaces")) else { continue }
+        let current: u64 = if Mac.get(display, ns("Current Space")) is .Some(space) { space_id(space) } else { 0 }
+        for j in 0..Mac.count(spaces) {
+            let space = Mac.at(spaces, j)
+            let id = space_id(space)
+            if id == 0 { continue }
+            let desktop = if Mac.get(space, ns("type")) is .Some(kind) { Mac.integer(kind) == 0 } else { true }
+            if desktop { number += 1 }
+            found.push(Space { id, place: if desktop { .Desktop(number) } else { .FullScreen }, current: id == current })
+        }
+    }
+    found
+}
+
+priv fn space_id(space: Obj) -> u64 needs { Mac } {
+    let .Some(id) = Mac.get(space, ns("ManagedSpaceID")) else { return 0 }
+    Mac.unsigned(id)
+}
+
+// None means the window is on no Space, which is how background tabs look.
+priv fn spot(ids: Vec<u64>, spaces: Vec<Space>) -> Option<Spot> {
+    let result: Option<Spot> = .None
+    for space in spaces {
+        if !ids.contains(space.id) { continue }
+        if result is .Some(before) {
+            result = .Some(Spot { place: .All, here: before.here || space.current })
+        } else {
+            result = .Some(Spot { place: space.place, here: space.current })
+        }
+    }
+    result
+}
+
+priv fn locate(s: Server, spaces: Vec<Space>, id: u32) -> Option<Spot> needs { Mac, Private } {
+    let one = Mac.array_of(Mac.class_named(c"NSArray"), number(id.to_u64()))
+    let .Some(copied) = Private.spaces_of(s.spaces_of, s.connection, 7, one) else { return .None }
+    let list = Mac.later(copied)
+    let ids: Vec<u64> = [Mac.unsigned(Mac.at(list, i)) for i in 0..Mac.count(list)]
+    spot(ids, spaces)
+}
+
+priv fn place_label(place: Place) -> str {
+    match place {
+        .Unknown => ""
+        .All => "All Desktops"
+        .Desktop(n) => "Desktop $n"
+        .FullScreen => "Full Screen"
+    }
+}
+
+// Open windows have the second attribute bit. A hidden app's windows lose it and
+// gain a tag, which closed windows never have. Sheets have a parent, and helper
+// windows such as toolbars lack the document tag.
+priv const DOCUMENT_TAG: u64 = 1
+priv const HIDDEN_TAG: u64 = 0x8000000000
+priv fn is_previewable(parent: u32, tags: u64, attributes: u64, hidden: bool) -> bool {
+    if parent != 0 || tags & DOCUMENT_TAG == 0 { return false }
+    attributes & 2 != 0 || hidden && tags & HIDDEN_TAG != 0
+}
+
+// The caller owns the result. Any thread may call this.
+priv fn grab_image(id: u32) -> u64 needs { Mac, Private } {
+    let connect = symbol(c"SLSMainConnectionID")
+    let grab = symbol(c"SLSHWCaptureWindowList")
+    if connect == 0 || grab == 0 || id == 0 { return 0 }
+    let window = id
+    // Ignore screen clipping, at one pixel per point.
+    let .Some(images) = Private.grab(grab, Private.connection(connect), mut window, 1, 0xa00) else { return 0 }
+    let image = if Mac.count(images) > 0 { Mac.cf_retain(Mac.at(images, 0).raw) } else { 0 }
+    Mac.release(images)
+    image
+}
+
+priv fn number_at(row: Obj, name: str) -> f64 needs { Mac } {
+    let .Some(value) = Mac.get(row, ns(name)) else { return 0.0 }
+    Mac.double_value(value)
+}
+
+// Windows Accessibility left out because they are on another Space.
+priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -> Vec<Window> needs { Mac, Private } {
+    let found: Vec<Window> = []
+    let .Some(copied) = Mac.window_list(16, 0) else { return found }
+    let list = Mac.later(copied)
+    let rows: Vec<Obj> = []
+    let ids = Mac.autorelease(create(c"NSMutableArray"))
+    for i in 0..Mac.count(list) {
+        let row = Mac.at(list, i)
+        if number_at(row, "kCGWindowOwnerPID") != pid.to_f64() || number_at(row, "kCGWindowLayer") != 0.0 { continue }
+        // Some apps keep an invisible helper window open.
+        if number_at(row, "kCGWindowAlpha") == 0.0 { continue }
+        let .Some(id) = Mac.get(row, ns("kCGWindowNumber")) else { continue }
+        rows.push(row)
+        Mac.add_object(ids, id)
+    }
+    if rows.is_empty() { return found }
+    let .Some(query) = Private.query(s.query, s.connection, ids, rows.len().to_i32()) else { return found }
+    let .Some(results) = Private.results(s.results, Mac.later(query)) else { return found }
+    let cursor = Mac.later(results)
+    let real: Vec<u32> = []
+    while Private.advance(s.advance, cursor) {
+        let parent = Private.row_id(s.parent, cursor)
+        let tags = Private.row_bits(s.tags, cursor)
+        if is_previewable(parent, tags, Private.row_bits(s.attributes, cursor), hidden) {
+            real.push(Private.row_id(s.row_id, cursor))
+        }
+    }
+    for row in rows {
+        let id = number_at(row, "kCGWindowNumber").to_u32()
+        if !real.contains(id) { continue }
+        let .Some(spot) = locate(s, spaces, id) else { continue }
+        if spot.here { continue }
+        let .Some(area) = Mac.get(row, ns("kCGWindowBounds")) else { continue }
+        let frame = rect(number_at(area, "X"), number_at(area, "Y"), number_at(area, "Width"), number_at(area, "Height"))
+        if frame.w < 100.0 || frame.h < 50.0 { continue }
+        let title = Mac.get(row, ns("kCGWindowName")) ?? ns("")
+        let status: Status = if hidden { .Hidden } else { .Open }
+        found.push(Window { element: .None, id, title, frame, status, active: false, spot })
+    }
+    found
+}
+
+// A click on a window from another Space finishes over the next few ticks.
+@derive(Copy)
+priv struct Jump {
+    application: Obj, id: u32, until: f64
+    // The app in front when the window was clicked.
+    from: i32
+    step: Step = .Resign, retry: f64 = 0.0, settled: f64 = 0.0
+    // Don't ask the app anything before this time.
+    pause: f64 = 0.0
+    // The last lookup found the window on no Space.
+    lost: bool = false
+}
+
+// Why the last jump stopped.
+@derive(Copy, Eq, Show)
+priv enum JumpEnd { Arrived, Replaced, Quit, MovedOn, Closed, Expired, Refused }
+
+@derive(Copy, Eq, Show)
+priv enum Step { Resign, Key, Raise }
+
+priv fn event_record(kind: u8, id: u32) -> Vec<u8> {
+    let record: Vec<u8> = Vec.filled(0xf8, 0)
+    record[0x04] = 0xf8
+    record[0x08] = kind
+    record.put_u32_le(0x3c, id)
+    record
+}
+
+// An app that is already active keeps its key window until told to give it up.
+// It ignores the new window if that arrives in the same instant.
+priv fn change_key(pid: i32, id: u32, gain: bool) needs { Mac, Private } {
+    let find = symbol(c"GetProcessForPID")
+    let post = symbol(c"SLPSPostEventRecordTo")
+    let serial: u64 = 0
+    if find == 0 || post == 0 || Private.process(find, pid, mut serial) != 0 { return }
+    let record = event_record(0x0d, id)
+    record[0x8a] = if gain { 1 } else { 2 }
+    let _ = Private.post_record(post, mut serial, record)
+}
+
+// Make the window key inside its app. Accessibility then reports it as the
+// focused window, even from another Space, and raising it switches there.
+priv fn make_key(pid: i32, id: u32) -> bool needs { Mac, Private } {
+    let find = symbol(c"GetProcessForPID")
+    let bring = symbol(c"_SLPSSetFrontProcessWithOptions")
+    let post = symbol(c"SLPSPostEventRecordTo")
+    if find == 0 || bring == 0 || post == 0 { return false }
+    let serial: u64 = 0
+    if Private.process(find, pid, mut serial) != 0 { return false }
+    if Private.bring_front(bring, mut serial, id, 0x200) != 0 { return false }
+    // A click at no particular point: button down, then up.
+    let clicks: Vec<u8> = [1, 2]
+    for kind in clicks {
+        let record = event_record(kind, id)
+        record[0x3a] = 0x10
+        for i in 0x20..0x30 { record[i] = 0xff }
+        let _ = Private.post_record(post, mut serial, record)
+    }
+    true
+}
+
+priv fn start_jump(mut state: App, application: Obj, id: u32) needs { Mac } {
+    end_jump(mut state, .Replaced)
+    let _ = Mac.unhide(application)
+    state.jump = .Some(Jump { application: Mac.retain(application), id, until: now() + 2.5, from: front_pid() })
+}
+
+priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
+    let .Some(jump) = state.jump else { return }
+    Mac.release(jump.application)
+    state.jump = .None
+    state.jump_end = why
+}
+
+// The user clicked or switched to another app. While Spaces change, macOS can
+// bring another app forward by itself, so don't count that.
+priv fn moved_on(jump: Jump) -> bool needs { Mac } {
+    let front = front_pid()
+    let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from
+    switched || Mac.buttons(Mac.class_named(c"NSEvent")) != 0
+}
+
+// The window can't be reached, so settle for its app unless another took over.
+priv fn give_up(mut state: App, jump: Jump, why: JumpEnd) needs { Mac } {
+    let front = front_pid()
+    if front == jump.from || front == 0 { let _ = Mac.activate_app(jump.application, 0) }
+    end_jump(mut state, why)
+}
+
+priv fn front_pid() -> i32 needs { Mac } {
+    let .Some(front) = Mac.frontmost(workspace()) else { return 0 }
+    Mac.pid(front)
+}
+
+// None once the window closes.
+priv fn find_window(id: u32) -> Option<Spot> needs { Mac, Private } {
+    let .Some(s) = server() else { return .None }
+    locate(s, all_spaces(s), id)
+}
+
+// macOS ignores these requests while it is unhiding an app or sliding between
+// Spaces, so check that the window arrived and ask again if it didn't.
+priv fn continue_jump(mut state: App) needs { Mac, Private } {
+    let .Some(jump) = state.jump else { return }
+    if Mac.terminated(jump.application) {
+        end_jump(mut state, .Quit)
+        return
+    }
+    if moved_on(jump) {
+        end_jump(mut state, .MovedOn)
+        return
+    }
+    if now() >= jump.until {
+        give_up(mut state, jump, .Expired)
+        return
+    }
+    if now() < jump.pause { return }
+    let .Some(place) = find_window(jump.id) else {
+        // One failed lookup doesn't mean the window closed.
+        if jump.lost { give_up(mut state, jump, .Closed) }
+        else { state.jump = .Some(Jump { lost: true, pause: now() + 0.2, ..jump }) }
+        return
+    }
+    jump = Jump { lost: false, ..jump }
+    state.jump = .Some(jump)
+    let pid = Mac.pid(jump.application)
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 0.1)
+    let hidden = hidden_state(owner)
+    if hidden.is_none() {
+        // The app is busy. Each question blocks siphon too, so space them out.
+        state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+        return
+    }
+    if hidden == .Some(true) { return }
+    let focused = focused_window(owner)
+    // These answers can be slow, so check again before acting on them.
+    if moved_on(jump) {
+        end_jump(mut state, .MovedOn)
+        return
+    }
+    let front = front_pid()
+    let time = now()
+    let current: u32 = if focused is .Some(window) { window_id(window) } else { 0 }
+    let ready = current == jump.id
+    if ready && jump.step == .Raise && place.here {
+        // Another app can take focus just after the Space appears.
+        if front == pid && jump.settled != 0.0 {
+            if time >= jump.settled { end_jump(mut state, .Arrived) }
+            return
+        }
+        if front != pid && focused is .Some(window) { raise_window(jump.application, window) }
+        state.jump = .Some(Jump { settled: time + 0.4, ..jump })
+        return
+    }
+    if time < jump.retry && !(ready && jump.step != .Raise) { return }
+    if ready {
+        if focused is .Some(window) { raise_window(jump.application, window) }
+        state.jump = .Some(Jump { step: .Raise, retry: time + 0.6, ..jump })
+    } else if jump.step != .Key && front == pid && current != 0 {
+        change_key(pid, current, false)
+        state.jump = .Some(Jump { step: .Key, retry: 0.0, ..jump })
+    } else {
+        if front == pid { change_key(pid, jump.id, true) }
+        if !make_key(pid, jump.id) {
+            give_up(mut state, jump, .Refused)
+            return
+        }
+        state.jump = .Some(Jump { step: .Resign, retry: time + 0.6, ..jump })
+    }
+}
+
+priv fn space_key() -> Obj needs { Mac } { ns("currentSpaceOnly") }
+priv fn current_space_only() -> bool needs { Mac } {
+    let .Some(value) = Mac.get(defaults(), space_key()) else { return false }
+    Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.boolean(value)
+}

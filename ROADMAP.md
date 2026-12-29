@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 and 2 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing.
+**Current state.** Phases 1, 2 and 3 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -47,14 +47,16 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** show the right windows, in the right order, with their status.
 
-- [ ] **Active window highlight:** the focused window is visibly marked.
-- [ ] **Minimized and hidden indicators:** these windows look distinct.
-- [ ] **Native tab grouping:** one preview per tabbed window.
-- [ ] **Space number:** each preview shows its Space. Investigate first.
-- [ ] **Excluded apps:** selected apps get no previews.
-- [ ] **Current Space filter:** option to show only windows on the current Space. Investigate first.
-- [ ] **Recent-use sorting:** most recently focused windows come first.
-- [ ] **Minimized window filter:** option to include or exclude minimized windows.
+- [x] **Active window highlight:** the focused window is visibly marked.
+- [x] **Minimized and hidden indicators:** these windows look distinct.
+- [x] **Native tab grouping:** one preview per tabbed window.
+- [x] **Space number:** each preview shows its Space.
+- [x] **Excluded apps:** selected apps get no previews.
+- [x] **Current Space filter:** option to show only windows on the current Space.
+- [x] **Recent-use sorting:** most recently focused windows come first.
+- [x] **Minimized window filter:** option to include or exclude minimized windows.
+
+**How Spaces work:** macOS has no public API for this, so [spaces.blood](spaces.blood) asks the window server through private calls resolved at run time. If any are missing, previews cover the current Space only. Recheck them on each new macOS release.
 
 **Done when:** filtering, sorting and indicators are correct with multiple windows, tabs and Spaces, and excluded apps never start capture.
 

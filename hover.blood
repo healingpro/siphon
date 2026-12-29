@@ -26,6 +26,7 @@ priv fn update(mut hover: Hover, pid: i32, displayed: i32, time: f64, dwell: u64
 
 priv fn dismiss(mut state: App) needs { Mac } {
     state.generation += 1
+    Mac.cancel_all(state.worker)
     stop_reveal(state.reveal)
     state.reveal = 0
     if state.preview is .Some(preview) { close_preview(preview) }
@@ -38,34 +39,39 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
     let index = Mac.get_tag(button).to_u64()
     if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
     let app = Mac.retain(preview.application)
-    let element = Mac.retain(preview.tiles[index].element)
+    let tile = preview.tiles[index]
+    let id = tile.id
+    let element: Option<Obj> = if tile.element is .Some(value) { .Some(Mac.retain(value)) } else { .None }
     dismiss(mut state)
     state.hover = Hover {}
-    raise_window(app, element)
-    Mac.release(element)
+    end_jump(mut state, .Replaced)
+    // Restoring a minimized window already switches to its Space.
+    if !tile.here && !tile.minimized { start_jump(mut state, app, id) }
+    else if element is .Some(value) { raise_window(app, value) }
+    if element is .Some(value) { Mac.release(value) }
     Mac.release(app)
 }
 
-priv fn show_preview(mut state: App, target: Target) needs { Mac, WindowID, objc.BlockSys } {
-    let owner = Mac.later(Mac.ax_app(Mac.pid(target.application)))
-    let _ = Mac.timeout(owner, 0.2)
-    let .Some(windows) = ax(owner, "AXWindows") else { return }
-    let elements: Vec<Obj> = []
-    for i in 0..Mac.count(windows) {
-        let window = Mac.at(windows, i)
-        if !attr_is(window, "AXRole", "AXWindow") { continue }
-        let frame = bounds(window)
-        if frame.w > 0.0 && frame.h > 0.0 { elements.push(window) }
-    }
+priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, objc.BlockSys } {
+    end_jump(mut state, .Replaced)
+    let windows = list_windows(target.application, state.recent, show_minimized(), current_space_only())
     let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
-                                 magnification(), elements.len()) else { return }
-    state.preview = .Some(present(state.delegate, target, elements, geometry))
+                                 magnification(), windows.len()) else { return }
+    state.preview = .Some(present(state.delegate, target, windows, geometry))
     state.reveal = start_reveal(target)
-    if Mac.recording() { capture(key(state.delegate), state.generation) }
+    if !Mac.recording() { return }
+    let token = key(state.delegate)
+    let .Some(preview) = state.preview else { return }
+    for i in 0..preview.tiles.len() {
+        let tile = preview.tiles[i]
+        if !tile.here { capture_distant(state.worker, token, state.generation, i, tile.id) }
+    }
+    if preview.tiles.any({ tile => tile.here }) { capture(token, state.generation) }
 }
 
-priv fn tick(mut state: App) needs { Mac, WindowID, objc.BlockSys } {
+priv fn tick(mut state: App) needs { Mac, Private, objc.BlockSys } {
     if !state.trusted { return }
+    continue_jump(mut state)
     let p = mouse()
     let time = now()
     let displayed: i32 = 0

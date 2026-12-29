@@ -1,15 +1,10 @@
 namespace siphon
 
-// Resolve the optional AX window ID bridge once. Only this function calls
-// through a private symbol. Missing IDs use frame and title matching.
-priv extern service WindowID {
-    @indirect fn read(fp: u64, element: Obj, mut result: u32) -> i32
-}
-
-priv fn window_id(fp: u64, element: Obj) -> u32 needs { WindowID } {
-    if fp == 0 { return 0 }
+// Zero when macOS doesn't offer the lookup. Frame and title matching take over.
+priv fn window_id(element: Obj) -> u32 needs { Mac, Private } {
+    let fp = symbol(c"_AXUIElementGetWindow")
     let result: u32 = 0
-    if WindowID.read(fp, element, mut result) == 0 { return result }
+    if fp != 0 && Private.read_id(fp, element, mut result) == 0 { return result }
     0
 }
 
@@ -82,7 +77,9 @@ priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
             let application = Mac.at(apps, j)
             let .Some(bundle) = Mac.bundle_url(application) else { continue }
             let .Some(candidate) = Mac.path(bundle) else { continue }
-            if Mac.equal(candidate, path) { return .Some(Target { application, icon, screen }) }
+            if !Mac.equal(candidate, path) { continue }
+            if is_excluded(application) { return .None }
+            return .Some(Target { application, icon, screen })
         }
     }
     .None

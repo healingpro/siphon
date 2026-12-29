@@ -53,6 +53,17 @@ priv fn cg_mouse() -> Point needs { Mac } {
     Point { x: p.x, y: screen_top() - p.y }
 }
 
+// CoreFoundation matches its common modes constant by address, so a string with
+// the same text never fires. Name the modes AppKit runs instead. Tracking covers
+// scroller drags and open menus.
+priv fn listen(source: u64, on: bool) needs { Mac } {
+    let modes = ["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode"]
+    for mode in modes {
+        if on { Mac.add_source(Mac.main_loop(), source, ns(mode)) }
+        else { Mac.remove_source(Mac.main_loop(), source, ns(mode)) }
+    }
+}
+
 priv fn start_reveal(target: Target) -> u64 needs { Mac } {
     if !dock_flag("autohide") || !Mac.can_post() { return 0 }
     let .Some(dock) = desktop_dock() else { return 0 }
@@ -85,7 +96,7 @@ priv fn start_reveal(target: Target) -> u64 needs { Mac } {
             if dock_event(pid, MOVE_EVENT, point) { pin.last = .Some(point) }
         }
     }
-    Mac.add_source(Mac.main_loop(), source, ns("kCFRunLoopCommonModes"))
+    listen(source, true)
     Mac.enable_tap(port, true)
     context
 }
@@ -94,7 +105,7 @@ priv fn stop_reveal(context: u64) needs { Mac } {
     if context == 0 { return }
     let .Some(pin) = std.hot.try_box_into_inner<Reveal>(context) else { return }
     Mac.enable_tap(pin.port, false)
-    Mac.remove_source(Mac.main_loop(), pin.source, ns("kCFRunLoopCommonModes"))
+    listen(pin.source, false)
     Mac.invalidate(pin.port)
     Mac.cf_release(pin.source)
     Mac.cf_release(pin.port)
