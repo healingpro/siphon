@@ -34,6 +34,22 @@ priv fn match_window(tile: Tile, windows: Obj, pid: i32) -> Option<Obj> needs { 
 
 // Only raw, explicitly retained results cross queues. Access App and
 // its views exclusively on the main queue, after checking the generation.
+priv fn deliver(token: u64, generation: u64, index: u64, kept: u64) needs { Mac, objc.BlockSys } {
+    let task = Mac.task() {
+        defer Mac.cf_release(kept)
+        let _ = std.hot.try_with_box<App, ()>(token) { state =>
+            if state.generation != generation { return }
+            let .Some(preview) = state.preview else { return }
+            if index >= preview.tiles.len() { return }
+            let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
+            Mac.image(preview.tiles[index].image, thumbnail)
+            Mac.release(thumbnail)
+        }
+    }
+    Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
+    objc.release(move task)
+}
+
 priv fn capture_image(token: u64, generation: u64, index: u64, window: Obj) needs { Mac, objc.BlockSys } {
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
@@ -48,23 +64,21 @@ priv fn capture_image(token: u64, generation: u64, index: u64, window: Obj) need
     Mac.ignore_shadow(config, true)
     let done = Mac.completion() { image, error =>
         if image == 0 || error != 0 { return }
-        let kept = Mac.cf_retain(image)
-        let task = Mac.task() {
-            defer Mac.cf_release(kept)
-            let _ = std.hot.try_with_box<App, ()>(token) { state =>
-                if state.generation != generation { return }
-                let .Some(preview) = state.preview else { return }
-                if index >= preview.tiles.len() { return }
-                let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
-                Mac.image(preview.tiles[index].image, thumbnail)
-                Mac.release(thumbnail)
-            }
-        }
-        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
-        objc.release(move task)
+        deliver(token, generation, index, Mac.cf_retain(image))
     }
     Mac.capture(Mac.class_named(c"SCScreenshotManager"), filter, config, done)
     objc.release(move done)
+}
+
+// ScreenCaptureKit can fail or never answer for a window on another Space. The
+// window server still has its contents, so read those on a background queue.
+priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id: u32) needs { Mac, Private, objc.BlockSys } {
+    let task = Mac.task() {
+        let kept = grab_image(id)
+        if kept != 0 { deliver(token, generation, index, kept) }
+    }
+    Mac.enqueue(worker, task)
+    objc.release(move task)
 }
 
 priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
@@ -79,6 +93,7 @@ priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
                 let windows = Mac.windows(kept)
                 let pid = Mac.pid(preview.application)
                 for i in 0..preview.tiles.len() {
+                    if !preview.tiles[i].here { continue }
                     if match_window(preview.tiles[i], windows, pid) is .Some(window) {
                         capture_image(token, generation, i, window)
                     }

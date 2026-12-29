@@ -1,0 +1,53 @@
+namespace siphon
+
+test "a window's Space comes from the Spaces it is on" {
+    let spaces: Vec<Space> = [
+        Space { id: 3, place: .Desktop(1), current: true },
+        Space { id: 1044, place: .FullScreen, current: false },
+        Space { id: 4, place: .Desktop(2), current: false }
+    ]
+    assert spot([3], spaces) == .Some(Spot { place: .Desktop(1), here: true })
+    assert spot([4], spaces) == .Some(Spot { place: .Desktop(2), here: false })
+    assert spot([1044], spaces) == .Some(Spot { place: .FullScreen, here: false })
+    assert spot([4, 3], spaces) == .Some(Spot { place: .All, here: true })
+    // Background tabs are on no Space, and a Space can vanish between calls.
+    assert spot([], spaces).is_none()
+    assert spot([99], spaces).is_none()
+    assert place_label(.Desktop(2)) == "Desktop 2" && place_label(.Unknown) == ""
+}
+
+// Values recorded from macOS 27.4.
+test "sheets, closed windows and helpers are not previews" {
+    assert is_previewable(0, 0x300000100482001, 3, false)
+    assert !is_previewable(24254, 0x1000c2082, 3, false)
+    assert !is_previewable(0, 0x300000100480001, 1, false)
+    assert !is_previewable(0, 0x1000c0002, 1, true)
+    assert is_previewable(0, 0x200008100480001, 1, true)
+    assert !is_previewable(0, 0x300000100480001, 1, true)
+    assert !is_previewable(0, 0x200008100480001, 1, false)
+}
+
+priv fn space_xml(id: u64, kind: u64) -> str {
+    "<dict><key>ManagedSpaceID</key><integer>$id</integer><key>type</key><integer>$kind</integer></dict>"
+}
+
+priv fn display_xml(current: str, spaces: str) -> str {
+    "<dict><key>Current Space</key>$current<key>Spaces</key><array>$spaces</array></dict>"
+}
+
+test "desktops are numbered across displays without full-screen Spaces" {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let first = display_xml(space_xml(3, 0), "${space_xml(3, 0)}${space_xml(9, 4)}${space_xml(4, 0)}")
+        let second = display_xml(space_xml(12, 4), "${space_xml(7, 0)}${space_xml(12, 4)}")
+        let spaces = read_spaces(Mac.parse(ns("<plist version=\"1.0\"><array>$first$second</array></plist>")))
+        assert spaces == [
+            Space { id: 3, place: .Desktop(1), current: true },
+            Space { id: 9, place: .FullScreen, current: false },
+            Space { id: 4, place: .Desktop(2), current: false },
+            Space { id: 7, place: .Desktop(3), current: false },
+            Space { id: 12, place: .FullScreen, current: true }
+        ]
+    } }
+}

@@ -66,7 +66,7 @@ priv fn permissions_page(name: str) needs { Mac } {
     let _ = Mac.open(workspace(), Mac.url(Mac.class_named(c"NSURL"), url))
 }
 
-priv fn refresh(mut state: App) needs { Mac } {
+priv fn refresh(mut state: App) needs { Mac, Private } {
     state.trusted = Mac.trusted()
     let recording = Mac.recording()
     let ready = state.trusted && recording
@@ -85,6 +85,7 @@ priv fn refresh(mut state: App) needs { Mac } {
         state.requested = true
         let _ = Mac.request_recording()
     }
+    follow(mut state)
     if !state.trusted {
         state.hover = Hover {}
         if state.preview.is_some() { dismiss(mut state) }

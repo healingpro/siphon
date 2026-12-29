@@ -1,0 +1,221 @@
+namespace siphon
+
+priv fn test_window(title: str, x: f64, tabbed: bool) -> Obj needs { Mac } {
+    let window = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move rect(x, 200.0, 320.0, 200.0), 15, 2, false)
+    Mac.release_on_close(window, false)
+    Mac.animation(window, 2)
+    Mac.title(window, ns(title))
+    Mac.tabbing(window, if tabbed { 1 } else { 2 })
+    window
+}
+
+priv fn wait_for(windows: Vec<Obj>, minimized: bool) needs { Mac } {
+    for _ in 0..40 {
+        pump(0.05)
+        let done = true
+        for window in windows {
+            if Mac.is_minimized(window) != minimized { done = false }
+        }
+        if done { break }
+    }
+    pump(0.2)
+}
+
+priv fn titled(windows: Vec<Window>, expected: Vec<str>) -> bool needs { Mac } {
+    if windows.len() != expected.len() { return false }
+    for i in 0..expected.len() {
+        if !Mac.equal(windows[i].title, ns(expected[i])) { return false }
+    }
+    true
+}
+
+priv fn stage_manager() -> bool needs { Mac } {
+    let .Some(domain) = Mac.domain(defaults(), ns("com.apple.WindowManager")) else { return false }
+    let .Some(value) = Mac.get(domain, ns("GloballyEnabled")) else { return false }
+    Mac.boolean(value)
+}
+
+// Accessibility answers for this process without the Accessibility permission.
+@timeout(ms: 20000)
+test "AppKit windows are grouped, sorted and filtered" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        let plain = test_window("Plain", 60.0, false)
+        // Same frame as the tab group, to prove it isn't mistaken for a tab.
+        let twin = test_window("Twin", 420.0, false)
+        // Its panes are tabs too, but not window tabs. One is named like Twin.
+        let panes = test_window("Panes", 420.0, false)
+        let view = view(c"NSTabView", rect(0.0, 0.0, 320.0, 200.0))
+        for name in ["General", "Twin"] {
+            let pane = Mac.autorelease(create(c"NSTabViewItem"))
+            Mac.pane_label(pane, ns(name))
+            Mac.add_pane(view, pane)
+        }
+        Mac.add(Mac.content_view(panes), view)
+        let first = test_window("First", 420.0, true)
+        let second = test_window("Second", 420.0, true)
+        let third = test_window("Third — 80×24", 420.0, true)
+        let all = [plain, twin, first]
+        for window in all { Mac.show(window) }
+        Mac.add_tab(first, second, 1)
+        Mac.add_tab(first, third, 1)
+        // Terminal also shows a shorter title in the tab than in the window.
+        Mac.title(Mac.window_tab(third), ns("Third"))
+        pump(0.5)
+        let recent: Vec<Focus> = []
+        let open = list_windows(me, recent, true, false)
+        assert titled(open, ["First", "Twin", "Plain"])
+
+        // The oldest focus sorts after newer ones but before unseen windows.
+        remember(mut recent, open[1].element ?? me)
+        remember(mut recent, open[2].element ?? me)
+        remember(mut recent, open[1].element ?? me)
+        remember(mut recent, open[1].element ?? me)
+        assert recent.len() == 2
+        assert titled(list_windows(me, recent, true, false), ["Twin", "Plain", "First"])
+
+        // Stage Manager moves windows to its strip instead of minimizing them.
+        if stage_manager() {
+            std.sys.Stdio.eprintln("Stage Manager is on, so minimized and hidden checks were skipped")
+        } else {
+            Mac.miniaturize(first, 0)
+            Mac.miniaturize(twin, 0)
+            wait_for([first, twin], true)
+            Mac.show(panes)
+            Mac.miniaturize(panes, 0)
+            wait_for([panes], true)
+            assert list_windows(me, recent, true, false).len() == 4
+            Mac.close(panes)
+            pump(0.3)
+            let mixed = list_windows(me, recent, true, false)
+            assert titled(mixed, ["Twin", "Plain", "First"])
+            assert mixed[0].status == .Minimized && mixed[1].status == .Open && mixed[2].status == .Minimized
+            assert titled(list_windows(me, recent, false, false), ["Plain"])
+            Mac.hide_app(app(), 0)
+            pump(0.5)
+            let hidden = list_windows(me, recent, true, false)
+            assert titled(hidden, ["Twin", "Plain", "First"])
+            assert hidden[0].status == .Minimized && hidden[1].status == .Hidden
+            std.sys.Stdio.eprintln("Minimized filter, minimized tabs and hidden status passed")
+        }
+        for focus in recent { Mac.release(focus.element) }
+        Mac.release(panes)
+        for window in [plain, twin, first, second, third] {
+            Mac.close(window)
+            Mac.release(window)
+        }
+        std.sys.Stdio.eprintln("Window grouping and recent-use order passed")
+    } }
+}
+
+test "AppKit previews mark active, minimized and hidden windows" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        provide { std.Unsafe } {
+            provide { Mac, Private } {
+                let pool = Mac.pool()
+                defer Mac.drain(pool)
+                let _ = Mac.policy(app(), 1)
+                let delegate = new_delegate()
+                defer Mac.release(delegate)
+                let application = Mac.current(Mac.class_named(c"NSRunningApplication"))
+                let screen = Mac.at(screens(), 0)
+                let f = Mac.frame(screen)
+                let icon = rect(f.x + f.w / 2.0, f.y, 48.0, 48.0)
+                let own = Mac.later(Mac.ax_app(Mac.pid(application)))
+                let statuses: Vec<Status> = [.Open, .Open, .Minimized, .Hidden]
+                let places: Vec<Place> = [.Unknown, .Desktop(2), .FullScreen, .All]
+                let windows: Vec<Window> = []
+                for i in 0..statuses.len() {
+                    windows.push(Window {
+                        element: .Some(own), id: 0, title: ns("Window"), frame: EMPTY
+                        status: statuses[i], active: i == 0, spot: Spot { place: places[i], here: true }
+                    })
+                }
+                let .Some(g) = layout(icon, f, Mac.visible_frame(screen), 0.0, 4) else {
+                    assert false
+                    return
+                }
+                let preview = present(delegate, Target { application, icon, screen }, windows, g)
+                let expected = ["Active window", "Desktop 2", "Minimized, Full Screen", "Hidden, All Desktops"]
+                for i in 0..4 {
+                    let tile = preview.tiles[i]
+                    assert Mac.equal(Mac.read_accessibility(tile.button) ?? own, ns(expected[i]))
+                    assert (Mac.get_border(Mac.layer(tile.container)) > 0.0) == (i == 0)
+                    // Image, caption, button and one badge each for status and Space.
+                    let badges: u64 = (if i >= 2 { 1 } else { 0 }) + (if i >= 1 { 1 } else { 0 })
+                    assert Mac.count(Mac.subviews(tile.container)) == 3 + badges
+                    assert (Mac.get_opacity(tile.image) < 1.0) == (i >= 2)
+                }
+                close_preview(preview)
+            }
+        }
+    }
+}
+
+// Window server moves are allowed for a process's own windows.
+priv extern service Mover {
+    @indirect fn move_to(fp: u64, connection: i32, windows: Obj, space: u64)
+}
+
+@timeout(ms: 20000)
+test "AppKit windows on another Space are listed and filtered" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        let .Some(s) = server() else {
+            assert false
+            return
+        }
+        let away: Option<Space> = .None
+        let spaces = all_spaces(s)
+        assert !spaces.is_empty()
+        for space in spaces {
+            if away.is_none() && !space.current && space.place != .FullScreen { away = .Some(space) }
+        }
+        let .Some(other) = away else {
+            std.sys.Stdio.eprintln("Only one desktop, so Space checks were skipped")
+            return
+        }
+        let near = test_window("Near", 60.0, false)
+        let far = test_window("Far", 420.0, false)
+        let closed = test_window("Closed", 420.0, false)
+        let ghost = test_window("Ghost", 420.0, false)
+        Mac.window_alpha(ghost, 0.0)
+        let both = [near, far, closed, ghost]
+        for window in both { Mac.show(window) }
+        pump(0.3)
+        for window in [far, closed, ghost] {
+            let id = number(Mac.window_number(window).to_u64())
+            Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
+        }
+        Mac.hide(closed, 0)
+        pump(0.5)
+        let recent: Vec<Focus> = []
+        let all = list_windows(me, recent, true, false)
+        assert titled(all, ["Near", "Far"])
+        assert all[0].spot.here && all[0].element.is_some() && all[0].spot.place != .Unknown
+        assert !all[1].spot.here && all[1].element.is_none() && all[1].spot.place == other.place
+        assert all[1].frame == bounds_of(far)
+        assert titled(list_windows(me, recent, true, true), ["Near"])
+        // Focus history follows a window to another Space by its ID.
+        recent.push(Focus { element: me, id: all[1].id })
+        assert titled(list_windows(me, recent, true, false), ["Far", "Near"])
+        for window in both {
+            Mac.close(window)
+            Mac.release(window)
+        }
+        std.sys.Stdio.eprintln("Space listing, labels and the current Space filter passed")
+    } }
+}
+
+priv fn bounds_of(window: Obj) -> Rect needs { Mac } { flip(Mac.frame(window), screen_top()) }

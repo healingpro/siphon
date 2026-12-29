@@ -1,0 +1,62 @@
+namespace siphon
+
+priv fn excluded_key() -> Obj needs { Mac } { ns("excludedApps") }
+priv fn excluded_apps() -> Obj needs { Mac } {
+    Mac.strings(defaults(), excluded_key()) ?? Mac.autorelease(create(c"NSArray"))
+}
+
+priv fn is_excluded(application: Obj) -> bool needs { Mac } {
+    let .Some(bundle) = Mac.bundle_id(application) else { return false }
+    Mac.has(excluded_apps(), bundle)
+}
+
+priv fn toggle_excluded(bundle: Obj) needs { Mac } {
+    let apps = Mac.array(Mac.class_named(c"NSMutableArray"), excluded_apps())
+    if Mac.has(apps, bundle) { Mac.remove_object(apps, bundle) } else { Mac.add_object(apps, bundle) }
+    Mac.save(defaults(), apps, excluded_key())
+}
+
+// An excluded app stays listed after it quits, so it can be allowed again.
+priv fn app_name(bundle: Obj) -> Obj needs { Mac } {
+    let .Some(url) = Mac.app_url(workspace(), bundle) else { return bundle }
+    let .Some(path) = Mac.path(url) else { return bundle }
+    Mac.display_name(Mac.file_manager(Mac.class_named(c"NSFileManager")), path)
+}
+
+priv fn exclusion_item(menu: Obj, delegate: Obj, name: Obj, bundle: Obj, checked: bool) needs { Mac } {
+    let entry = Mac.item(menu, name, Mac.sel(c"toggleExcluded:"), ns(""))
+    Mac.target(entry, delegate)
+    Mac.represent(entry, bundle)
+    Mac.state(entry, if checked { 1 } else { 0 })
+}
+
+// A pull-down button shows its first item as the button title.
+priv fn fill_exclusions(menu: Obj, delegate: Obj) needs { Mac } {
+    Mac.clear_menu(menu)
+    let _ = Mac.item(menu, ns("Choose"), 0, ns(""))
+    let excluded = excluded_apps()
+    for i in 0..Mac.count(excluded) {
+        let bundle = Mac.at(excluded, i)
+        exclusion_item(menu, delegate, app_name(bundle), bundle, true)
+    }
+    let seen = Mac.array(Mac.class_named(c"NSMutableArray"), excluded)
+    let apps = Mac.running(workspace())
+    for i in 0..Mac.count(apps) {
+        let application = Mac.at(apps, i)
+        if Mac.get_policy(application) != 0 { continue }
+        let .Some(bundle) = Mac.bundle_id(application) else { continue }
+        if Mac.has(seen, bundle) { continue }
+        if Mac.count(seen) == Mac.count(excluded) && Mac.count(excluded) > 0 { separator(menu) }
+        Mac.add_object(seen, bundle)
+        exclusion_item(menu, delegate, Mac.name(application) ?? bundle, bundle, false)
+    }
+}
+
+priv fn exclusion_button(delegate: Obj) -> Obj needs { Mac } {
+    let control = Mac.autorelease(Mac.init_popup(Mac.alloc(Mac.class_named(c"NSPopUpButton")),
+                                                  move rect(304.0, 2.0, 92.0, 32.0), true))
+    let menu = Mac.popup(control)
+    fill_exclusions(menu, delegate)
+    Mac.delegate(menu, delegate)
+    control
+}

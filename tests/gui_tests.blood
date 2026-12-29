@@ -5,6 +5,17 @@ priv fn query(s: Settings, term: str) needs { Mac } {
     filter(s)
 }
 
+priv fn choose_app(s: Settings, bundle: str) needs { Mac } {
+    let menu = Mac.popup(s.excluded.control)
+    for i in 1..Mac.count_items(menu) {
+        let .Some(value) = Mac.represented(Mac.item_at(menu, i)) else { continue }
+        if !Mac.equal(value, ns(bundle)) { continue }
+        Mac.perform_item(menu, i)
+        return
+    }
+    assert false
+}
+
 test "AppKit integration" {
     provide { std.sys.Host, Mac } {
         let mode = std.sys.Env.var("SIPHON_GUI") ?? "skip"
@@ -25,6 +36,9 @@ test "AppKit integration" {
             Mac.set_visible(menu.status, true)
             Mac.remove_key(defaults(), delay_key(true))
             Mac.remove_key(defaults(), delay_key(false))
+            Mac.remove_key(defaults(), minimized_key())
+            Mac.remove_key(defaults(), space_key())
+            Mac.remove_key(defaults(), excluded_key())
             assert delay(true) == 250 && delay(false) == 350
             Mac.save_integer(defaults(), -1, delay_key(true))
             Mac.save_integer(defaults(), 1001, delay_key(false))
@@ -52,6 +66,12 @@ test "AppKit integration" {
             assert Mac.get_state(s.hide.control) == 1
             Mac.click(s.hide.control, 0)
             assert Mac.visible(menu.status)
+            assert !show_minimized() && Mac.get_state(s.minimized.control) == 0
+            assert current_space_only() && Mac.get_state(s.space.control) == 1
+            assert Mac.has(excluded_apps(), ns("com.apple.finder"))
+            Mac.remove_key(defaults(), minimized_key())
+            Mac.remove_key(defaults(), space_key())
+            Mac.remove_key(defaults(), excluded_key())
             Mac.remove_key(defaults(), delay_key(true))
             Mac.remove_key(defaults(), delay_key(false))
             Mac.close(s.window)
@@ -77,6 +97,26 @@ test "AppKit integration" {
         Mac.set_integer(s.hover.control, 0)
         handle(delegate, Mac.sel(c"changeDelay:"), s.hover.control.raw)
         assert delay(true) == 0 && delay(false) == 750
+        query(s, "windows")
+        assert !Mac.is_hidden(s.minimized.control) && !Mac.is_hidden(s.excluded.control)
+        assert Mac.is_hidden(s.hover.control) && Mac.is_hidden(s.access.control)
+        assert show_minimized() && Mac.get_state(s.minimized.control) == 1
+        Mac.click(s.minimized.control, 0)
+        assert !show_minimized()
+        assert !current_space_only() && Mac.get_state(s.space.control) == 0
+        Mac.click(s.space.control, 0)
+        assert current_space_only()
+        // Finder always runs, so it stands in for any app the user might pick.
+        let finder = Mac.at(Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.finder")), 0)
+        assert !is_excluded(finder)
+        handle(delegate, Mac.sel(c"menuNeedsUpdate:"), Mac.popup(s.excluded.control).raw)
+        choose_app(s, "com.apple.finder")
+        assert is_excluded(finder) && Mac.contains(Mac.value(s.excluded.detail), ns("1 app"))
+        handle(delegate, Mac.sel(c"menuNeedsUpdate:"), Mac.popup(s.excluded.control).raw)
+        choose_app(s, "com.apple.finder")
+        assert !is_excluded(finder)
+        handle(delegate, Mac.sel(c"menuNeedsUpdate:"), Mac.popup(s.excluded.control).raw)
+        choose_app(s, "com.apple.finder")
         query(s, "no matches")
         assert !Mac.is_hidden(s.empty)
         query(s, "")
@@ -101,7 +141,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
     provide { std.sys.Host } {
         if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
         provide { std.Unsafe } {
-            provide { Mac, WindowID } {
+            provide { Mac, Private } {
                 let pool = Mac.pool()
                 defer Mac.drain(pool)
                 let _ = Mac.policy(app(), 1)
@@ -121,13 +161,13 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 let own = Mac.later(Mac.ax_app(Mac.pid(application)))
                 for icon in icons {
                     let count: u64 = if icon.y == f.y { 2 } else { 60 }
-                    let elements = Vec.filled(count, own)
+                    let windows = Vec.filled(count, Window { element: .Some(own), id: 0, title: ns(""), frame: EMPTY, status: .Open, active: false, spot: NOWHERE })
                     let .Some(g) = layout(icon, f, area, 128.0, count) else {
                         assert false
                         return
                     }
                     let target = Target { application, icon, screen }
-                    let preview = present(delegate, target, elements, g)
+                    let preview = present(delegate, target, windows, g)
                     let frame = Mac.frame(preview.panel)
                     assert frame.x >= area.x && frame.y >= area.y
                     assert frame.x + frame.w <= area.x + area.w && frame.y + frame.h <= area.y + area.h

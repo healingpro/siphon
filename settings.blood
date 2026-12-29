@@ -15,8 +15,8 @@ priv fn delay(hover: bool) -> u64 needs { Mac } {
 priv struct Row { title: Obj, detail: Obj, control: Obj, view: Obj }
 priv struct Settings {
     window: Obj, search: Obj, empty: Obj
-    general: Obj, timing: Obj, permissions: Obj
-    login: Row, hide: Row, hover: Row, dismissal: Row, access: Row, record: Row
+    general: Obj, timing: Obj, windows: Obj, permissions: Obj
+    login: Row, hide: Row, hover: Row, dismissal: Row, minimized: Row, space: Row, excluded: Row, access: Row, record: Row
 }
 
 priv fn heading(parent: Obj, title: str) -> Obj needs { Mac } {
@@ -69,33 +69,50 @@ priv fn button(title: str, target: Obj, selector: std.ffi.CStr, frame: Rect) -> 
 }
 
 priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
-    let frame = rect(0.0, 0.0, 440.0, 500.0)
+    // Leave room for the title bar. A short display scrolls the rest.
+    let room = Mac.visible_frame(Mac.at(screens(), 0)).h - 32.0
+    let frame = rect(0.0, 0.0, 440.0, std.f64.min(675.0, room))
     let window = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move frame, 3, 2, false)
     Mac.title(window, ns("siphon Settings"))
     Mac.delegate(window, delegate)
     Mac.release_on_close(window, false)
     Mac.center(window)
-    let parent = Mac.content_view(window)
-    let search = view(c"NSSearchField", rect(22.0, 455.0, 396.0, 27.0))
+    let scroll = view(c"NSScrollView", frame)
+    Mac.draws_background(scroll, false)
+    Mac.vertical(scroll, true)
+    Mac.hide_scroller(scroll, true)
+    Mac.scroller(scroll, 1)
+    let parent = view(c"NSView", rect(0.0, 0.0, 440.0, 675.0))
+    Mac.document(scroll, parent)
+    Mac.content(window, scroll)
+    let _ = Mac.reveal(parent, rect(0.0, 674.0, 1.0, 1.0))
+    let search = view(c"NSSearchField", rect(22.0, 630.0, 396.0, 27.0))
     Mac.placeholder(search, ns("Search settings"))
     Mac.delegate(search, delegate)
     Mac.add(parent, search)
     Mac.responder(window, search)
-    let empty = label(ns("No matching settings"), rect(22.0, 412.0, 396.0, 20.0), 13.0)
+    let empty = label(ns("No matching settings"), rect(22.0, 587.0, 396.0, 20.0), 13.0)
     Mac.color(empty, Mac.secondary(Mac.class_named(c"NSColor")))
     Mac.add(parent, empty)
     let general = heading(parent, "General")
     let timing = heading(parent, "Timing")
+    let windows = heading(parent, "Windows")
     let permissions = heading(parent, "Permissions")
     let login = row(parent, "Launch at login", "", toggle(delegate, c"toggleLogin:"))
     let hide = row(parent, "Hide menu bar icon", "Open siphon again to return to Settings.", toggle(delegate, c"toggleIcon:"))
     let hover = row(parent, "Hover delay", "", slider(delegate))
     let dismissal = row(parent, "Dismissal delay", "", slider(delegate))
+    let minimized = row(parent, "Show minimized windows", "Include minimized windows in previews.", toggle(delegate, c"toggleMinimized:"))
+    let space = row(parent, "Only this Space", "Leave out windows on other Spaces.", toggle(delegate, c"toggleSpace:"))
+    let excluded = row(parent, "Excluded apps", "", exclusion_button(delegate))
     let area = rect(304.0, 2.0, 92.0, 32.0)
     let access = row(parent, "Accessibility", "Detect Dock icons and focus windows.", button("Allow…", delegate, c"access:", area))
     let record = row(parent, "Screen Recording", "Show window thumbnails.", button("Allow…", delegate, c"record:", area))
     Mac.add(parent, button("Quit siphon", app(), c"terminate:", rect(310.0, 12.0, 112.0, 32.0)))
-    Settings { window, search, empty, general, timing, permissions, login, hide, hover, dismissal, access, record }
+    Settings {
+        window, search, empty, general, timing, windows, permissions
+        login, hide, hover, dismissal, minimized, space, excluded, access, record
+    }
 }
 
 priv fn place(view: Obj, visible: bool, y: f64, height: f64) -> f64 needs { Mac } {
@@ -105,22 +122,22 @@ priv fn place(view: Obj, visible: bool, y: f64, height: f64) -> f64 needs { Mac 
     y - height - 9.0
 }
 
-priv fn category(heading: Obj, first: Row, second: Row, query: Obj, top: f64) -> f64 needs { Mac } {
+priv fn category(heading: Obj, rows: Vec<Row>, query: Obj, top: f64) -> f64 needs { Mac } {
     let all = Mac.length(query) == 0 || Mac.contains(Mac.value(heading), query)
-    let a = all || Mac.contains(first.title, query)
-    let b = all || Mac.contains(second.title, query)
-    let y = place(heading, a || b, top, 19.0)
-    y = place(first.view, a, y, 36.0)
-    y = place(second.view, b, y, 36.0)
-    if a || b { y - 12.0 } else { top }
+    let shown: Vec<bool> = [all || Mac.contains(row.title, query) for row in rows]
+    let any = shown.contains(true)
+    let y = place(heading, any, top, 19.0)
+    for i in 0..rows.len() { y = place(rows[i].view, shown[i], y, 36.0) }
+    if any { y - 12.0 } else { top }
 }
 
 priv fn filter(settings: Settings) needs { Mac } {
     let query = Mac.trim(Mac.value(settings.search), Mac.whitespace(Mac.class_named(c"NSCharacterSet")))
-    let y = category(settings.general, settings.login, settings.hide, query, 437.0)
-    y = category(settings.timing, settings.hover, settings.dismissal, query, y)
-    y = category(settings.permissions, settings.access, settings.record, query, y)
-    Mac.hidden(settings.empty, y < 437.0)
+    let y = category(settings.general, [settings.login, settings.hide], query, 612.0)
+    y = category(settings.timing, [settings.hover, settings.dismissal], query, y)
+    y = category(settings.windows, [settings.minimized, settings.space, settings.excluded], query, y)
+    y = category(settings.permissions, [settings.access, settings.record], query, y)
+    Mac.hidden(settings.empty, y < 612.0)
 }
 
 priv fn refresh_delays(settings: Settings) needs { Mac } {
@@ -130,6 +147,18 @@ priv fn refresh_delays(settings: Settings) needs { Mac } {
     Mac.set_integer(settings.dismissal.control, dismissal.to_i64())
     Mac.text(settings.hover.detail, ns("Show previews after $hover ms."))
     Mac.text(settings.dismissal.detail, ns("Close previews after $dismissal ms."))
+}
+
+priv fn refresh_windows(settings: Settings) needs { Mac } {
+    let count = Mac.count(excluded_apps())
+    Mac.state(settings.minimized.control, if show_minimized() { 1 } else { 0 })
+    Mac.state(settings.space.control, if current_space_only() { 1 } else { 0 })
+    let detail = match count {
+        0 => "Turn off previews for selected apps."
+        1 => "1 app gets no previews."
+        _ => "$count apps get no previews."
+    }
+    Mac.text(settings.excluded.detail, ns(detail))
 }
 
 priv fn permission_button(control: Obj, item: Obj) needs { Mac } {
@@ -177,6 +206,7 @@ priv fn show_settings(mut state: App) needs { Mac } {
     Mac.state(s.hide.control, if Mac.visible(state.menu.status) { 0 } else { 1 })
     refresh_permissions(s, state.menu)
     refresh_delays(s)
+    refresh_windows(s)
     refresh_login(s)
     Mac.activate(app())
     Mac.front(s.window, 0)

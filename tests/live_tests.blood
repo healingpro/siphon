@@ -39,6 +39,15 @@ priv fn live_icons(list: Obj) -> Vec<Obj> needs { Mac } {
     icons
 }
 
+priv fn app_at(url: Obj) -> Option<Obj> needs { Mac } {
+    let apps = Mac.running(workspace())
+    for i in 0..Mac.count(apps) {
+        let application = Mac.at(apps, i)
+        if Mac.equal(Mac.bundle_url(application) ?? application, url) { return .Some(application) }
+    }
+    .None
+}
+
 priv fn live_panel(token: u64) -> Option<Preview> {
     std.hot.with_box<App, Option<Preview>>(token) { state => state.preview.clone() }
 }
@@ -120,6 +129,8 @@ test "live Dock crossings" {
         assert inside(cg_mouse(), flip(frame, screen_top()))
         if auto_hide {
             assert std.hot.with_box<Reveal, bool>(pin) { r => Mac.port_valid(r.port) }
+            // Set only when the tap's callback has handled the pointer leaving.
+            assert std.hot.with_box<Reveal, bool>(pin) { r => r.last.is_some() }
         }
         let image = Mac.get_image(entered.tiles[0].image)
         assert image.is_some()
@@ -157,5 +168,189 @@ test "live Dock crossings" {
         assert live_panel(token).is_none()
         assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
         if auto_hide { assert !inside(center(bounds(first)), screen) }
+
+        // An excluded app never opens a panel, so it never starts a capture.
+        let .Some(excluded) = app_at(other_url) else {
+            assert false
+            return
+        }
+        let .Some(bundle) = Mac.bundle_id(excluded) else {
+            assert false
+            return
+        }
+        assert !is_excluded(excluded)
+        toggle_excluded(bundle)
+        defer toggle_excluded(bundle)
+        let generation = std.hot.with_box<App, u64>(token) { state => state.generation }
+        if auto_hide { move_pointer(edge_point(edge, screen, center(bounds(other))), 0.75) }
+        move_pointer(center(bounds(other)), 0.8)
+        assert inside(cg_mouse(), bounds(other))
+        assert live_panel(token).is_none()
+        assert std.hot.with_box<App, u64>(token) { state => state.generation } == generation
+        std.sys.Stdio.eprintln("Excluded app opened no preview")
     }
+}
+
+// The window server's focus changes arrive as events, which only NSApp handles.
+priv fn pump_events(seconds: f64) needs { Mac } {
+    let until = Mac.date(Mac.class_named(c"NSDate"), seconds)
+    while Mac.next_event(app(), 0xffffffffffffffff, until, ns("kCFRunLoopDefaultMode"), true) is .Some(event) {
+        Mac.send_event(app(), event)
+    }
+}
+
+// Click a preview the way a user does, then wait for its window to arrive.
+priv fn click_through(token: u64, target: Target, title: str) -> bool needs { Mac, Private, objc.BlockSys } {
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        dismiss(mut state)
+        show_preview(mut state, target)
+    }
+    let button: Option<Obj> = std.hot.with_box<App, Option<Obj>>(token) { state =>
+        let .Some(preview) = state.preview else { return .None }
+        for tile in preview.tiles {
+            if Mac.equal(tile.title, ns(title)) { return .Some(tile.button) }
+        }
+        .None
+    }
+    let .Some(found) = button else { return false }
+    let id = std.hot.with_box<App, u32>(token) { state =>
+        let .Some(preview) = state.preview else { return 0 }
+        preview.tiles[Mac.get_tag(found).to_u64()].id
+    }
+    Mac.click(found, 0)
+    let owner = Mac.later(Mac.ax_app(Mac.pid(target.application)))
+    for _ in 0..60 {
+        pump(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+        let moving = std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }
+        if moving { continue }
+        let focused = if focused_window(owner) is .Some(window) { window_id(window) } else { 0 }
+        if (find_window(id) ?? NOWHERE).here && focused == id && Mac.active(target.application) { return true }
+    }
+    false
+}
+
+priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
+    for space in all_spaces(s) {
+        if !space.current && space.place != .FullScreen { return .Some(space) }
+    }
+    .None
+}
+
+// Run beside the next test, as a separate app with a window on two desktops.
+// It ends when the first window closes.
+@timeout(ms: 40000)
+test "live Space windows" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 0)
+        Mac.finish_launching(app())
+        let .Some(s) = server() else {
+            assert false
+            return
+        }
+        assert s.connection != 0
+        let .Some(other) = other_desktop(s) else { return }
+        let near = test_window("siphon near", 60.0, false)
+        let far = test_window("siphon far", 420.0, false)
+        for window in [near, far] { Mac.show(window) }
+        pump_events(0.3)
+        let id = number(Mac.window_number(far).to_u64())
+        Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
+        for _ in 0..350 {
+            pump_events(0.1)
+            if !Mac.visible(near) { break }
+        }
+    } }
+}
+
+@timeout(ms: 40000)
+test "live Dock previews switch Spaces" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, objc.BlockSys } {
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let delegate = new_delegate()
+        let token = key(delegate)
+        let .Some(s) = server() else {
+            assert false
+            return
+        }
+        assert !all_spaces(s).is_empty()
+        if other_desktop(s).is_none() {
+            std.sys.Stdio.eprintln("Only one desktop, so switching was skipped")
+            return
+        }
+        let fixture: Option<Obj> = .None
+        let elsewhere: Option<Obj> = .None
+        let none: Vec<Focus> = []
+        for _ in 0..60 {
+            pump(0.25)
+            let apps = Mac.running(workspace())
+            for i in 0..Mac.count(apps) {
+                let application = Mac.at(apps, i)
+                if Mac.get_policy(application) != 0 { continue }
+                let found = list_windows(application, none, false, false)
+                if found.any({ w => !w.spot.here && Mac.equal(w.title, ns("siphon far")) }) { fixture = .Some(application) }
+                else if found.any({ w => w.spot.here && w.element.is_some() }) { elsewhere = .Some(application) }
+            }
+            if fixture.is_some() { break }
+        }
+        let .Some(application) = fixture else {
+            assert false
+            return
+        }
+        let .Some(home) = elsewhere else {
+            assert false
+            return
+        }
+        let screen = Mac.at(screens(), 0)
+        let f = Mac.frame(screen)
+        let icon = rect(f.x + f.w / 2.0, f.y, 48.0, 48.0)
+        let target = Target { application, icon, screen }
+        // The first click starts in another app. The rest start in this one, and
+        // an app that is already in front handles focus differently.
+        let _ = Mac.activate_app(home, 0)
+        pump(0.8)
+        assert Mac.active(home) && !Mac.active(application)
+        let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
+        let arrived: Vec<bool> = []
+        let tracked: Vec<bool> = []
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            state.trusted = true
+            show_preview(mut state, target)
+        }
+        pump(1.2)
+        // Before a capture arrives, every tile holds the 32-point app icon.
+        let pictures = std.hot.with_box<App, u64>(token) { state =>
+            let .Some(preview) = state.preview else { return 0 }
+            preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
+        }
+        let watching = Mac.timer(Mac.class_named(c"NSTimer"), 0.1, delegate, Mac.sel(c"refresh:"), 0, true)
+        defer Mac.invalidate_timer(watching)
+        for title in steps {
+            arrived.push(click_through(token, target, title))
+            pump(0.4)
+            // Sorting and the outline both depend on the real focus notification.
+            let newest = std.hot.with_box<App, u32>(token) { state => if state.recent.is_empty() { 0 } else { state.recent[0].id } }
+            let recent = std.hot.with_box<App, Vec<Focus>>(token) { state => state.recent.clone() }
+            let list = list_windows(application, recent, false, false)
+            tracked.push(list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active)
+        }
+        for window in list_windows(application, none, false, true) {
+            if !Mac.equal(window.title, ns("siphon near")) { continue }
+            if window.element is .Some(element) && ax(element, "AXCloseButton") is .Some(close) {
+                let _ = Mac.perform(close, ns("AXPress"))
+            }
+        }
+        let _ = Mac.activate_app(home, 0)
+        pump(0.5)
+        assert arrived == [true, true, true, true]
+        assert tracked == [true, true, true, true]
+        if Mac.recording() { assert pictures == 2 }
+        std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
+    } }
 }
