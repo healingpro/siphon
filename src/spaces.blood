@@ -155,6 +155,37 @@ priv fn number_at(row: Obj, name: str) -> f64 needs { Mac } {
     Mac.double_value(value)
 }
 
+priv fn window_cursor(s: Server, ids: Obj) -> Option<Obj> needs { Mac, Private } {
+    let count = Mac.count(ids)
+    if count == 0 { return .None }
+    let .Some(query) = Private.query(s.query, s.connection, ids, count.to_i32()) else { return .None }
+    let .Some(results) = Private.results(s.results, Mac.later(query)) else { return .None }
+    .Some(Mac.later(results))
+}
+
+// On macOS 15 a live capture adds a child AXWindow before its parent.
+// Withhold it while AX is busy, then keep it if its parent never appears.
+priv fn attached_helper(parent: u32, tags: u64, listed: Vec<u32>, busy: bool) -> bool {
+    parent != 0 && tags & DOCUMENT_TAG == 0 && (busy || listed.contains(parent))
+}
+
+priv fn attached_helpers(s: Server, windows: Vec<Window>, busy: bool) -> Vec<u32> needs { Mac, Private } {
+    if windows.is_empty() || !busy && windows.len() == 1 { return [] }
+    let listed = [window.id for window in windows]
+    let ids = Mac.autorelease(create(c"NSMutableArray"))
+    for id in listed {
+        if id != 0 { Mac.add_object(ids, number(id.to_u64())) }
+    }
+    let .Some(cursor) = window_cursor(s, ids) else { return [] }
+    let helpers: Vec<u32> = []
+    while Private.advance(s.advance, cursor) {
+        if attached_helper(Private.row_id(s.parent, cursor), Private.row_bits(s.tags, cursor), listed, busy) {
+            helpers.push(Private.row_id(s.row_id, cursor))
+        }
+    }
+    helpers
+}
+
 // Windows Accessibility left out because they are on another Space.
 priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -> Vec<Window> needs { Mac, Private } {
     let found: Vec<Window> = []
@@ -171,10 +202,7 @@ priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -
         rows.push(row)
         Mac.add_object(ids, id)
     }
-    if rows.is_empty() { return found }
-    let .Some(query) = Private.query(s.query, s.connection, ids, rows.len().to_i32()) else { return found }
-    let .Some(results) = Private.results(s.results, Mac.later(query)) else { return found }
-    let cursor = Mac.later(results)
+    let .Some(cursor) = window_cursor(s, ids) else { return found }
     let real: Vec<u32> = []
     while Private.advance(s.advance, cursor) {
         let parent = Private.row_id(s.parent, cursor)

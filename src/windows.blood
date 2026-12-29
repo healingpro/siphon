@@ -311,6 +311,10 @@ priv fn scan_windows(mut scan: Scan, application: Obj, recent: Vec<Focus>, minim
         }
     }
     let result = group_tabs(mut scan, deadline, mut busy)
+    if server is .Some(s) && !result.is_empty() {
+        let helpers = attached_helpers(s, scan.found, busy)
+        if !helpers.is_empty() { result = result.filter { window => !helpers.contains(window.id) } }
+    }
     if server is .Some(s) && !here_only {
         for window in distant_windows(s, spaces, pid, hidden) {
             if result.find_index({ known => known.id == window.id }).is_none() { result.push(window.clone()) }
