@@ -240,11 +240,13 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     let thaw = 0.0
     let slowest = 0.0
     Mac.click(found, 0)
+    let jumped = std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }
     if freeze == .AtClick {
         send_signal(pid, SIGSTOP)
         thaw = start + lasting
     }
     let arrived = false
+    let ended = ""
     while now() - start < 4.0 {
         pump(0.05)
         if thaw > 0.0 && now() >= thaw {
@@ -256,6 +258,10 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
         slowest = std.f64.max(slowest, now() - began)
         let step = std.hot.with_box<App, str>(token) { state =>
             if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
+        if step == "done" && ended == "" {
+            ended = std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }
+            trace.push("  ${((now() - start) * 1000.0).round()} ms jump ended: $ended")
         }
         trace.push("  ${((now() - start) * 1000.0).round()} ms $step front=${front_pid()} frozen=${thaw > 0.0}")
         // Asking a moving app anything here would change the timing under test.
@@ -275,13 +281,26 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
         }
     }
     if thaw > 0.0 { send_signal(pid, SIGCONT) }
-    if freeze != .Never { std.sys.Stdio.eprintln("Frozen click on $title: arrived=$arrived froze=${thaw != 0.0} slowest=${(slowest * 1000.0).round()} ms") }
-    // A freeze that never happened proves nothing.
-    if freeze != .Never && thaw == 0.0 { return false }
+    if freeze != .Never { std.sys.Stdio.eprintln("Frozen click on $title: arrived=$arrived switched=$jumped froze=${thaw != 0.0} ended=$ended slowest=${(slowest * 1000.0).round()} ms") }
+    // Without a freeze during a Space switch, this proves nothing.
+    if freeze != .Never && (thaw == 0.0 || !jumped) { return false }
     if slowest > 0.4 { trace.push("  siphon stopped for ${(slowest * 1000.0).round()} ms") }
     if arrived && slowest <= 0.4 { return true }
     for line in trace { std.sys.Stdio.eprintln(line) }
     false
+}
+
+// Run a jump that is already under way, and time siphon's slowest step.
+priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private } {
+    let slowest = 0.0
+    let until = now() + seconds
+    while now() < until {
+        pump(0.05)
+        let began = now()
+        std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+        slowest = std.f64.max(slowest, now() - began)
+    }
+    slowest
 }
 
 priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
@@ -392,7 +411,10 @@ test "live Dock previews switch Spaces" {
         let _ = Mac.activate_app(home, 0)
         pump(0.8)
         assert Mac.active(home) && !Mac.active(application)
-        let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
+        let steps: Vec<str> = ["siphon far", "siphon near", "siphon far", "siphon near"]
+        // Temporary: repeat the basic clicks.
+        let soak = std.sys.Env.var("SIPHON_PROBE") == .Some("soak")
+        if soak { for _ in 0..8 { for title in ["siphon far", "siphon near"] { steps.push(title) } } }
         let arrived: Vec<bool> = []
         let tracked: Vec<bool> = []
         std.hot.with_box_mut<App, ()>(token) { state =>
@@ -428,6 +450,15 @@ test "live Dock previews switch Spaces" {
             }
         }
         let failed: Vec<str> = []
+        if soak {
+            std.sys.Stdio.eprintln("SOAK clicks=${arrived.len()} arrived=${arrived.filter({ ok => ok }).len()} tracked=${tracked.filter({ ok => ok }).len()} images=$pictures")
+            if titled_window(application, "siphon near") is .Some(window) && window.element is .Some(element) {
+                if ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
+            }
+            pump(0.5)
+            assert !arrived.contains(false) && !tracked.contains(false)
+            return
+        }
         // The app stops answering, then recovers.
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
         pump(0.4)
@@ -437,8 +468,31 @@ test "live Dock previews switch Spaces" {
         pump(0.4)
         if !click_through(token, target, "siphon near") { failed.push("click after a freeze") }
         pump(0.4)
-        // Focus moved while the app wasn't answering.
+        // The user switches to another app while the clicked one is frozen.
         let pid = Mac.pid(application)
+        let distant = if titled_window(application, "siphon far") is .Some(window) { window.id } else { 0 }
+        std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, distant) }
+        send_signal(pid, SIGSTOP)
+        let _ = keep_jumping(token, 0.3)
+        let _ = Mac.activate_app(home, 0)
+        let _ = keep_jumping(token, 1.0)
+        send_signal(pid, SIGCONT)
+        let _ = keep_jumping(token, 1.5)
+        let left = std.hot.with_box<App, JumpEnd>(token) { state => state.jump_end }
+        std.sys.Stdio.eprintln("Switched away during a freeze: ${std.text.show(left)}, stayed=${front_pid() == Mac.pid(home)}")
+        if left != .MovedOn || front_pid() != Mac.pid(home) { failed.push("switch away during a freeze") }
+        // The clicked app never recovers.
+        std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, distant) }
+        send_signal(pid, SIGSTOP)
+        let slowest = keep_jumping(token, 3.0)
+        send_signal(pid, SIGCONT)
+        pump(0.6)
+        let gave_up = std.hot.with_box<App, JumpEnd>(token) { state => state.jump_end }
+        std.sys.Stdio.eprintln("Frozen throughout: ${std.text.show(gave_up)}, app in front=${front_pid() == pid}, slowest=${(slowest * 1000.0).round()} ms")
+        if gave_up != .Expired || front_pid() != pid || slowest > 0.4 { failed.push("an app that never recovers") }
+        if !click_through(token, target, "siphon near") { failed.push("click after giving up") }
+        pump(0.4)
+        // Focus moved while the app wasn't answering.
         send_signal(pid, SIGSTOP)
         std.hot.with_box_mut<App, ()>(token) { state =>
             state.recent = []
