@@ -245,45 +245,6 @@ priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Ma
     .None
 }
 
-// Temporary: what macOS reports for each window of an app.
-priv fn describe(application: Obj, when: str) -> str needs { Mac, Private } {
-    let pid = Mac.pid(application)
-    let owner = Mac.later(Mac.ax_app(pid))
-    let _ = Mac.timeout(owner, 1.0)
-    let raw: u64 = 0
-    let error = Mac.attribute(owner, ns("AXHidden"), mut raw)
-    let text = "DIAG $when hidden=${std.text.show(hidden_state(owner))} error=$error"
-    let list: u64 = 0
-    let failure = Mac.attribute(owner, ns("AXWindows"), mut list)
-    text = "$text windows_error=$failure"
-    if ax(owner, "AXWindows") is .Some(windows) {
-        text = "$text ax=${Mac.count(windows)}"
-        for i in 0..Mac.count(windows) {
-            let element = Mac.at(windows, i)
-            let b = bounds(element)
-            text = "$text [${window_id(element)} role=${attr_is(element, "AXRole", "AXWindow")} ${b.w}x${b.h} min=${ax_flag(element, "AXMinimized")}]"
-        }
-    }
-    let .Some(s) = server() else { return text }
-    let .Some(copied) = Mac.window_list(16, 0) else { return text }
-    let rows = Mac.later(copied)
-    for i in 0..Mac.count(rows) {
-        let row = Mac.at(rows, i)
-        if number_at(row, "kCGWindowOwnerPID") != pid.to_f64() || number_at(row, "kCGWindowLayer") != 0.0 { continue }
-        let id = Mac.get(row, ns("kCGWindowNumber")) ?? row
-        let .Some(q) = Private.query(s.query, s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), 1) else { continue }
-        let .Some(r) = Private.results(s.results, Mac.later(q)) else { continue }
-        let cursor = Mac.later(r)
-        let found = Private.advance(s.advance, cursor)
-        text = "$text\nDIAG   ${Mac.unsigned(id)} title=${Mac.length(Mac.get(row, ns("kCGWindowName")) ?? ns(""))} row=$found"
-        if found {
-            text = "$text parent=${Private.row_id(s.parent, cursor)} attributes=${Private.row_bits(s.attributes, cursor)} tags=${Private.row_bits(s.tags, cursor)}"
-        }
-        text = "$text spot=${std.text.show(locate(s, all_spaces(s), Mac.unsigned(id).to_u32()))}"
-    }
-    text
-}
-
 priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private } {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
@@ -316,7 +277,8 @@ test "live Space windows" {
         Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
         for _ in 0..700 {
             pump_events(0.1)
-            if !Mac.visible(near) { break }
+            // Hiding the app hides its windows too, but they are still open.
+            if !Mac.visible(near) && !Mac.app_hidden(app()) { break }
         }
     } }
 }
@@ -418,13 +380,11 @@ test "live Dock previews switch Spaces" {
         if !click_through(token, target, "siphon far") { failed.push("click a minimized window") }
         pump(0.4)
         // Hidden, with one window on each desktop.
-        std.sys.Stdio.eprintln(describe(application, "shown"))
         let titles = ["siphon near", "siphon far"]
         for title in titles {
             let _ = Mac.set_attribute(Mac.later(Mac.ax_app(Mac.pid(application))), ns("AXHidden"), flag(true))
             let _ = Mac.activate_app(home, 0)
             pump(1.2)
-            std.sys.Stdio.eprintln(describe(application, "hidden"))
             if titled_window(application, title) is .Some(window) {
                 if window.status != .Hidden { failed.push("hidden status of $title") }
             } else { failed.push("hidden $title") }

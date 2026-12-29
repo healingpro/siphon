@@ -281,6 +281,7 @@ priv extern service Mac {
     @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
 
     // Test windows
+    @objc("isHidden") fn app_hidden(obj: Obj) -> bool
     @objc("subviews") fn subviews(obj: Obj) -> Obj
     @objc("addTabViewItem:") fn add_pane(obj: Obj, item: Obj)
     @objc("setLabel:") fn pane_label(obj: Obj, text: Obj)
