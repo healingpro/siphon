@@ -18,7 +18,7 @@ about: Describe unexpected behavior and how to reproduce it
 ## Environment
 
 - macOS version and Mac model or chip
-- Siphon version or commit
+- siphon version or commit
 - Affected app and window state
 - Accessibility and Screen Recording permissions
 - Dock position, auto-hide setting, and display layout if relevant

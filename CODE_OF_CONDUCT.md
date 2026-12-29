@@ -1,6 +1,6 @@
-# Siphon Code of Conduct
+# siphon Code of Conduct
 
-Everyone is welcome to report a bug, ask a question, review a change, or contribute code. These expectations apply to everyone participating in Siphon’s GitHub spaces, including maintainers.
+Everyone is welcome to report a bug, ask a question, review a change, or contribute code. These expectations apply to everyone participating in siphon’s GitHub spaces, including maintainers.
 
 ## Working together
 
@@ -13,7 +13,7 @@ Harassment, discriminatory remarks, personal attacks, threats, unwanted sexual a
 
 ## Reporting abuse
 
-Use [GitHub’s abuse reporting form](https://github.com/contact/report-abuse) to report abuse or harassment privately. Include a link to the relevant content and enough context for GitHub to understand what happened. Reports go to GitHub, not directly to Siphon’s maintainers. You do not need to post a public issue or confront the person involved.
+Use [GitHub’s abuse reporting form](https://github.com/contact/report-abuse) to report abuse or harassment privately. Include a link to the relevant content and enough context for GitHub to understand what happened. Reports go to GitHub, not directly to siphon’s maintainers. You do not need to post a public issue or confront the person involved.
 
 ## Moderation
 

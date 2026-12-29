@@ -1,4 +1,4 @@
-# Contributing to Siphon
+# Contributing to siphon
 
 Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 

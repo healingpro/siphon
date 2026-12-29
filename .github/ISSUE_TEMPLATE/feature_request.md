@@ -1,13 +1,13 @@
 ---
 name: Feature request
-about: Suggest an improvement to Siphon’s Dock previews
+about: Suggest an improvement to siphon’s Dock previews
 ---
 
 ## What are you trying to do?
 
 <!-- Describe the problem and any workaround you use today. -->
 
-## How should Siphon behave?
+## How should siphon behave?
 
 <!-- Include an example of what you would do and what you expect to see. -->
 
