@@ -10,7 +10,7 @@ Package {
             "AXUIElementCopyAttributeValue", "AXUIElementCopyElementAtPosition",
             "AXUIElementCreateApplication", "AXUIElementCreateSystemWide",
             "AXUIElementPerformAction", "AXUIElementSetAttributeValue",
-            "AXUIElementSetMessagingTimeout", "AXValueGetValue", "CFAutorelease",
+            "AXUIElementSetMessagingTimeout", "AXValueCreate", "AXValueGetValue", "CFAutorelease",
             "CFMachPortCreateRunLoopSource", "CFMachPortInvalidate", "CFMachPortIsValid",
             "CFRelease", "CFRetain", "CFRunLoopAddSource", "CFRunLoopGetMain",
             "CFRunLoopRemoveSource", "CGColor", "CGEventCreateMouseEvent", "CGEventGetLocation",
@@ -77,7 +77,7 @@ Package {
             "stringWithUTF8String:", "systemFontOfSize:", "systemFontOfSize:weight:",
             "systemStatusBar", "systemUptime", "tag", "timestamp", "title", "type", "unhide",
             "unregisterAndReturnError:", "unsignedLongLongValue", "visibleFrame", "whiteColor",
-            "whitespaceAndNewlineCharacterSet", "windowID", "windowLayer", "windowNumber",
+            "whitespaceAndNewlineCharacterSet", "window", "windowID", "windowLayer", "windowNumber",
             "windows",
         ]
         macos: Link {

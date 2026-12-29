@@ -85,9 +85,11 @@ priv fn max_scroll(g: Layout) -> f64 {
     std.f64.max(0.0, g.grid_h - (g.frame.h - 48.0))
 }
 
-priv fn target_scroll(g: Layout, index: u64, old_vis_y: f64) -> f64 {
+priv fn target_scroll(g: Layout, index: u64, pinned: Rect) -> f64 {
+    // A bottom-Dock panel can grow upward before the grid starts scrolling.
+    let desired_vis_y = g.frame.y + g.frame.h - 40.0 - (pinned.y + pinned.h)
     let row = (index / g.columns).to_f64()
-    std.f64.max(0.0, std.f64.min(row * g.tile_h - old_vis_y, max_scroll(g)))
+    std.f64.max(0.0, std.f64.min(row * g.tile_h - desired_vis_y, max_scroll(g)))
 }
 
 priv fn tile_rect_at(g: Layout, index: u64, scroll_y: f64) -> Rect {

@@ -146,15 +146,36 @@ test "anchored layout keeps a hovered tile in place when space permits" {
     assert max_scroll(tall) > 0.0
     let old_scroll = 300.0
     let hovered_before = tile_rect_at(tall, 20, old_scroll)
-    let old_vis_y = (tall.frame.y + tall.frame.h - 40.0) - (hovered_before.y + hovered_before.h)
     let .Some(taller) = layout(mid_icon, screen, screen, 0.0, 60 + tall.columns) else {
         assert false
         return
     }
-    let new_scroll = target_scroll(taller, 20 + tall.columns, old_vis_y)
+    let new_scroll = target_scroll(taller, 20 + tall.columns, hovered_before)
     let .Some(anchored_tall) = anchored_layout(mid_icon, screen, screen, 0.0, 60 + tall.columns, hovered_before, 20 + tall.columns, new_scroll) else {
         assert false
         return
     }
     assert tile_rect_at(anchored_tall, 20 + tall.columns, new_scroll) == hovered_before
+}
+
+test "a bottom Dock panel grows into scrolling without moving the hovered tile" {
+    let screen = rect(0.0, 0.0, 1440.0, 900.0)
+    let icon = rect(696.0, 0.0, 48.0, 48.0)
+    let .Some(before) = layout(icon, screen, screen, 0.0, 18) else {
+        assert false
+        return
+    }
+    let .Some(after) = layout(icon, screen, screen, 0.0, 48) else {
+        assert false
+        return
+    }
+    assert before.frame.h < after.frame.h && max_scroll(before) == 0.0 && max_scroll(after) > 0.0
+    let hovered_before = tile_rect(before, 7)
+    let j: u64 = 7 + 30
+    let new_scroll = target_scroll(after, j, hovered_before)
+    let .Some(anchored) = anchored_layout(icon, screen, screen, 0.0, 48, hovered_before, j, new_scroll) else {
+        assert false
+        return
+    }
+    assert tile_rect_at(anchored, j, new_scroll) == hovered_before
 }

@@ -47,18 +47,41 @@ priv struct AxFault {
     last_timeout: f32 = -1.0
 }
 
-priv layer FaultAx(token: u64): Ax needs { Mac, Private } {
+priv extern service TestValues {
+    fn create(kind: u32, mut value: Point) -> Obj = "AXValueCreate"
+}
+
+// Use titles as opaque elements so a locked desktop can't mask AXRole or
+// window bounds. Return each reply at +1, like AXUIElementCopyAttributeValue.
+priv fn synthetic_attribute(element: Obj, name: Obj, mut raw: u64) -> i32 needs { Mac, TestValues } {
+    if Mac.equal(name, ns("AXWindows")) {
+        let list = create(c"NSMutableArray")
+        for title in ["First", "Twin", "Plain"] { Mac.add_object(list, ns(title)) }
+        raw = list.raw
+    } else if Mac.equal(name, ns("AXRole")) { raw = Mac.retain(ns("AXWindow")).raw }
+    else if Mac.equal(name, ns("AXTitle")) { raw = Mac.retain(element).raw }
+    else if Mac.equal(name, ns("AXPosition")) || Mac.equal(name, ns("AXSize")) {
+        let pair = Point { x: 320.0, y: 200.0 }
+        raw = TestValues.create(if Mac.equal(name, ns("AXPosition")) { 1 } else { 2 }, mut pair).raw
+    } else { return -25212 }
+    0
+}
+
+priv layer FaultAx(token: u64, synthetic: bool): Ax needs { Mac, Private, TestValues } {
     fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
         let should_fail = std.hot.with_box_mut<AxFault, bool>(token) { f =>
             f.attr_calls += 1
             f.clock_s += f.step_s
-            if f.fail_nth > 0 && Mac.equal(name, f.fail_attr) {
+            if Mac.equal(name, f.fail_attr) {
                 f.seen_attr += 1
                 if f.seen_attr == f.fail_nth { return true }
             }
             false
         }
         if should_fail { return AX_CANNOT_COMPLETE }
+        if synthetic {
+            return synthetic_attribute(element, name, mut raw)
+        }
         Mac.attribute(element, name, mut raw)
     }
     fn window_id(element: Obj, mut result: u32) -> i32 {
@@ -67,12 +90,14 @@ priv layer FaultAx(token: u64): Ax needs { Mac, Private } {
             f.fail_id
         }
         if should_fail { return AX_CANNOT_COMPLETE }
+        if synthetic { return -25208 }
         let fp = symbol(c"_AXUIElementGetWindow")
         if fp == 0 { return -25208 }
         Private.read_id(fp, element, mut result)
     }
     fn timeout(element: Obj, seconds: f32) -> i32 {
         std.hot.with_box_mut<AxFault, ()>(token) { f => f.last_timeout = seconds }
+        if synthetic { return 0 }
         Mac.timeout(element, seconds)
     }
     fn clock() -> f64 {
@@ -83,7 +108,7 @@ priv layer FaultAx(token: u64): Ax needs { Mac, Private } {
 // Accessibility answers for this process without the Accessibility permission.
 @timeout(ms: 20000)
 test "AppKit windows are grouped, sorted and filtered" {
-    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys } {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, LiveAx, objc.BlockSys } {
         if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)
@@ -103,7 +128,7 @@ test "AppKit windows are grouped, sorted and filtered" {
         let empty_fault = std.hot.box_new(AxFault { fail_attr: ns("") })
         defer std.hot.box_drop<AxFault>(empty_fault)
         let calls_after_show: u64 = 0
-        provide { FaultAx(empty_fault) } {
+        provide { FaultAx(empty_fault, false) } {
             let t0 = now()
             for step in 0..12 {
                 std.hot.with_box_mut<App, ()>(app_token) { state =>
@@ -153,17 +178,17 @@ test "AppKit windows are grouped, sorted and filtered" {
         // True mid-list AX timeout on the second window's title preserves the first window and resets its timeout.
         let mid_fault = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), fail_nth: 2 })
         defer std.hot.box_drop<AxFault>(mid_fault)
-        provide { FaultAx(mid_fault) } {
+        provide { FaultAx(mid_fault, false) } {
             let partial = read_windows(me, [], true, false, 0.2)
             assert !partial.complete
             assert titled(partial.windows, ["First"])
         }
         assert std.hot.with_box<AxFault, f32>(mid_fault) { st => st.last_timeout } == 0.0
 
-        // Elapsed-time budget stops a slow-but-answering app instead of compounding across all windows.
+        // The first lookup is also bounded when using real AX objects.
         let slow_fault = std.hot.box_new(AxFault { fail_attr: ns(""), step_s: 0.05 })
         defer std.hot.box_drop<AxFault>(slow_fault)
-        provide { FaultAx(slow_fault) } {
+        provide { FaultAx(slow_fault, false) } {
             let partial = read_windows(me, [], true, false, 0.2)
             assert !partial.complete
             assert partial.windows.len() < 3
@@ -175,7 +200,7 @@ test "AppKit windows are grouped, sorted and filtered" {
         pump(0.1)
         let id_fault = std.hot.box_new(AxFault { fail_attr: ns(""), fail_id: true })
         defer std.hot.box_drop<AxFault>(id_fault)
-        provide { FaultAx(id_fault) } {
+        provide { FaultAx(id_fault, false) } {
             std.hot.with_box_mut<App, ()>(app_token) { st =>
                 st.watch.pid = Mac.pid(me)
                 st.recent = []
@@ -203,12 +228,23 @@ test "AppKit windows are grouped, sorted and filtered" {
             assert mixed[0].status == .Minimized && mixed[1].status == .Open && mixed[2].status == .Minimized
             assert titled(list_windows(me, recent, false, false), ["Plain"])
             // A timeout while inspecting minimized tab bars preserves already-read windows and marks incomplete.
-            let tab_fault = std.hot.box_new(AxFault { fail_attr: ns("AXChildren"), fail_nth: 1 })
+            let tab_fault = std.hot.box_new(AxFault { fail_attr: ns("AXChildren"), fail_nth: 2 })
             defer std.hot.box_drop<AxFault>(tab_fault)
-            provide { FaultAx(tab_fault) } {
-                let partial_tabs = read_windows(me, recent, true, false, 0.2)
-                assert !partial_tabs.complete
-                assert partial_tabs.windows.len() >= 3
+            provide { FaultAx(tab_fault, false) } {
+                let scan = Scan {}
+                {
+                    let tick_pool = Mac.pool()
+                    defer Mac.drain(tick_pool)
+                    let partial_tabs = scan_windows(mut scan, me, recent, true, false, 0.2)
+                    assert !partial_tabs.complete
+                    assert partial_tabs.windows.len() >= 3
+                }
+                let grouped = scan_windows(mut scan, me, recent, true, false, 0.2)
+                assert grouped.complete && titled(grouped.windows, ["Twin", "Plain", "First"])
+                // Each minimized window was queried once, plus the timed-out read.
+                let minimized = scan.found.filter { window => window.status == .Minimized }
+                assert std.hot.with_box<AxFault, u64>(tab_fault) { st => st.seen_attr } == minimized.len() + 1
+                release_scan(move scan)
             }
             Mac.hide_app(app(), 0)
             pump(0.5)
@@ -224,6 +260,43 @@ test "AppKit windows are grouped, sorted and filtered" {
             Mac.release(window)
         }
         std.sys.Stdio.eprintln("Window grouping and recent-use order passed")
+    } }
+}
+
+test "AppKit previews resume slow window reads across tick budgets" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        // At 50 ms per reply even one window needs more than one tick.
+        // Drain each tick's pool so only the scan can keep its AX results alive.
+        let slow_fault = std.hot.box_new(AxFault { fail_attr: ns("AXWindows"), step_s: 0.05 })
+        defer std.hot.box_drop<AxFault>(slow_fault)
+        provide { FaultAx(slow_fault, true) } {
+            let scan = Scan {}
+            let complete = false
+            let count: u64 = 0
+            for step in 0..7 {
+                let tick_pool = Mac.pool()
+                defer Mac.drain(tick_pool)
+                let start = Ax.clock()
+                let listed = scan_windows(mut scan, me, [], true, true, 0.2)
+                let elapsed = Ax.clock() - start
+                assert elapsed > 0.0 && elapsed <= 0.200001
+                assert listed.windows.len() >= count
+                count = listed.windows.len()
+                if listed.complete {
+                    assert step > 0 && titled(listed.windows, ["First", "Twin", "Plain"])
+                    complete = true
+                    break
+                }
+                assert count < 3
+            }
+            release_scan(move scan)
+            assert complete
+        }
+        assert std.hot.with_box<AxFault, u64>(slow_fault) { st => st.seen_attr } == 1
     } }
 }
 

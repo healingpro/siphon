@@ -190,7 +190,8 @@ test "AppKit panels route clicks and clean up every Dock edge" {
 
                 // Bottom Dock middle: tile_screen_rect matches tile_rect and anchoring keeps Far under the pointer.
                 let bottom_target = Target { application, icon: icons[0], screen }
-                let .Some(g1) = layout(icons[0], f, area, 0.0, 1) else {
+                let zoom = magnification()
+                let .Some(g1) = layout(icons[0], f, area, zoom, 1) else {
                     assert false
                     return
                 }
@@ -222,7 +223,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
 
                 // Left Dock: Near shifts under the pointer, so clicks on Near are briefly guarded while Far stays clickable.
                 let left_target = Target { application, icon: icons[1], screen }
-                let .Some(lg1) = layout(icons[1], f, area, 0.0, 1) else {
+                let .Some(lg1) = layout(icons[1], f, area, zoom, 1) else {
                     assert false
                     return
                 }
@@ -274,10 +275,12 @@ test "AppKit panels route clicks and clean up every Dock edge" {
 
                 // Scrolled grid: header points do not hit scrolled tiles, and refill preserves scroll around the hovered tile.
                 let many: Vec<Window> = []
-                for k in 0..60 {
+                // Overestimate the usable viewport and add three rows of overflow.
+                let count = (area.w / g1.tile_w).ceil().to_u64() * ((area.h / g1.tile_h).ceil().to_u64() + 3)
+                for k in 0..count {
                     many.push(Window { element: .None, id: 0, title: ns("W$k"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: NOWHERE })
                 }
-                let .Some(sg1) = layout(icons[0], f, area, 0.0, many.len()) else {
+                let .Some(sg1) = layout(icons[0], f, area, zoom, many.len()) else {
                     assert false
                     return
                 }

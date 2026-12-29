@@ -50,6 +50,7 @@ priv extern service Mac {
     @objc("mouseLocation") fn mouse(obj: Obj) -> Point
     @objc("pressedMouseButtons") fn buttons(obj: Obj) -> u64
     @objc("currentEvent") fn app_event(obj: Obj) -> Option<Obj>
+    @objc("window") fn event_window(obj: Obj) -> Option<Obj>
     @objc("type") fn event_type(obj: Obj) -> u64
     @objc("timestamp") fn event_time(obj: Obj) -> f64
     @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(obj: Obj, delay: f64, target: Obj, sel: u64, info: u64, repeats: bool) -> Obj
