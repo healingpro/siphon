@@ -161,6 +161,7 @@ test "AppKit previews mark active, minimized and hidden windows" {
 // Window server moves are allowed for a process's own windows.
 priv extern service Mover {
     @indirect fn move_to(fp: u64, connection: i32, windows: Obj, space: u64)
+    @indirect fn signal(fp: u64, pid: i32, signal: i32) -> i32
 }
 
 @timeout(ms: 20000)
