@@ -267,13 +267,21 @@ priv fn thumbnail_scale(w: f64, h: f64, quality: i64, native: f64) -> f64 {
     std.f64.min(native, fit)
 }
 
+// The macOS 15 runner delivered idle samples at 432 x 169. Align both
+// scaled dimensions to pixel pairs and keep native window pixels exact.
+priv fn stream_dimension(points: f64, scale: f64, native: f64) -> u64 {
+    let pixels = points * scale
+    if scale < native { return std.num.max(1, (pixels / 2.0).round().to_u64()) * 2 }
+    std.num.max(2, pixels.round().to_u64())
+}
+
 priv fn stream_config(frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac } {
     let native = std.f64.max(1.0, Mac.pixel_scale(filter).to_f64())
     let scale = if full { native } else { thumbnail_scale(frame.w, frame.h, quality(), native) }
     let config = create(c"SCStreamConfiguration")
     Mac.fit(config, true)
-    Mac.width(config, std.num.max(2, (frame.w * scale).round().to_u64()))
-    Mac.height(config, std.num.max(2, (frame.h * scale).round().to_u64()))
+    Mac.width(config, stream_dimension(frame.w, scale, native))
+    Mac.height(config, stream_dimension(frame.h, scale, native))
     Mac.cursor(config, false)
     Mac.ignore_shadow(config, true)
     Mac.depth(config, 3)

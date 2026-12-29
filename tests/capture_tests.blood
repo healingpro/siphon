@@ -12,6 +12,17 @@ test "thumbnail capture stays within the window's native pixel size" {
     assert thumbnail_scale(100.0, 60.0, 3, 2.0) == 2.0
 }
 
+test "scaled streams use even dimensions and native peeks keep every pixel" {
+    let wide = thumbnail_scale(640.0, 250.0, 2, 1.0)
+    assert stream_dimension(640.0, wide, 1.0) == 432
+    assert stream_dimension(250.0, wide, 1.0) == 168
+    let retina = thumbnail_scale(320.0, 228.0, 2, 2.0)
+    assert stream_dimension(320.0, retina, 2.0) == 360
+    assert stream_dimension(228.0, retina, 2.0) == 256
+    assert stream_dimension(321.0, 1.0, 1.0) == 321
+    assert stream_dimension(1.0, wide, 1.0) == 2
+}
+
 priv extern service Bitmap {
     @objc("backingScaleFactor") fn backing_scale(obj: Obj) -> f64
     @objc("TIFFRepresentation") fn tiff(obj: Obj) -> Obj
@@ -339,7 +350,7 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
     assert wait_colors(token, false, false)
     let .Some(new_panel) = live_panel(token) else { assert false; return }
     let .Some(image) = Mac.get_image(new_panel.tiles[0].image) else { assert false; return }
-    assert Mac.image_size(image).x == 432.0
+    assert Mac.image_size(image) == Point { x: 432.0, y: 168.0 }
     std.sys.Stdio.eprintln("Scrolled cache, off-screen stream cleanup and resize during keep-alive passed")
     std.hot.with_box_mut<App, ()>(token) { state =>
         // Quit with active captures and another one still starting. The
