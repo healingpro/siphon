@@ -198,9 +198,13 @@ priv fn frame_image(raw: u64) -> Obj needs { Mac } {
 
 // A late full-resolution frame may arrive during the switch back to
 // thumbnails, even after dismissal. Keep the cache bounded to tile sizes.
+priv fn fits_cache(size: ThumbnailSize, w: f64, h: f64) -> bool {
+    w <= size.w * 3.0 && h <= size.h * 3.0
+}
+
 priv fn cache_frame(state: App, application: Obj, id: u32, image: Obj) needs { Mac } {
     let size = Mac.image_size(image)
-    if id != 0 && size.x <= state.style.size.w * 3.0 && size.y <= state.style.size.h * 3.0 {
+    if id != 0 && fits_cache(state.style.size, size.x, size.y) {
         Mac.save(state.cache, image, cache_key(application, id))
     }
 }
@@ -259,9 +263,20 @@ pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
         let raw: u64 = 0
         if Mac.make_image(pixels, 0, mut raw) != 0 || raw == 0 { return }
         defer Mac.cf_release(raw)
-        let image = frame_image(raw)
-        defer Mac.release(image)
-        let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => receive(mut state, stream, image) }
+        let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
+            // VideoToolbox can retain a stream buffer for the CGImage's lifetime.
+            // Detach cacheable thumbnails so old views cannot exhaust the queue.
+            let w = Mac.pixel_width(raw)
+            let h = Mac.pixel_height(raw)
+            let owned = if fits_cache(state.style.size, w.to_f64(), h.to_f64()) {
+                copy_bitmap(raw, w, h)
+            } else { Mac.cf_retain(raw) }
+            if owned == 0 { return }
+            defer Mac.cf_release(owned)
+            let image = frame_image(owned)
+            defer Mac.release(image)
+            receive(mut state, stream, image)
+        }
     }
 }
 
@@ -433,6 +448,10 @@ priv fn distant_thumbnail(size: ThumbnailSize, raw: u64, quality: i64) -> u64 ne
     if scale >= 1.0 { return Mac.cf_retain(raw) }
     let width = std.num.max(1, (w * scale).round().to_u64())
     let height = std.num.max(1, (h * scale).round().to_u64())
+    copy_bitmap(raw, width, height)
+}
+
+priv fn copy_bitmap(raw: u64, width: u64, height: u64) -> u64 needs { Mac } {
     let rgb = Mac.device_rgb()
     if rgb == 0 { return 0 }
     defer Mac.cf_release(rgb)

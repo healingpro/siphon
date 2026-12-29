@@ -172,11 +172,15 @@ test "AppKit capture follows window identity and releases streams" {
         let first_stream = original.tiles[0].stream
         std.hot.with_box_mut<App, ()>(token) { state => apply_windows(mut state, target, reversed, center(icon)) }
         assert wait_colors(token, false, true)
-        for _ in 0..2 {
-            paint_fixture(a, false)
-            assert wait_colors(token, false, false)
-            paint_fixture(a, true)
-            assert wait_colors(token, false, true)
+        // Old views may outlive a refill. Holding more thumbnails than the
+        // stream's queue depth must not prevent the next frame arriving.
+        let held = Mac.autorelease(create(c"NSMutableArray"))
+        for white in [false, true, false, true] {
+            let .Some(panel) = live_panel(token) else { assert false; return }
+            let .Some(previous) = Mac.get_image(panel.tiles[1].image) else { assert false; return }
+            Mac.add_object(held, previous)
+            paint_fixture(a, white)
+            assert wait_colors(token, false, white)
         }
         paint_fixture(a, false)
         paint_fixture(b, true)
