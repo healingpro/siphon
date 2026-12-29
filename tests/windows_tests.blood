@@ -45,6 +45,9 @@ test "AppKit windows are grouped, sorted and filtered" {
         let _ = Mac.policy(app(), 1)
         Mac.finish_launching(app())
         let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        // An app that answers with no windows is complete and should not trigger retries.
+        let empty = read_windows(me, [], true, false, 0.2)
+        assert empty.complete && empty.windows.is_empty()
         let plain = test_window("Plain", 60.0, false)
         // Same frame as the tab group, to prove it isn't mistaken for a tab.
         let twin = test_window("Twin", 420.0, false)
@@ -109,10 +112,6 @@ test "AppKit windows are grouped, sorted and filtered" {
             Mac.close(window)
             Mac.release(window)
         }
-        pump(0.2)
-        // An app that answers with no windows is complete and should not trigger retries.
-        let empty = read_windows(me, [], true, false, 0.2)
-        assert empty.complete && empty.windows.is_empty()
         std.sys.Stdio.eprintln("Window grouping and recent-use order passed")
     } }
 }
