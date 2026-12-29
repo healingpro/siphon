@@ -11,8 +11,10 @@ priv fn close_peek(mut state: App) needs { Mac } {
             resize_stream(state.style.size, stream, source, false)
         }
     }
+    let hiding = now()
     Mac.hide(peek.panel, 0)
     Mac.release(peek.panel)
+    let _ = dbg("Hide peek at $hiding took ${((now() - hiding) * 1000.0).round()} ms")
 }
 
 priv fn update_peek(mut state: App, time: f64) needs { Mac } {

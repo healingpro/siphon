@@ -153,7 +153,10 @@ test "live Dock crossings" {
         // Magnification follows the real pointer as it re-enters. Aim for
         // the second item's resting position along the Dock's axis.
         let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
+        let switching = now()
         move_pointer(point, 0.2)
+        let switched_hover = std.hot.with_box<App, Hover>(token) { s => s.hover }
+        std.sys.Stdio.eprintln("Switch at $switching end=${now()} candidate=${switched_hover.candidate} probe=${switched_hover.probe} last=${std.text.show(switched_hover.last)} mouse=${std.text.show(mouse())}")
         let .Some(switched) = live_panel(token) else {
             assert false
             return
@@ -202,7 +205,7 @@ test "live Dock crossings" {
         // Dismissal starts when the timer observes the exit, after the event was posted.
         let since = ((h.since - posted) * 1000.0).round()
         let probe = if h.probe < 0.0 { -1.0 } else { ((h.probe - posted) * 1000.0).round() }
-        std.sys.Stdio.eprintln("Exit (ms from post): outside=$outside_ms longest_gap=${(longest * 1000.0).round()} at=${((gap_start - posted) * 1000.0).round()} end=${((sampled - posted) * 1000.0).round()}")
+        std.sys.Stdio.eprintln("Exit at $posted (ms from post): outside=$outside_ms longest_gap=${(longest * 1000.0).round()} at=${((gap_start - posted) * 1000.0).round()} end=${((sampled - posted) * 1000.0).round()}")
         std.sys.Stdio.eprintln("Hover: candidate=${h.candidate} since=$since probe=$probe last=${std.text.show(h.last)} mouse=${std.text.show(pointer)}")
         assert !inside(pointer, panel_frame) && !inside(pointer, held.gap)
         assert live_panel(token).is_none()

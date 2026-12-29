@@ -57,7 +57,11 @@ priv fn dismiss(mut state: App) needs { Mac, objc.BlockSys } {
     Mac.cancel_all(state.worker)
     stop_reveal(state.reveal)
     state.reveal = 0
-    if state.preview is .Some(preview) { close_preview(preview) }
+    if state.preview is .Some(preview) {
+        let closing = now()
+        close_preview(preview)
+        let _ = dbg("Close panel at $closing took ${((now() - closing) * 1000.0).round()} ms")
+    }
     state.preview = .None
     state.highlight = .None
 }
@@ -247,6 +251,10 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
+    let began = now()
+    defer {
+        if now() - began > 0.05 { let _ = dbg("Tick at $began took ${((now() - began) * 1000.0).round()} ms") }
+    }
     expire(mut state, now())
     if !state.trusted { return }
     continue_jump(mut state)

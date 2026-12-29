@@ -249,6 +249,10 @@ priv fn sample_status(buffer: u64) -> Option<i64> needs { Mac, std.Unsafe } {
 pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     provide { Mac, std.Unsafe, objc.BlockSys } {
         if kind != 0 || buffer == 0 { return }
+        let began = now()
+        defer {
+            if now() - began > 0.015 { let _ = dbg("Sample at $began took ${((now() - began) * 1000.0).round()} ms") }
+        }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let .Some(frame_status) = sample_status(buffer) else { return }
@@ -269,6 +273,10 @@ pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
             let w = Mac.pixel_width(raw)
             let h = Mac.pixel_height(raw)
             let owned = if fits_cache(state.style.size, w.to_f64(), h.to_f64()) {
+                let copying = now()
+                defer {
+                    if now() - copying > 0.01 { let _ = dbg("Bitmap at $copying took ${((now() - copying) * 1000.0).round()} ms") }
+                }
                 copy_bitmap(raw, w, h)
             } else { Mac.cf_retain(raw) }
             if owned == 0 { return }
@@ -309,12 +317,15 @@ priv fn stream_config(size: ThumbnailSize, frame: Rect, filter: Obj, full: bool)
 
 // Reconfigure the existing stream so a peek needs no second capture session.
 priv fn resize_stream(size: ThumbnailSize, stream: Obj, window: Obj, full: bool) needs { Mac } {
+    let began = now()
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
     let config = stream_config(size, frame, filter, full)
+    let prepared = now()
     Mac.configure(stream, config, 0)
+    let _ = dbg("Resize at $began full=$full prepare=${((prepared - began) * 1000.0).round()} configure=${((now() - prepared) * 1000.0).round()} ms")
     Mac.release(config)
 }
 
