@@ -56,7 +56,7 @@ See `AGENTS.md` for the app description, working rules and scope.
 - [x] **Recent-use sorting:** most recently focused windows come first.
 - [x] **Minimized window filter:** option to include or exclude minimized windows.
 
-**How Spaces work:** macOS has no public API for this, so [spaces.blood](spaces.blood) asks the window server through private calls resolved at run time. If any are missing, previews cover the current Space only. Recheck them on each new macOS release.
+**How Spaces work:** macOS has no public API for this, so [spaces.blood](src/spaces.blood) asks the window server through private calls resolved at run time. If any are missing, previews cover the current Space only. Recheck them on each new macOS release.
 
 **Done when:** filtering, sorting and indicators are correct with multiple windows, tabs and Spaces, and excluded apps never start capture.
 

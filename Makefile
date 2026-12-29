@@ -1,15 +1,23 @@
 APP = build/siphon.app
 CONTENTS = $(APP)/Contents
-BLOOD_SOURCES = $(wildcard *.blood objc/*.blood)
+BINARY = $(CONTENTS)/MacOS/siphon
+# Watch directories too, so moving or removing a source triggers a rebuild.
+BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
+APP_INPUTS := package.blood workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
 .PHONY: app run test test-live test-dock test-spaces test-windows
-app: $(CONTENTS)/MacOS/siphon
+app: $(BINARY)
 
-$(CONTENTS)/MacOS/siphon: $(BLOOD_SOURCES) native/Info.plist
+# macOS Make 3.81 rounds timestamps to seconds. Catch edits in the same second.
+ifneq ($(shell test -f $(BINARY) && find $(APP_INPUTS) -maxdepth 0 -newer $(BINARY) -print -quit),)
+.PHONY: $(BINARY)
+endif
+
+$(BINARY): $(APP_INPUTS)
 	mkdir -p $(CONTENTS)/MacOS
 	cp native/Info.plist $(CONTENTS)/
-	blood build -o $(CONTENTS)/MacOS/siphon
+	blood build -o $@
 	codesign --force --sign - $(APP)
 
 run: app
