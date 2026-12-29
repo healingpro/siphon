@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood build

@@ -1,6 +1,7 @@
 Package {
     name: "siphon"
     version: "0.1.0"
+    toolchain: "0.0.26"
     entry: "siphon.main"
     ffi: Ffi {
         symbols: ["siphon_run", "siphon_action"]

@@ -8,3 +8,4 @@
 *.obj
 /siphon
 /build/
+.DS_Store
