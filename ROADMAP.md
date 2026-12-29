@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 4 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive.
+**Current state.** Phases 1 through 4 are complete. Phase 5 is in progress. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -77,15 +77,17 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** a native look that the user can adjust.
 
-- [ ] **Thumbnail size:** adjustable.
-- [ ] **Aspect ratios:** previews keep each window's natural proportions.
-- [ ] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
-- [ ] **Background styles:** frosted and transparent options.
-- [ ] **Titles:** adjustable visibility, size and truncation.
-- [ ] **App header:** app name and icon can be shown or hidden.
-- [ ] **Live settings preview:** appearance changes are visible while adjusting them.
+- [x] **Thumbnail size:** adjustable.
+- [x] **Aspect ratios:** previews keep each window's natural proportions.
+- [x] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
+- [x] **Background styles:** frosted and transparent options.
+- [x] **Titles:** adjustable visibility, size and truncation.
+- [x] **App header:** app name and icon can be shown or hidden.
+- [x] **Live settings preview:** appearance changes are visible while adjusting them.
 
 **CI task:** alongside the Liquid Glass work, add a second job to `.github/workflows/ci.yml` that runs the same checks on `macos-26`. Keep the `macos-15` job.
+
+**Verification:** CI confirmed that Liquid Glass is available on macOS 26 and hidden on macOS 15. Panel appearance, live capture and relaunch checks passed on both versions. Phase 5 remains open until the full Dock matrix passes.
 
 **Done when:** each setting applies correctly on every Dock edge and survives a relaunch, and both CI jobs pass.
 

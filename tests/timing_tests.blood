@@ -32,8 +32,8 @@ test "edge coordinates stay on the right display and avoid hot corners" {
 test "empty lists and unusably small display areas do not open a panel" {
     let screen = rect(0.0, 0.0, 1400.0, 900.0)
     let icon = rect(600.0, 0.0, 48.0, 48.0)
-    assert layout(icon, screen, screen, 0.0, 0).is_none()
-    assert layout(icon, screen, rect(0.0, 0.0, 130.0, 100.0), 0.0, 1).is_none()
+    assert layout(icon, screen, screen, 0.0, 0, Appearance {}).is_none()
+    assert layout(icon, screen, rect(0.0, 0.0, 130.0, 100.0), 0.0, 1, Appearance {}).is_none()
 }
 
 test "crossings include the AX boundary and reserve space for full magnification" {
@@ -43,7 +43,7 @@ test "crossings include the AX boundary and reserve space for full magnification
     for i in 0..3 {
         let sizes: Vec<f64> = [0.0, 57.0, 128.0]
         for zoom in sizes {
-            let .Some(g) = layout(icons[i], screen, screen, zoom, 60) else {
+            let .Some(g) = layout(icons[i], screen, screen, zoom, 60, Appearance {}) else {
                 assert false
                 return
             }
@@ -87,85 +87,86 @@ test "anchored layout keeps a hovered tile in place when space permits" {
 
     // Bottom Dock, middle: adding a newer window at index 0 keeps the old tile at index 1 stationary.
     let mid_icon = rect(700.0, 0.0, 48.0, 48.0)
-    let .Some(one) = layout(mid_icon, screen, screen, 0.0, 1) else {
+    let .Some(one) = layout(mid_icon, screen, screen, 0.0, 1, Appearance {}) else {
         assert false
         return
     }
     let old_tile = tile_rect(one, 0)
-    let .Some(two) = anchored_layout(mid_icon, screen, screen, 0.0, 2, old_tile, 1, 0.0) else {
+    let .Some(two) = layout(mid_icon, screen, screen, 0.0, 2, Appearance {}) else {
         assert false
         return
     }
+    anchor(mut two, dock_bounds(mid_icon, screen, screen, 0.0), old_tile, 1, 0.0)
     assert tile_rect(two, 1) == old_tile
     assert two.frame.x >= 8.0 && two.frame.x + two.frame.w <= screen.w - 8.0
     assert two.frame.y == one.frame.y
 
     // Bottom Dock near left screen edge: clamps inside the visible area instead of leaving the screen.
     let edge_icon = rect(20.0, 0.0, 48.0, 48.0)
-    let .Some(edge_one) = layout(edge_icon, screen, screen, 0.0, 1) else {
+    let .Some(edge_one) = layout(edge_icon, screen, screen, 0.0, 1, Appearance {}) else {
         assert false
         return
     }
-    let .Some(edge_two) = anchored_layout(edge_icon, screen, screen, 0.0, 2, tile_rect(edge_one, 0), 1, 0.0) else {
+    let .Some(edge_two) = layout(edge_icon, screen, screen, 0.0, 2, Appearance {}) else {
         assert false
         return
     }
+    anchor(mut edge_two, dock_bounds(edge_icon, screen, screen, 0.0), tile_rect(edge_one, 0), 1, 0.0)
     assert edge_two.frame.x >= 8.0 && edge_two.frame.x + edge_two.frame.w <= screen.w - 8.0
 
     // Right Dock: stays flush with the Dock and keeps index 1 at the old tile's screen position.
     let right_icon = rect(1352.0, 450.0, 48.0, 48.0)
-    let .Some(right_one) = layout(right_icon, screen, screen, 0.0, 1) else {
+    let .Some(right_one) = layout(right_icon, screen, screen, 0.0, 1, Appearance {}) else {
         assert false
         return
     }
     let right_old = tile_rect(right_one, 0)
-    let .Some(right_two) = anchored_layout(right_icon, screen, screen, 0.0, 2, right_old, 1, 0.0) else {
+    let .Some(right_two) = layout(right_icon, screen, screen, 0.0, 2, Appearance {}) else {
         assert false
         return
     }
+    anchor(mut right_two, dock_bounds(right_icon, screen, screen, 0.0), right_old, 1, 0.0)
     assert right_two.frame.x + right_two.frame.w == right_one.frame.x + right_one.frame.w
     assert tile_rect(right_two, 1) == right_old
 
     // Left Dock: stays flush with the Dock without detaching horizontally.
     let left_icon = rect(0.0, 450.0, 48.0, 48.0)
-    let .Some(left_one) = layout(left_icon, screen, screen, 0.0, 1) else {
+    let .Some(left_one) = layout(left_icon, screen, screen, 0.0, 1, Appearance {}) else {
         assert false
         return
     }
-    let .Some(left_two) = anchored_layout(left_icon, screen, screen, 0.0, 2, tile_rect(left_one, 0), 1, 0.0) else {
+    let .Some(left_two) = layout(left_icon, screen, screen, 0.0, 2, Appearance {}) else {
         assert false
         return
     }
+    anchor(mut left_two, dock_bounds(left_icon, screen, screen, 0.0), tile_rect(left_one, 0), 1, 0.0)
     assert left_two.frame.x == left_one.frame.x
 
     // Scrolled grid: inserting a full row above adjusts scroll offset so the hovered tile stays in place.
-    let .Some(tall) = layout(mid_icon, screen, screen, 0.0, 60) else {
+    let .Some(tall) = layout(mid_icon, screen, screen, 0.0, 60, Appearance {}) else {
         assert false
         return
     }
     assert max_scroll(tall) > 0.0
     let old_scroll = 300.0
     let hovered_before = tile_rect_at(tall, 20, old_scroll)
-    let .Some(taller) = layout(mid_icon, screen, screen, 0.0, 60 + tall.columns) else {
+    let .Some(taller) = layout(mid_icon, screen, screen, 0.0, 60 + tall.columns, Appearance {}) else {
         assert false
         return
     }
     let new_scroll = target_scroll(taller, 20 + tall.columns, hovered_before)
-    let .Some(anchored_tall) = anchored_layout(mid_icon, screen, screen, 0.0, 60 + tall.columns, hovered_before, 20 + tall.columns, new_scroll) else {
-        assert false
-        return
-    }
-    assert tile_rect_at(anchored_tall, 20 + tall.columns, new_scroll) == hovered_before
+    anchor(mut taller, dock_bounds(mid_icon, screen, screen, 0.0), hovered_before, 20 + tall.columns, new_scroll)
+    assert tile_rect_at(taller, 20 + tall.columns, new_scroll) == hovered_before
 }
 
 test "a bottom Dock panel grows into scrolling without moving the hovered tile" {
     let screen = rect(0.0, 0.0, 1440.0, 900.0)
     let icon = rect(696.0, 0.0, 48.0, 48.0)
-    let .Some(before) = layout(icon, screen, screen, 0.0, 18) else {
+    let .Some(before) = layout(icon, screen, screen, 0.0, 18, Appearance {}) else {
         assert false
         return
     }
-    let .Some(after) = layout(icon, screen, screen, 0.0, 48) else {
+    let .Some(after) = layout(icon, screen, screen, 0.0, 48, Appearance {}) else {
         assert false
         return
     }
@@ -173,9 +174,32 @@ test "a bottom Dock panel grows into scrolling without moving the hovered tile" 
     let hovered_before = tile_rect(before, 7)
     let j: u64 = 7 + 30
     let new_scroll = target_scroll(after, j, hovered_before)
-    let .Some(anchored) = anchored_layout(icon, screen, screen, 0.0, 48, hovered_before, j, new_scroll) else {
-        assert false
-        return
+    anchor(mut after, dock_bounds(icon, screen, screen, 0.0), hovered_before, j, new_scroll)
+    assert tile_rect_at(after, j, new_scroll) == hovered_before
+}
+
+test "thumbnail sizes reflow columns and clamp to small displays" {
+    let screen = rect(0.0, 0.0, 1440.0, 900.0)
+    let icon = rect(696.0, 0.0, 48.0, 48.0)
+    let percents: Vec<i64> = [75, 100, 125, 150]
+    let columns: Vec<u64> = [7, 6, 4, 4]
+    for i in 0..percents.len() {
+        let size = thumbnail_size(percents[i])
+        let .Some(g) = layout(icon, screen, screen, 0.0, 60, Appearance { size }) else { assert false; return }
+        assert g.columns == columns[i]
+        assert tile_rect_at(g, 59, max_scroll(g)).y == g.frame.y + 8.0
+        assert image_area(g.tile_w, g.tile_h, Appearance {}) == rect(8.0, 30.0, size.w, size.h)
     }
-    assert tile_rect_at(anchored, j, new_scroll) == hovered_before
+    let tiny = rect(600.0, 50.0, 200.0, 180.0)
+    let .Some(g) = layout(icon, screen, tiny, 0.0, 2, Appearance { size: thumbnail_size(150) }) else { assert false; return }
+    assert g.columns == 1 && g.frame.w == 184.0 && g.frame.h == 164.0
+    assert max_scroll(g) == g.tile_h
+}
+
+test "wide, portrait and square windows stay centered at their own aspect ratio" {
+    let area = image_area(232.0, 166.0, Appearance {})
+    assert fit_window(area, rect(30.0, 25.0, 800.0, 200.0)) == rect(8.0, 67.0, 216.0, 54.0)
+    assert fit_window(area, rect(-30.0, 70.0, 400.0, 800.0)) == rect(84.0, 30.0, 64.0, 128.0)
+    assert fit_window(area, rect(0.0, 0.0, 64.0, 64.0)) == rect(52.0, 30.0, 128.0, 128.0)
+    assert fit_window(area, EMPTY) == area
 }

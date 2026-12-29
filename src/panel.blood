@@ -39,7 +39,7 @@ priv fn register_grid() needs { Mac } {
 priv struct Tile {
     element: Option<Obj>, title: Obj, frame: Rect, id: u32, here: bool, minimized: bool
     status: Status, active: bool, place: Place, captured: bool
-    container: Obj, image: Obj, button: Obj
+    container: Obj, image: Obj, button: Obj, area: Rect
     source: Option<Obj> = .None, stream: Option<Obj> = .None
     pending_frame: bool = false, next_frame: f64 = 0.0
     first_frame_deadline: f64 = 0.0
@@ -84,6 +84,7 @@ priv fn same_windows(tiles: Vec<Tile>, windows: Vec<Window>) -> bool needs { Mac
         let t = tiles[i]
         let w = windows[i]
         if !unique_match(t, w, tiles, windows) { return false }
+        if t.frame.w != w.frame.w || t.frame.h != w.frame.h { return false }
         if t.here != w.spot.here || t.status != w.status || t.active != w.active || t.place != w.spot.place { return false }
         if t.element.is_some() != w.element.is_some() || !Mac.equal(t.title, w.title) { return false }
     }
@@ -111,7 +112,22 @@ priv fn badge(text: str, x: f64, top: f64, right: bool) -> Obj needs { Mac } {
     pill
 }
 
-priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, captured: bool,
+// Fit the image view itself so the corner mask follows the window. An
+// unavailable window gets the full image area for its app icon instead.
+priv fn fit_image(image: Obj, area: Rect, window: Rect) needs { Mac } {
+    Mac.set_frame(image, move fit_window(area, window))
+    Mac.scaling(image, 3)
+}
+
+priv fn show_thumbnail(mut tile: Tile, image: Obj) needs { Mac } {
+    if !tile.captured {
+        fit_image(tile.image, tile.area, tile.frame)
+    }
+    Mac.image(tile.image, image)
+    tile.captured = true
+}
+
+priv fn tile(delegate: Option<Obj>, grid: Obj, window: Window, picture: Option<Obj>, captured: bool,
              index: u64, geometry: Layout) -> Tile needs { Mac } {
     let w = geometry.tile_w
     let h = geometry.tile_h
@@ -119,7 +135,9 @@ priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, cap
     let y = (index / geometry.columns).to_f64() * h
     let container = view(c"NSView", rect(x, y, w, h))
     rounded(container, 10.0)
-    let image = image_view(rect(8.0, 30.0, w - 16.0, h - 38.0), picture)
+    let area = image_area(w, h, geometry.style)
+    let image = image_view(area, picture)
+    if captured { fit_image(image, area, window.frame) }
     rounded(image, 6.0)
     Mac.add(container, image)
     let status = match window.status { .Open => "", .Minimized => "Minimized", .Hidden => "Hidden" }
@@ -128,7 +146,7 @@ priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, cap
         Mac.add(container, badge(status, 14.0, h - 14.0, false))
     }
     let place = place_label(window.spot.place)
-    if place.len() > 0 { Mac.add(container, badge(place, w - 14.0, 54.0, true)) }
+    if place.len() > 0 { Mac.add(container, badge(place, w - 14.0, area.y + 24.0, true)) }
     if window.active {
         let layer = Mac.layer(container)
         Mac.border_width(layer, 2.0)
@@ -136,9 +154,7 @@ priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, cap
     }
     let title = window.title
     let text = if Mac.length(title) > 0 { title } else { ns("Window ${index + 1}") }
-    let caption = label(text, rect(10.0, 7.0, w - 20.0, 17.0), 12.0)
-    Mac.alignment(caption, 2)
-    Mac.add(container, caption)
+    add_caption(container, text, w, geometry.style)
     // A transparent button above the image and caption owns every click.
     let button = view(c"NSButton", rect(0.0, 0.0, w, h))
     Mac.bordered(button, false)
@@ -148,8 +164,10 @@ priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, cap
     Mac.accessibility(button, text)
     Mac.accessibility_value(button, ns(state))
     Mac.tag(button, index.to_i64())
-    Mac.target(button, delegate)
-    Mac.action(button, Mac.sel(c"focus:"))
+    if delegate is .Some(target) {
+        Mac.target(button, target)
+        Mac.action(button, Mac.sel(c"focus:"))
+    } else { Mac.enabled(button, false) }
     Mac.add(container, button)
     Mac.add(grid, container)
     let element: Option<Obj> = if window.element is .Some(value) { .Some(Mac.retain(value)) } else { .None }
@@ -157,38 +175,36 @@ priv fn tile(delegate: Obj, grid: Obj, window: Window, picture: Option<Obj>, cap
         element, title: Mac.retain(title), frame: window.frame, id: window.id
         here: window.spot.here, minimized: window.status == .Minimized
         status: window.status, active: window.active, place: window.spot.place, captured
-        container, image, button
+        container, image, button, area
     }
 }
 
-priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
-                      geometry: Layout, existing: Vec<Tile>) -> (Obj, Obj, Obj, Vec<Tile>) needs { Mac } {
+priv fn panel_views(geometry: Layout, name: Obj, icon: Option<Obj>, sample: bool) -> (Obj, Obj, Obj) needs { Mac } {
     let w = geometry.frame.w
     let h = geometry.frame.h
-    let icon = Mac.icon(application)
-    let glass = view(c"NSVisualEffectView", rect(0.0, 0.0, w, h))
-    Mac.material(glass, 6)
-    Mac.state(glass, 1)
-    rounded(glass, 16.0)
-    Mac.add(glass, image_view(rect(16.0, h - 31.0, 22.0, 22.0), icon))
-    Mac.add(glass, label(Mac.name(application) ?? ns("Windows"), rect(45.0, h - 30.0, w - 60.0, 19.0), 14.0))
-    let scroll = view(c"NSScrollView", rect(8.0, 8.0, w - 16.0, h - 48.0))
+    let content = view(c"NSView", rect(0.0, 0.0, w, h))
+    let body = panel_body(content, geometry.style.background, sample)
+    add_header(body, name, icon, geometry.frame, geometry.style)
+    let scroll = view(c"NSScrollView", rect(8.0, 8.0, w - 16.0, h - grid_top(geometry.style) - 8.0))
     Mac.draws_background(scroll, false)
     Mac.vertical(scroll, true)
     Mac.scroller(scroll, 1)
     let grid = view(c"SiphonGrid", rect(0.0, 0.0, w - 16.0, geometry.grid_h))
     Mac.document(scroll, grid)
-    Mac.add(glass, scroll)
+    Mac.add(body, scroll)
+    (content, scroll, grid)
+}
+
+priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
+                      geometry: Layout, existing: Vec<Tile>) -> (Obj, Obj, Obj, Vec<Tile>) needs { Mac } {
+    let icon = Mac.icon(application)
+    let (content, scroll, grid) = panel_views(geometry, Mac.name(application) ?? ns("Windows"), icon, false)
     let tiles: Vec<Tile> = []
     for i in 0..windows.len() {
         let saved = saved_image(existing, windows[i], windows)
         let picture = if saved.is_some() { saved } else { icon }
-        tiles.push(move tile(delegate, grid, windows[i], picture, saved.is_some(), i, geometry))
+        tiles.push(move tile(.Some(delegate), grid, windows[i], picture, saved.is_some(), i, geometry))
     }
-    // A visual effect view used directly as the panel's content cuts a
-    // rectangular hole in the shadow around its transparent corners.
-    let content = view(c"NSView", rect(0.0, 0.0, w, h))
-    Mac.add(content, glass)
     (content, scroll, grid, move tiles)
 }
 

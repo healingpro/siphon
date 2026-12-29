@@ -26,7 +26,40 @@ priv fn edge_for(icon: Rect, screen: Rect) -> Edge {
     if left < right { .Left } else { .Right }
 }
 
+// Only the image area scales. Keep captions, badges and insets in points.
+@derive(Copy, Eq, Show)
+priv struct ThumbnailSize { w: f64, h: f64 }
+
+priv const DEFAULT_SIZE: ThumbnailSize = ThumbnailSize { w: 216.0, h: 128.0 }
+
+priv fn thumbnail_size(percent: i64) -> ThumbnailSize {
+    let scale = percent.to_f64() / 100.0
+    ThumbnailSize { w: DEFAULT_SIZE.w * scale, h: DEFAULT_SIZE.h * scale }
+}
+
+priv const TILE_INSET: f64 = 8.0
+
+priv fn grid_top(style: Appearance) -> f64 { if style.header { 40.0 } else { 8.0 } }
+
+priv fn image_bottom(style: Appearance) -> f64 {
+    if style.titles { style.points.to_f64() + 18.0 } else { TILE_INSET }
+}
+
+priv fn image_area(w: f64, h: f64, style: Appearance) -> Rect {
+    let bottom = image_bottom(style)
+    rect(TILE_INSET, bottom, w - TILE_INSET * 2.0, h - bottom - TILE_INSET)
+}
+
+priv fn fit_window(area: Rect, window: Rect) -> Rect {
+    if window.w <= 0.0 || window.h <= 0.0 { return area }
+    let scale = std.f64.min(area.w / window.w, area.h / window.h)
+    let w = window.w * scale
+    let h = window.h * scale
+    rect(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h)
+}
+
 priv struct Layout {
+    style: Appearance = Appearance {}
     frame: Rect, gap: Rect, columns: u64, tile_w: f64, tile_h: f64, grid_h: f64
 }
 
@@ -49,19 +82,29 @@ priv fn dock_bounds(icon: Rect, screen: Rect, visible: Rect, zoom: f64) -> Bound
     Bounds { edge, left, right, bottom, top }
 }
 
-priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -> Option<Layout> {
+// The Settings sample and the Dock panel share all grid measurements.
+priv fn grid_layout(width: f64, height: f64, count: u64, style: Appearance) -> Layout {
+    let size = style.size
+    let padding = grid_top(style) + 8.0
+    let tile_w = std.f64.min(size.w + TILE_INSET * 2.0, width - 16.0)
+    let tile_h = std.f64.min(size.h + image_bottom(style) + TILE_INSET, height - padding)
+    let columns = std.num.min(count, ((width - 16.0) / tile_w).to_u64())
+    let rows = (count + columns - 1) / columns
+    let grid_h = rows.to_f64() * tile_h
+    let w = columns.to_f64() * tile_w + 16.0
+    let h = std.f64.min(grid_h + padding, height)
+    Layout { style, frame: rect(0.0, 0.0, w, h), gap: EMPTY, columns, tile_w, tile_h, grid_h }
+}
+
+priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64, style: Appearance) -> Option<Layout> {
     if count == 0 { return .None }
     let b = dock_bounds(icon, screen, visible, zoom)
     let width = b.right - b.left
     let height = b.top - b.bottom
     if width < 160.0 || height < 120.0 { return .None }
-    let columns = std.num.min(count, std.num.max(1, ((width - 16.0) / 232.0).to_u64()))
-    let rows = (count + columns - 1) / columns
-    let tile_w = std.f64.min(232.0, width - 16.0)
-    let tile_h = std.f64.min(166.0, height - 48.0)
-    let grid_h = rows.to_f64() * tile_h
-    let w = columns.to_f64() * tile_w + 16.0
-    let h = std.f64.min(grid_h + 48.0, height)
+    let g = grid_layout(width, height, count, style)
+    let w = g.frame.w
+    let h = g.frame.h
     let mid = center(icon)
     let x = match b.edge {
         .Left => b.left
@@ -78,16 +121,16 @@ priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -
         .Left => rect(mid.x, icon.y, frame.x - mid.x, icon.h)
         .Right => rect(frame.x + w, icon.y, mid.x - frame.x - w, icon.h)
     }
-    .Some(Layout { frame, gap, columns, tile_w, tile_h, grid_h })
+    .Some(Layout { frame, gap, ..move g })
 }
 
 priv fn max_scroll(g: Layout) -> f64 {
-    std.f64.max(0.0, g.grid_h - (g.frame.h - 48.0))
+    std.f64.max(0.0, g.grid_h - (g.frame.h - grid_top(g.style) - 8.0))
 }
 
 priv fn target_scroll(g: Layout, index: u64, pinned: Rect) -> f64 {
     // A bottom-Dock panel can grow upward before the grid starts scrolling.
-    let desired_vis_y = g.frame.y + g.frame.h - 40.0 - (pinned.y + pinned.h)
+    let desired_vis_y = g.frame.y + g.frame.h - grid_top(g.style) - (pinned.y + pinned.h)
     let row = (index / g.columns).to_f64()
     std.f64.max(0.0, std.f64.min(row * g.tile_h - desired_vis_y, max_scroll(g)))
 }
@@ -96,7 +139,7 @@ priv fn tile_rect_at(g: Layout, index: u64, scroll_y: f64) -> Rect {
     let col = (index % g.columns).to_f64()
     let row = (index / g.columns).to_f64()
     rect(g.frame.x + 8.0 + col * g.tile_w,
-         g.frame.y + g.frame.h - 40.0 - (row + 1.0) * g.tile_h + scroll_y,
+         g.frame.y + g.frame.h - grid_top(g.style) - (row + 1.0) * g.tile_h + scroll_y,
          g.tile_w, g.tile_h)
 }
 
@@ -104,18 +147,15 @@ priv fn tile_rect(g: Layout, index: u64) -> Rect { tile_rect_at(g, index, 0.0) }
 
 // Keep a hovered tile at its previous screen position when the panel resizes,
 // without detaching from the Dock or leaving the visible display area.
-priv fn anchored_layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64,
-                        pinned: Rect, index: u64, scroll_y: f64) -> Option<Layout> {
-    let .Some(g) = layout(icon, screen, visible, zoom, count) else { return .None }
-    let b = dock_bounds(icon, screen, visible, zoom)
+priv fn anchor(mut g: Layout, b: Bounds, pinned: Rect, index: u64, scroll_y: f64) {
     let col = (index % g.columns).to_f64()
     let row = (index / g.columns).to_f64()
     let x = if b.edge == .Bottom {
         std.f64.max(b.left, std.f64.min(pinned.x - 8.0 - col * g.tile_w, b.right - g.frame.w)).round()
     } else { g.frame.x }
     let y = if b.edge == .Bottom { g.frame.y } else {
-        std.f64.max(b.bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h - scroll_y + 40.0 - g.frame.h, b.top - g.frame.h)).round()
+        std.f64.max(b.bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h - scroll_y + grid_top(g.style) - g.frame.h, b.top - g.frame.h)).round()
     }
-    let frame = rect(x, y, g.frame.w, g.frame.h)
-    .Some(Layout { frame, ..move g })
+    g.frame.x = x
+    g.frame.y = y
 }

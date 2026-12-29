@@ -27,6 +27,7 @@ priv struct App {
     reveal: u64 = 0
     generation: u64 = 0
     worker: Obj
+    style: Appearance
     cache: Obj
     captures: Obj
     warm: Vec<Warm> = []
@@ -85,10 +86,14 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
             Mac.save_integer(defaults(), Mac.integer(Obj { raw: sender }), delay_key(s.hover.control.raw == sender))
             refresh_delays(s)
         }
-        else if selector == Mac.sel(c"changeCapture:") {
-            save_capture(s, Obj { raw: sender })
+        else if selector == Mac.sel(c"changeAppearance:") || selector == Mac.sel(c"changeCapture:") {
+            let capture_changed = selector == Mac.sel(c"changeCapture:")
+            let previous = state.style
+            if capture_changed { save_capture(s, Obj { raw: sender }) }
+            else { state.style = save_appearance(s, Obj { raw: sender }) }
+            if !capture_changed && previous == state.style { return }
             dismiss(mut state)
-            flush_captures(mut state)
+            if capture_changed || previous.size != state.style.size { flush_captures(mut state) }
             state.hover = Hover {}
         }
         else if selector == Mac.sel(c"toggleMinimized:") {
@@ -137,7 +142,7 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let selectors = [
         c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
         c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
-        c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
+        c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
     ]
     for name in selectors {
@@ -154,7 +159,8 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     Mac.serial(worker, 1)
     let cache = create(c"NSCache")
     Mac.limit(cache, 32)
-    let state = std.hot.box_new(move App { delegate, system, worker, cache, captures: Mac.group_create(), menu: menu(delegate) })
+    let style = appearance()
+    let state = std.hot.box_new(move App { delegate, system, worker, cache, style, captures: Mac.group_create(), menu: menu(delegate) })
     Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
     delegate
 }

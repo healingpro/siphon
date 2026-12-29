@@ -10,9 +10,15 @@ priv struct Obj { priv raw: u64 }
 @repr(C)
 priv struct MediaTime { value: i64, scale: i32, flags: u32, epoch: i64 }
 
+@derive(Copy)
+@repr(C)
+priv struct OSVersion { major: i64, minor: i64 = 0, patch: i64 = 0 }
+
 priv extern service Mac {
     // Runtime
     fn class_named(name: std.ffi.CStr) -> Obj = "objc_getClass"
+    fn optional_class(name: std.ffi.CStr) -> Option<Obj> = "objc_lookUpClass"
+    @objc("isOperatingSystemAtLeastVersion:") fn at_least(info: Obj, move version: OSVersion) -> bool
     fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
     fn pool() -> u64 = "objc_autoreleasePoolPush"
     fn drain(pool: u64) = "objc_autoreleasePoolPop"
@@ -136,6 +142,10 @@ priv extern service Mac {
     fn post(pid: i32, event: u64) = "CGEventPostToPid"
 
     // Windows and controls
+    @objc("removeFromSuperview") fn remove_view(obj: Obj)
+    @objc("addItemWithTitle:") fn add_choice(obj: Obj, title: Obj)
+    @objc("indexOfSelectedItem") fn selected(obj: Obj) -> i64
+    @objc("selectItemAtIndex:") fn select(obj: Obj, index: i64)
     @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(obj: Obj, move frame: Rect, style: u64, backing: u64, deferred: bool) -> Obj
     @objc("initWithFrame:") fn init_frame(obj: Obj, move frame: Rect) -> Obj
     @objc("setFrame:") fn set_frame(obj: Obj, move frame: Rect)
@@ -155,6 +165,23 @@ priv extern service Mac {
     @objc("controlAccentColor") fn accent(obj: Obj) -> Obj
     @objc("colorWithAlphaComponent:") fn alpha(obj: Obj, value: f64) -> Obj
     @objc("CGColor") fn cg_color(obj: Obj) -> u64
+    @objc("setBlendingMode:") fn blending(obj: Obj, mode: i64)
+    @objc("accessibilityDisplayShouldReduceTransparency") fn reduce_transparency(obj: Obj) -> bool
+    @objc("accessibilityDisplayShouldIncreaseContrast") fn increase_contrast(obj: Obj) -> bool
+    @objc("setMask:") fn mask(obj: Obj, mask: Obj)
+    @objc("setColors:") fn colors(obj: Obj, colors: Obj)
+    @objc("setStartPoint:") fn start_point(obj: Obj, move point: Point)
+    @objc("setEndPoint:") fn end_point(obj: Obj, move point: Point)
+    @objc("addSublayer:") fn add_layer(obj: Obj, layer: Obj)
+    @objc("setShadowOpacity:") fn shadow_opacity(obj: Obj, value: f32)
+    @objc("setShadowRadius:") fn shadow_radius(obj: Obj, value: f64)
+    @objc("setShadow:") fn text_shadow(obj: Obj, shadow: Obj)
+    @objc("setShadowOffset:") fn shadow_offset(obj: Obj, move offset: Point)
+    @objc("setShadowBlurRadius:") fn shadow_blur(obj: Obj, radius: f64)
+    @objc("setShadowColor:") fn shadow_color(obj: Obj, color: Obj)
+    @objc("setTintColor:") fn glass_tint(obj: Obj, color: Obj)
+    @objc("setStyle:") fn glass_style(obj: Obj, value: i64)
+    @objc("style") fn read_glass_style(obj: Obj) -> i64
     @objc("setMaterial:") fn material(obj: Obj, n: i64)
     @objc("setState:") fn state(obj: Obj, n: i64)
     @objc("state") fn get_state(obj: Obj) -> i64
@@ -214,6 +241,18 @@ priv extern service Mac {
     @objc("performClick:") fn click(obj: Obj, sender: u64)
     @c_symbol("siphon_flipped") fn flipped() -> std.ffi.CFn<fn(Obj, u64) -> bool>
 
+    // Local artwork for the Settings sample
+    @objc("iconForFile:") fn file_icon(obj: Obj, path: Obj) -> Obj
+    @objc("initWithSize:") fn init_size(obj: Obj, move size: Point) -> Obj
+    @objc("lockFocus") fn lock_focus(obj: Obj)
+    @objc("unlockFocus") fn unlock_focus(obj: Obj)
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn rgb(obj: Obj, r: f64, g: f64, b: f64, a: f64) -> Obj
+    @objc("initWithStartingColor:endingColor:") fn init_gradient(obj: Obj, start: Obj, end: Obj) -> Obj
+    @objc("drawInRect:angle:") fn draw_gradient(obj: Obj, move frame: Rect, angle: f64)
+    @objc("bezierPathWithOvalInRect:") fn oval(obj: Obj, move frame: Rect) -> Obj
+    @objc("setFill") fn set_fill(obj: Obj)
+    @objc("fill") fn fill(obj: Obj)
+
     // ScreenCaptureKit
     fn recording() -> bool = "CGPreflightScreenCaptureAccess"
     fn request_recording() -> bool = "CGRequestScreenCaptureAccess"
@@ -245,6 +284,8 @@ priv extern service Mac {
     @objc("startCaptureWithCompletionHandler:") fn start_stream(obj: Obj, block: objc.OnceBlock<fn(u64) -> ()>)
     @objc("updateConfiguration:completionHandler:") fn configure(obj: Obj, config: Obj, block: u64)
     @objc("stopCaptureWithCompletionHandler:") fn stop_stream(obj: Obj, block: objc.OnceBlock<fn(u64) -> ()>)
+    fn serial_queue(label: std.ffi.CStr, attributes: u64) -> u64 = "dispatch_queue_create"
+    fn release_queue(queue: u64) = "dispatch_release"
     fn group_create() -> Obj = "dispatch_group_create"
     fn group_enter(group: Obj) = "dispatch_group_enter"
     fn group_leave(group: Obj) = "dispatch_group_leave"
@@ -326,6 +367,11 @@ priv extern service Mac {
     @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
 
     // Test windows
+    @objc("flush") fn flush(obj: Obj)
+    @objc("lineBreakMode") fn break_mode(obj: Obj) -> u64
+    @objc("font") fn get_font(obj: Obj) -> Obj
+    @objc("pointSize") fn point_size(obj: Obj) -> f64
+    @objc("accessibilityLabel") fn read_label(obj: Obj) -> Option<Obj>
     @objc("isHidden") fn app_hidden(obj: Obj) -> bool
     @objc("subviews") fn subviews(obj: Obj) -> Obj
     @objc("addTabViewItem:") fn add_pane(obj: Obj, item: Obj)

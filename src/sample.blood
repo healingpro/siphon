@@ -1,0 +1,66 @@
+namespace siphon
+
+// Draw once locally. The Settings sample never needs permission or a stream.
+priv fn ellipse(frame: Rect, color: Obj) needs { Mac } {
+    Mac.set_fill(color)
+    Mac.fill(Mac.oval(Mac.class_named(c"NSBezierPath"), move frame))
+}
+
+priv fn sample_image(desktop: bool) -> Obj needs { Mac } {
+    let size = if desktop { Point { x: 396.0, y: SAMPLE_HEIGHT } } else { Point { x: 640.0, y: 400.0 } }
+    let image = Mac.autorelease(Mac.init_size(Mac.alloc(Mac.class_named(c"NSImage")), move size))
+    Mac.lock_focus(image)
+    defer Mac.unlock_focus(image)
+    let colors = Mac.class_named(c"NSColor")
+    let start = if desktop { Mac.rgb(colors, 0.14, 0.20, 0.50, 1.0) } else { Mac.rgb(colors, 1.0, 0.83, 0.53, 1.0) }
+    let end = if desktop { Mac.rgb(colors, 0.40, 0.83, 0.90, 1.0) } else { Mac.rgb(colors, 0.93, 0.33, 0.40, 1.0) }
+    let gradient = Mac.init_gradient(Mac.alloc(Mac.class_named(c"NSGradient")), start, end)
+    defer Mac.release(gradient)
+    Mac.draw_gradient(gradient, move rect(0.0, 0.0, size.x, size.y), if desktop { 30.0 } else { 90.0 })
+    if desktop {
+        // High-contrast curves cross the panel edges at every thumbnail size.
+        ellipse(rect(-372.0, 64.0, 720.0, 620.0), Mac.rgb(colors, 0.34, 0.27, 0.82, 1.0))
+        ellipse(rect(-380.0, 77.0, 720.0, 620.0), Mac.rgb(colors, 0.61, 0.47, 1.0, 1.0))
+        ellipse(rect(-389.0, 99.0, 720.0, 620.0), Mac.rgb(colors, 0.14, 0.12, 0.48, 1.0))
+        ellipse(rect(60.0, -445.0, 704.0, 680.0), Mac.rgb(colors, 0.56, 0.98, 0.98, 1.0))
+        ellipse(rect(66.0, -462.0, 704.0, 680.0), Mac.rgb(colors, 0.04, 0.56, 0.91, 1.0))
+        ellipse(rect(85.0, -500.0, 704.0, 680.0), Mac.rgb(colors, 0.08, 0.20, 0.58, 1.0))
+    } else {
+        ellipse(rect(320.0, 153.0, 164.0, 164.0), Mac.rgb(colors, 1.0, 0.94, 0.73, 1.0))
+        ellipse(rect(125.0, -242.0, 1020.0, 470.0), Mac.rgb(colors, 0.82, 0.28, 0.34, 1.0))
+        ellipse(rect(-620.0, -300.0, 1150.0, 500.0), Mac.rgb(colors, 0.54, 0.16, 0.30, 1.0))
+        ellipse(rect(45.0, -300.0, 1020.0, 435.0), Mac.rgb(colors, 0.31, 0.13, 0.27, 1.0))
+        ellipse(rect(-520.0, -375.0, 1100.0, 458.0), Mac.rgb(colors, 0.15, 0.11, 0.24, 1.0))
+    }
+    image
+}
+
+priv fn sample_view() -> Obj needs { Mac } {
+    let frame = rect(0.0, 0.0, 396.0, SAMPLE_HEIGHT)
+    let sample = view(c"NSView", frame)
+    rounded(sample, 14.0)
+    Mac.add(sample, image_view(frame, .Some(sample_image(true))))
+    Mac.associate(sample, Mac.sel(c"siphonSampleImage"), sample_image(false), 1)
+    sample
+}
+
+priv fn refresh_sample(sample: Obj, style: Appearance) needs { Mac } {
+    let children = Mac.subviews(sample)
+    if Mac.count(children) > 1 { Mac.remove_view(Mac.at(children, 1)) }
+    let bounds = Mac.bounds(sample)
+    let g = grid_layout(bounds.w, bounds.h, 1, style)
+    let icon: Option<Obj> = if Mac.app_url(workspace(), ns("com.apple.Preview")) is .Some(url)
+                              && Mac.path(url) is .Some(path) { .Some(Mac.file_icon(workspace(), path)) } else { .None }
+    let (content, _scroll, grid) = panel_views(g, ns("Preview"), icon, true)
+    let window = Window {
+        element: .None, id: 0, title: ns("Sunset over the Santa Lucia Mountains — Big Sur.jpg")
+        frame: rect(0.0, 0.0, 640.0, 400.0), status: .Open, active: false, spot: NOWHERE
+    }
+    let image = Mac.associated(sample, Mac.sel(c"siphonSampleImage"))
+    let example = tile(.None, grid, window, image, true, 0, g)
+    Mac.release(example.title)
+    let x = ((bounds.w - g.frame.w) / 2.0).round()
+    let y = ((bounds.h - g.frame.h) / 2.0).round()
+    Mac.set_frame(content, move rect(x, y, g.frame.w, g.frame.h))
+    Mac.add(sample, content)
+}

@@ -1,0 +1,195 @@
+namespace siphon
+
+@derive(Copy, Eq, Show)
+priv enum Background { Frosted, Transparent, Glass }
+
+@derive(Copy, Eq, Show)
+priv enum Truncate { End, Middle, Start }
+
+@derive(Copy, Eq, Show)
+priv struct Appearance {
+    size: ThumbnailSize = DEFAULT_SIZE
+    background: Background = .Frosted
+    titles: bool = true
+    points: i64 = 12
+    truncate: Truncate = .End
+    header: bool = true
+}
+
+// Use only names and selectors so the macOS 15 SDK never has to resolve
+// a macOS 26 class. Check the running OS before looking up the class.
+priv fn glass_class() -> Option<Obj> needs { Mac } {
+    let info = Mac.info(Mac.class_named(c"NSProcessInfo"))
+    if !Mac.at_least(info, move OSVersion { major: 26 }) { return .None }
+    Mac.optional_class(c"NSGlassEffectView")
+}
+
+priv fn appearance() -> Appearance needs { Mac } {
+    let background: Background = match integer_setting("previewBackground", 0, 0, 2) {
+        1 => .Transparent
+        2 => if glass_class().is_some() { .Glass } else { .Frosted }
+        _ => .Frosted
+    }
+    let truncate: Truncate = match integer_setting("titleTruncation", 0, 0, 2) {
+        1 => .Middle
+        2 => .Start
+        _ => .End
+    }
+    Appearance {
+        size: thumbnail_size(thumbnail_percent()), background, truncate
+        points: integer_setting("titleSize", 12, 10, 18)
+        titles: integer_setting("showTitles", 1, 0, 1) == 1
+        header: integer_setting("showAppHeader", 1, 0, 1) == 1
+    }
+}
+
+// Transparent panels need contrast against both light and dark desktops.
+priv fn text_backdrop(parent: Obj, frame: Rect) needs { Mac } {
+    let plate = view(c"NSView", frame)
+    rounded(plate, 9.0)
+    let ink = Mac.black(Mac.class_named(c"NSColor"))
+    Mac.background(Mac.layer(plate), Mac.cg_color(Mac.alpha(ink, 0.64)))
+    Mac.add(parent, plate)
+}
+
+priv fn add_caption(parent: Obj, text: Obj, width: f64, style: Appearance) needs { Mac } {
+    if !style.titles { return }
+    let size = style.points.to_f64()
+    let caption = label(text, rect(10.0, 7.0, width - 20.0, size + 5.0), size)
+    Mac.line_break(caption, match style.truncate { .End => 4, .Middle => 5, .Start => 3 })
+    Mac.alignment(caption, 1)
+    if style.background == .Transparent {
+        text_backdrop(parent, rect(6.0, 4.0, width - 12.0, size + 10.0))
+        Mac.color(caption, Mac.white(Mac.class_named(c"NSColor")))
+    } else if style.background == .Glass { glass_text(caption) }
+    Mac.add(parent, caption)
+}
+
+priv fn add_header(parent: Obj, name: Obj, icon: Option<Obj>, size: Rect, style: Appearance) needs { Mac } {
+    if !style.header { return }
+    let title = label(name, rect(45.0, size.h - 30.0, size.w - 60.0, 19.0), 14.0)
+    if style.background == .Transparent {
+        text_backdrop(parent, rect(8.0, size.h - 36.0, size.w - 16.0, 32.0))
+        Mac.color(title, Mac.white(Mac.class_named(c"NSColor")))
+    } else if style.background == .Glass { glass_text(title) }
+    Mac.add(parent, image_view(rect(16.0, size.h - 31.0, 22.0, 22.0), icon))
+    Mac.add(parent, title)
+}
+
+// Catch light along opposing curves. The mask confines the gradient to
+// the rim and leaves AppKit in charge of the material underneath.
+priv fn glass_rim(body: Obj, bounds: Rect, radius: f64) needs { Mac } {
+    let white = Mac.white(Mac.class_named(c"NSColor"))
+    let rim = Mac.layer(Mac.class_named(c"CALayer"))
+    Mac.set_frame(rim, move bounds)
+    Mac.radius(rim, radius)
+    Mac.border_width(rim, 1.25)
+    Mac.border_color(rim, Mac.cg_color(white))
+    Mac.shadow_offset(rim, move Point { x: 0.0, y: 0.0 })
+    Mac.shadow_radius(rim, 4.0)
+    Mac.shadow_opacity(rim, 1.0)
+    let stops = Mac.autorelease(create(c"NSMutableArray"))
+    for strength in [0.98f64, 0.43, 0.10, 0.26, 0.85] {
+        Mac.add_object(stops, Obj { raw: Mac.cg_color(Mac.alpha(white, strength)) })
+    }
+    let shine = Mac.layer(Mac.class_named(c"CAGradientLayer"))
+    Mac.set_frame(shine, move bounds)
+    Mac.colors(shine, stops)
+    Mac.start_point(shine, move Point { x: 0.1, y: 1.0 })
+    Mac.end_point(shine, move Point { x: 0.9, y: 0.0 })
+    Mac.radius(shine, radius)
+    Mac.masks(shine, true)
+    Mac.mask(shine, rim)
+    Mac.wants_layer(body, true)
+    Mac.add_layer(Mac.layer(body), shine)
+}
+
+priv fn glass_text(field: Obj) needs { Mac } {
+    let colors = Mac.class_named(c"NSColor")
+    Mac.color(field, Mac.white(colors))
+    let shadow = Mac.autorelease(create(c"NSShadow"))
+    Mac.shadow_color(shadow, Mac.alpha(Mac.black(colors), 0.85))
+    Mac.shadow_offset(shadow, move Point { x: 0.0, y: -0.5 })
+    Mac.shadow_blur(shadow, 2.0)
+    Mac.wants_layer(field, true)
+    Mac.text_shadow(field, shadow)
+}
+
+priv fn panel_body(root: Obj, background: Background, sample: bool) -> Obj needs { Mac } {
+    let bounds = Mac.bounds(root)
+    if background == .Glass && glass_class() is .Some(cls) {
+        let glass = Mac.autorelease(Mac.init_frame(Mac.alloc(cls), move bounds))
+        let radius = 26.0
+        Mac.glass_style(glass, 1) // NSGlassEffectViewStyleClear
+        Mac.radius(glass, radius)
+        let ink = Mac.black(Mac.class_named(c"NSColor"))
+        Mac.glass_tint(glass, Mac.alpha(ink, 0.36))
+        Mac.add(root, glass)
+        // Keep text and thumbnails fully opaque. The background alone lets
+        // fine detail show through the blur of an inactive floating panel.
+        let body = view(c"NSView", bounds)
+        if !Mac.reduce_transparency(workspace()) && !Mac.increase_contrast(workspace()) {
+            Mac.opacity(glass, 0.66)
+            glass_rim(body, bounds, radius)
+        }
+        Mac.add(root, body)
+        return body
+    }
+    if background == .Transparent {
+        // Keep the gaps between images hit-testable in a nonopaque NSPanel.
+        Mac.wants_layer(root, true)
+        let ink = Mac.black(Mac.class_named(c"NSColor"))
+        Mac.background(Mac.layer(root), Mac.cg_color(Mac.alpha(ink, 0.01)))
+        return root
+    }
+    let frosted = view(c"NSVisualEffectView", bounds)
+    Mac.material(frosted, 6)
+    Mac.state(frosted, 1)
+    if sample { Mac.blending(frosted, 1) }
+    rounded(frosted, 16.0)
+    Mac.add(root, frosted)
+    frosted
+}
+
+priv fn choice(delegate: Obj, options: Vec<str>) -> Obj needs { Mac } {
+    let button = Mac.autorelease(Mac.init_popup(Mac.alloc(Mac.class_named(c"NSPopUpButton")),
+                                                 move rect(236.0, 2.0, 160.0, 32.0), false))
+    for title in options { Mac.add_choice(button, ns(title)) }
+    Mac.target(button, delegate)
+    Mac.action(button, Mac.sel(c"changeAppearance:"))
+    button
+}
+
+priv fn backgrounds() -> Vec<str> needs { Mac } {
+    let names = ["Frosted", "Transparent"]
+    if glass_class().is_some() { names.push("Liquid Glass") }
+    names
+}
+
+priv fn refresh_appearance(s: Settings, style: Appearance) needs { Mac } {
+    refresh_size(s, thumbnail_percent())
+    let background: i64 = match style.background { .Frosted => 0, .Transparent => 1, .Glass => 2 }
+    Mac.select(s.background.control, background)
+    Mac.state(s.header.control, if style.header { 1 } else { 0 })
+    Mac.state(s.titles.control, if style.titles { 1 } else { 0 })
+    Mac.set_integer(s.points.control, style.points)
+    Mac.text(s.points.detail, ns("${style.points} pt"))
+    let cut: i64 = match style.truncate { .End => 0, .Middle => 1, .Start => 2 }
+    Mac.select(s.truncate.control, cut)
+    Mac.enabled(s.points.control, style.titles)
+    Mac.enabled(s.truncate.control, style.titles)
+    refresh_sample(s.sample, style)
+}
+
+priv fn save_appearance(s: Settings, control: Obj) -> Appearance needs { Mac } {
+    let prefs = defaults()
+    if control == s.thumbnail.control { Mac.save_integer(prefs, Mac.integer(control), ns("thumbnailPercent")) }
+    else if control == s.background.control { Mac.save_integer(prefs, Mac.selected(control), ns("previewBackground")) }
+    else if control == s.header.control { Mac.save_integer(prefs, Mac.get_state(control), ns("showAppHeader")) }
+    else if control == s.titles.control { Mac.save_integer(prefs, Mac.get_state(control), ns("showTitles")) }
+    else if control == s.points.control { Mac.save_integer(prefs, Mac.integer(control), ns("titleSize")) }
+    else if control == s.truncate.control { Mac.save_integer(prefs, Mac.selected(control), ns("titleTruncation")) }
+    let style = appearance()
+    refresh_appearance(s, style)
+    style
+}

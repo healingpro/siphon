@@ -24,6 +24,20 @@ test "AppKit integration" {
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
+        if mode == "first" {
+            clear_appearance()
+            assert appearance() == Appearance {}
+            Mac.save_integer(defaults(), 2, ns("previewBackground"))
+            assert appearance().background == (if glass_class().is_some() { Background.Glass } else { Background.Frosted })
+            Mac.save_integer(defaults(), 100, ns("titleSize"))
+            assert appearance().points == 18
+            Mac.save_integer(defaults(), -10, ns("thumbnailPercent"))
+            assert thumbnail_percent() == 75
+            Mac.save_integer(defaults(), 999, ns("thumbnailPercent"))
+            assert thumbnail_percent() == 150
+            clear_appearance()
+            assert thumbnail_percent() == 100
+        }
         let delegate = new_delegate()
         defer Mac.release(delegate)
         Mac.delegate(app(), delegate)
@@ -65,6 +79,15 @@ test "AppKit integration" {
         assert Mac.integer(s.hover.control) == delay(true).to_i64()
         assert Mac.integer(s.dismissal.control) == delay(false).to_i64()
         if mode == "relaunch" {
+            assert thumbnail_percent() == 150 && Mac.integer(s.thumbnail.control) == 150
+            assert std.hot.with_box<App, ThumbnailSize>(token) { state => state.style.size } == thumbnail_size(150)
+            assert !appearance().header && !appearance().titles
+            assert Mac.get_state(s.header.control) == 0 && Mac.get_state(s.titles.control) == 0
+            assert Mac.integer(s.points.control) == 18 && !Mac.is_enabled(s.points.control)
+            assert Mac.selected(s.truncate.control) == 1 && !Mac.is_enabled(s.truncate.control)
+            assert Mac.selected(s.background.control) == (if glass_class().is_some() { 2 } else { 1 })
+            assert Mac.frame(sample_panel(s)).h == 224.0
+            clear_appearance()
             assert quality() == 3 && frame_rate() == 5 && keep_alive() == 0
             assert Mac.integer(s.quality.control) == 3 && Mac.integer(s.rate.control) == 5 && Mac.integer(s.keep.control) == 0
             for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
@@ -80,7 +103,7 @@ test "AppKit integration" {
             Mac.remove_key(defaults(), delay_key(true))
             Mac.remove_key(defaults(), delay_key(false))
             Mac.close(s.window)
-            std.sys.Stdio.eprintln("Timing and menu bar preferences survived relaunch")
+            std.sys.Stdio.eprintln("Timing, appearance, capture and menu bar preferences survived relaunch")
             return
         }
         Mac.text(s.search, ns(" PERMISSIONS "))
@@ -102,7 +125,41 @@ test "AppKit integration" {
         Mac.set_integer(s.hover.control, 0)
         handle(delegate, Mac.sel(c"changeDelay:"), s.hover.control.raw)
         assert delay(true) == 0 && delay(false) == 750
+        query(s, "appearance")
+        assert !Mac.is_hidden(s.thumbnail.control) && Mac.is_hidden(s.quality.control)
+        assert Mac.integer(s.thumbnail.control) == 100
+        assert !Mac.is_hidden(s.sample) && Mac.frame(sample_panel(s)).h == 214.0
+        assert Mac.count_items(Mac.popup(s.background.control)) == (if glass_class().is_some() { 3 } else { 2 })
+        Mac.select(s.background.control, 1)
+        handle(delegate, Mac.sel(c"changeAppearance:"), s.background.control.raw)
+        assert appearance().background == .Transparent
+        if glass_class().is_some() {
+            Mac.select(s.background.control, 2)
+            handle(delegate, Mac.sel(c"changeAppearance:"), s.background.control.raw)
+            assert appearance().background == .Glass
+            let _ = panel_contents(sample_panel(s), appearance())
+        }
+        Mac.set_integer(s.points.control, 18)
+        handle(delegate, Mac.sel(c"changeAppearance:"), s.points.control.raw)
+        assert Mac.frame(sample_panel(s)).h == 220.0 && appearance().points == 18
+        Mac.select(s.truncate.control, 1)
+        handle(delegate, Mac.sel(c"changeAppearance:"), s.truncate.control.raw)
+        assert appearance().truncate == .Middle
+        Mac.click(s.header.control, 0)
+        assert Mac.frame(sample_panel(s)).h == 188.0 && !appearance().header
+        Mac.click(s.titles.control, 0)
+        assert Mac.frame(sample_panel(s)).h == 160.0 && !appearance().titles
+        assert !Mac.is_enabled(s.points.control) && !Mac.is_enabled(s.truncate.control)
+        query(s, "title truncation")
+        assert !Mac.is_hidden(s.sample) && !Mac.is_hidden(s.truncate.control) && Mac.is_hidden(s.header.control)
+        query(s, "thumbnail size")
+        assert !Mac.is_hidden(s.thumbnail.control)
+        Mac.set_integer(s.thumbnail.control, 150)
+        handle(delegate, Mac.sel(c"changeAppearance:"), s.thumbnail.control.raw)
+        assert thumbnail_percent() == 150 && quality() == 2
+        assert Mac.contains(Mac.value(s.thumbnail.detail), ns("324 × 192"))
         query(s, "capture")
+        assert Mac.is_hidden(s.thumbnail.control) && Mac.is_hidden(s.sample)
         assert !Mac.is_hidden(s.quality.control) && !Mac.is_hidden(s.rate.control) && !Mac.is_hidden(s.keep.control)
         assert Mac.is_hidden(s.dismissal.control)
         query(s, "frame rate")
@@ -164,6 +221,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 let pool = Mac.pool()
                 defer Mac.drain(pool)
                 let _ = Mac.policy(app(), 1)
+                clear_appearance()
                 let delegate = new_delegate()
                 defer Mac.release(delegate)
                 let token = key(delegate)
@@ -178,28 +236,35 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 ]
                 // Use only our own AX application in place of external windows.
                 let own = Mac.later(Mac.ax_app(Mac.pid(application)))
-                for icon in icons {
-                    let count: u64 = if icon.y == f.y { 2 } else { 60 }
-                    let windows = Vec.filled(count, Window { element: .Some(own), id: 0, title: ns(""), frame: EMPTY, status: .Open, active: false, spot: NOWHERE })
-                    let .Some(g) = layout(icon, f, area, 128.0, count) else {
-                        assert false
-                        return
+                let sizes: Vec<i64> = [75, 100, 125, 150]
+                for percent in sizes {
+                    let size = thumbnail_size(percent)
+                    for icon in icons {
+                        let count: u64 = if icon.y == f.y { 2 } else { 60 }
+                        let windows = Vec.filled(count, Window { element: .Some(own), id: 0, title: ns(""), frame: EMPTY, status: .Open, active: false, spot: NOWHERE })
+                        let .Some(g) = layout(icon, f, area, 128.0, count, Appearance { size }) else {
+                            assert false
+                            return
+                        }
+                        let target = Target { application, icon, screen }
+                        let preview = present(delegate, target, windows, g)
+                        let frame = Mac.frame(preview.panel)
+                        assert frame.x >= area.x && frame.y >= area.y
+                        assert frame.x + frame.w <= area.x + area.w && frame.y + frame.h <= area.y + area.h
+                        assert !inside(center(icon), frame)
+                        let image = Mac.frame(preview.tiles[0].image)
+                        assert image.w == size.w && image.h == size.h
+                        assert tile_screen_rect(preview, 0) == tile_rect(g, 0)
+                        let button = preview.tiles[1].button
+                        let point = center(Mac.frame(button))
+                        assert Mac.hit_test(button, move point) == .Some(button)
+                        assert Mac.get_tag(button) == 1
+                        let state = std.hot.box_take<App>(token)
+                        state.preview = .Some(move preview)
+                        std.hot.box_put(token, move state)
+                        Mac.click(button, 0)
+                        assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
                     }
-                    let target = Target { application, icon, screen }
-                    let preview = present(delegate, target, windows, g)
-                    let frame = Mac.frame(preview.panel)
-                    assert frame.x >= area.x && frame.y >= area.y
-                    assert frame.x + frame.w <= area.x + area.w && frame.y + frame.h <= area.y + area.h
-                    assert !inside(center(icon), frame)
-                    let button = preview.tiles[1].button
-                    let point = center(Mac.frame(button))
-                    assert Mac.hit_test(button, move point) == .Some(button)
-                    assert Mac.get_tag(button) == 1
-                    let state = std.hot.box_take<App>(token)
-                    state.preview = .Some(move preview)
-                    std.hot.box_put(token, move state)
-                    Mac.click(button, 0)
-                    assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
                 }
 
                 // In-place refill keeps the same panel, anchors when possible, and guards shifted tiles.
@@ -210,7 +275,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 // Bottom Dock middle: tile_screen_rect matches tile_rect and anchoring keeps Far under the pointer.
                 let bottom_target = Target { application, icon: icons[0], screen }
                 let zoom = magnification()
-                let .Some(g1) = layout(icons[0], f, area, zoom, 1) else {
+                let .Some(g1) = layout(icons[0], f, area, zoom, 1, Appearance {}) else {
                     assert false
                     return
                 }
@@ -242,7 +307,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
 
                 // Left Dock: Near shifts under the pointer, so clicks on Near are briefly guarded while Far stays clickable.
                 let left_target = Target { application, icon: icons[1], screen }
-                let .Some(lg1) = layout(icons[1], f, area, zoom, 1) else {
+                let .Some(lg1) = layout(icons[1], f, area, zoom, 1, Appearance {}) else {
                     assert false
                     return
                 }
@@ -299,7 +364,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 for k in 0..count {
                     many.push(Window { element: .None, id: 0, title: ns("W$k"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: NOWHERE })
                 }
-                let .Some(sg1) = layout(icons[0], f, area, zoom, many.len()) else {
+                let .Some(sg1) = layout(icons[0], f, area, zoom, many.len(), Appearance {}) else {
                     assert false
                     return
                 }

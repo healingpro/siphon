@@ -100,7 +100,14 @@ test "live Dock crossings" {
         }
         let icon = center(bounds(first))
         assert inside(icon, screen)
-        std.hot.with_box_mut<App, ()>(token) { s => s.trusted = true }
+        std.hot.with_box_mut<App, ()>(token) { s =>
+            s.trusted = true
+            // Exercise a compact panel with no header or title padding.
+            if instant {
+                let background: Background = if glass_class().is_some() { .Glass } else { .Transparent }
+                s.style = Appearance { background, size: thumbnail_size(75), header: false, titles: false }
+            }
+        }
         let timer = Mac.timer(Mac.class_named(c"NSTimer"), 0.05, delegate, Mac.sel(c"tick:"), 0, true)
         defer Mac.invalidate_timer(timer)
         move_pointer(icon, 0.65)
@@ -169,7 +176,11 @@ test "live Dock crossings" {
             return
         }
         assert Mac.window_number(held.panel) == second
-        move_pointer(center(screen), 1.1)
+        // A wide grid can cover screen center. The top margin stays clear
+        // on every Dock edge, even when the panel fills the visible area.
+        let panel_frame = Mac.frame(held.panel)
+        move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 1.1)
+        assert !inside(mouse(), panel_frame) && !inside(mouse(), held.gap)
         assert live_panel(token).is_none()
         assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
         if auto_hide { assert !inside(center(bounds(first)), screen) }
