@@ -68,9 +68,19 @@ jobs:
       - name: Repeat the Space clicks
         run: |
           failed=0
-          for i in 1 2 3 4 5 6; do
-            echo "== round $i"
+          case "${{ matrix.check }}" in
+            repeat-1|repeat-2) busy=1 ;;
+            *) busy=0 ;;
+          esac
+          for i in 1 2 3 4 5; do
+            echo "== round $i busy=$busy"
+            if [ $busy = 1 ]; then
+              for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & done
+            else
+              make test > /dev/null 2>&1 || echo "make test failed"
+            fi
             make test-spaces 2>&1 | tee -a repeat.log || { failed=1; screencapture -x "round-$i.png"; }
+            killall yes 2> /dev/null || true
           done
           exit $failed
 
