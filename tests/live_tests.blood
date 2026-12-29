@@ -350,11 +350,6 @@ test "live Space windows" {
         Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
         for _ in 0..1100 {
             pump_events(0.1)
-            // Temporary: stop answering for 0.3 of every 1.3 seconds.
-            if std.sys.Env.var("SIPHON_PROBE") == .Some("stall") {
-                let began = now()
-                if began - (began / 1.3).floor() * 1.3 < 0.15 { while now() - began < 0.3 { } }
-            }
             // Hiding the app hides its windows too, but they are still open.
             if !Mac.visible(near) && !Mac.app_hidden(app()) { break }
         }
@@ -411,10 +406,7 @@ test "live Dock previews switch Spaces" {
         let _ = Mac.activate_app(home, 0)
         pump(0.8)
         assert Mac.active(home) && !Mac.active(application)
-        let steps: Vec<str> = ["siphon far", "siphon near", "siphon far", "siphon near"]
-        // Temporary: repeat the basic clicks.
-        let soak = std.sys.Env.var("SIPHON_PROBE") == .Some("soak")
-        if soak { for _ in 0..8 { for title in ["siphon far", "siphon near"] { steps.push(title.clone()) } } }
+        let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
         let arrived: Vec<bool> = []
         let tracked: Vec<bool> = []
         std.hot.with_box_mut<App, ()>(token) { state =>
@@ -450,15 +442,6 @@ test "live Dock previews switch Spaces" {
             }
         }
         let failed: Vec<str> = []
-        if soak {
-            std.sys.Stdio.eprintln("SOAK clicks=${arrived.len()} arrived=${arrived.filter({ ok => ok }).len()} tracked=${tracked.filter({ ok => ok }).len()} images=$pictures")
-            if titled_window(application, "siphon near") is .Some(window) && window.element is .Some(element) {
-                if ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
-            }
-            pump(0.5)
-            assert !arrived.contains(false) && !tracked.contains(false)
-            return
-        }
         // The app stops answering, then recovers.
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
         pump(0.4)

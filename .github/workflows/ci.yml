@@ -29,8 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Temporary
-        check: [windows, dock-bottom, dock-left, dock-right, stall-1, stall-2, soak-1, soak-2, soak-3, soak-4, soak-5, soak-6, soak-7, soak-8, soak-9, soak-10]
+        check: [windows, dock-bottom, dock-left, dock-right]
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -49,6 +48,7 @@ jobs:
 
       # Without a second desktop, the Space tests skip themselves.
       - name: Add a second desktop
+        if: matrix.check == 'windows'
         run: |
           open -a "Mission Control"
           sleep 3
@@ -64,23 +64,6 @@ jobs:
           return "Desktops: " & total
           APPLESCRIPT
           sleep 2
-
-      # Temporary: find out how often a click between desktops fails.
-      - name: Probe
-        if: startsWith(matrix.check, 'soak-') || startsWith(matrix.check, 'stall-')
-        env:
-          CHECK: ${{ matrix.check }}
-        run: |
-          export SIPHON_PROBE="${CHECK%-*}"
-          failed=0
-          rounds="1 2"
-          if [ "$SIPHON_PROBE" = soak ]; then make test > /dev/null 2>&1 || { echo "SUITE FAILED"; failed=1; }
-          else rounds="1 2 3"; fi
-          for i in $rounds; do
-            echo "ROUND $i"
-            make test-spaces 2>&1 | tee -a probe.log || failed=1
-          done
-          exit $failed
 
       - name: Test windows, settings and Spaces
         if: matrix.check == 'windows'

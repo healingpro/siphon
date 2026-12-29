@@ -13,7 +13,7 @@ make app
 open build/siphon.app
 ```
 
-siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild. Check permissions for the app opened from Finder or with `make run`. Running the executable directly in a terminal can give different results.
+siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. macOS 15 also asks again about once a month whether siphon may keep capturing the screen. Allow it to keep window images. The local build is ad hoc signed, so macOS may require permission again after a rebuild. Check permissions for the app opened from Finder or with `make run`. Running the executable directly in a terminal can give different results.
 
 ## Settings
 
@@ -35,7 +35,7 @@ siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to
 
 macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 15.8 and 27.4 with one display.
 
-Titles of windows on other Spaces need Screen Recording access. If you turn off “When switching to an application, switch to a Space with open windows for the application” in System Settings → Desktop & Dock, clicking a window on another Space focuses it without switching to it.
+Titles of windows on other Spaces need Screen Recording access. If you turn off “When switching to an application, switch to a Space with open windows for the application” in System Settings → Desktop & Dock, clicking a window on another Space focuses it without switching to it. If the clicked app is busy, siphon keeps trying for 2.5 seconds, then brings the app forward unless you have switched to another one.
 
 ## Verify
 
