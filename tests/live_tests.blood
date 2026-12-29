@@ -349,9 +349,8 @@ test "live Space windows" {
         let .Some(other) = other_desktop(s) else { return }
         let near = test_window("siphon near", 60.0, false)
         let far = test_window("siphon far", 420.0, false)
-        let colors = Mac.class_named(c"NSColor")
-        Mac.background(near, Mac.white(colors).raw)
-        Mac.background(far, Mac.black(colors).raw)
+        paint_fixture(near, true)
+        paint_fixture(far, false)
         for window in [near, far] { Mac.show(window) }
         pump_events(0.3)
         let id = number(Mac.window_number(far).to_u64())

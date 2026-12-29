@@ -8,24 +8,49 @@ priv extern service Bitmap {
     @objc("redComponent") fn red(obj: Obj) -> f64
 }
 
-priv fn bright(image: Obj) -> bool needs { Mac, Bitmap } {
-    let size = Mac.image_size(image)
-    let data = Bitmap.decode(Mac.class_named(c"NSBitmapImageRep"), Bitmap.tiff(image))
-    Bitmap.red(Bitmap.pixel(data, (size.x / 2.0).to_i64(), (size.y / 2.0).to_i64())) > 0.5
+// Paint the content itself so the test samples a known color regardless
+// of how AppKit draws a window's default background.
+priv fn paint_fixture(window: Obj, white: bool) needs { Mac } {
+    let content = Mac.content_view(window)
+    Mac.wants_layer(content, true)
+    let colors = Mac.class_named(c"NSColor")
+    let color = if white { Mac.white(colors) } else { Mac.black(colors) }
+    Mac.background(Mac.layer(content), Mac.cg_color(color))
 }
 
-priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, Bitmap } {
+priv fn center_red(image: Obj) -> f64 needs { Mac, Bitmap } {
+    let size = Mac.image_size(image)
+    let data = Bitmap.decode(Mac.class_named(c"NSBitmapImageRep"), Bitmap.tiff(image))
+    Bitmap.red(Bitmap.pixel(data, (size.x / 2.0).to_i64(), (size.y / 2.0).to_i64()))
+}
+
+priv fn bright(image: Obj) -> bool needs { Mac, Bitmap } { center_red(image) > 0.5 }
+
+priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, Bitmap, std.sys.Stdio } {
     let until = now() + 5.0
     while now() < until {
         let pool = Mac.pool()
         defer Mac.drain(pool)
-        pump(0.05)
+        pump_events(0.05)
         let .Some(p) = live_panel(token) else { return false }
         if !p.tiles[0].captured || !p.tiles[1].captured { continue }
         if p.tiles[0].first_frame_deadline != 0.0 || p.tiles[1].first_frame_deadline != 0.0 { continue }
         let .Some(a) = Mac.get_image(p.tiles[0].image) else { continue }
         let .Some(b) = Mac.get_image(p.tiles[1].image) else { continue }
         if bright(a) == first && bright(b) == second { return true }
+    }
+    std.sys.Stdio.eprintln("Timed out waiting for window colors. Expected bright=[$first, $second]")
+    if live_panel(token) is .Some(panel) {
+        for tile in panel.tiles {
+            let started = if tile.stream is .Some(stream) {
+                Mac.associated(stream, Mac.sel(c"siphonStarted")).is_some()
+            } else { false }
+            std.sys.Stdio.eprintln("Window ${tile.id} source=${tile.source.is_some()} stream=${tile.stream.is_some()} started=$started captured=${tile.captured} waiting=${tile.first_frame_deadline > 0.0}")
+            if tile.captured && Mac.get_image(tile.image) is .Some(img) {
+                let size = Mac.image_size(img)
+                std.sys.Stdio.eprintln("Frame ${size.x} x ${size.y}, center red=${center_red(img)}")
+            }
+        }
     }
     false
 }
@@ -41,7 +66,7 @@ test "AppKit capture follows window identity and releases streams" {
         if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)
-        let _ = Mac.policy(app(), 1)
+        let _ = Mac.policy(app(), 0)
         Mac.finish_launching(app())
         if !Mac.recording() {
             std.sys.Stdio.eprintln("Live frames were skipped without Screen Recording permission")
@@ -58,9 +83,8 @@ test "AppKit capture follows window identity and releases streams" {
         let target = Target { application: Mac.current(Mac.class_named(c"NSRunningApplication")), icon, screen }
         let a = test_window("Same", 60.0, false)
         let b = test_window("Same", 420.0, false)
-        let colors = Mac.class_named(c"NSColor")
-        Mac.background(a, Mac.white(colors).raw)
-        Mac.background(b, Mac.black(colors).raw)
+        paint_fixture(a, true)
+        paint_fixture(b, false)
         Mac.show(a)
         Mac.show(b)
         defer {
@@ -70,7 +94,7 @@ test "AppKit capture follows window identity and releases streams" {
                 Mac.release(w)
             }
         }
-        pump(0.2)
+        pump_events(0.2)
         let windows: Vec<Window> = [capture_window(a), capture_window(b)]
         let reversed: Vec<Window> = [capture_window(b), capture_window(a)]
         std.hot.with_box_mut<App, ()>(token) { state => open_preview(mut state, target, windows) }
@@ -85,13 +109,13 @@ test "AppKit capture follows window identity and releases streams" {
         std.hot.with_box_mut<App, ()>(token) { state => apply_windows(mut state, target, reversed, center(icon)) }
         assert wait_colors(token, false, true)
         for _ in 0..2 {
-            Mac.background(a, Mac.black(colors).raw)
+            paint_fixture(a, false)
             assert wait_colors(token, false, false)
-            Mac.background(a, Mac.white(colors).raw)
+            paint_fixture(a, true)
             assert wait_colors(token, false, true)
         }
-        Mac.background(a, Mac.black(colors).raw)
-        Mac.background(b, Mac.white(colors).raw)
+        paint_fixture(a, false)
+        paint_fixture(b, true)
         assert wait_colors(token, true, false)
         let .Some(updated) = live_panel(token) else { assert false; return }
         assert updated.tiles[1].stream == first_stream
@@ -173,7 +197,7 @@ test "AppKit capture follows window identity and releases streams" {
                 assert bright(cached)
             } else { assert false }
         }
-        Mac.background(b, Mac.black(colors).raw)
+        paint_fixture(b, false)
         assert wait_colors(token, false, false)
         std.hot.with_box_mut<App, ()>(token) { state =>
             let .Some(current) = state.preview else { assert false; return }
@@ -214,7 +238,7 @@ test "AppKit capture follows window identity and releases streams" {
 // Reuse the two test windows so the cache and the streams have real identities.
 priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac, Private, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
     let windows: Vec<Window> = [capture_window(a), capture_window(b)]
-    Mac.background(a, Mac.white(Mac.class_named(c"NSColor")).raw)
+    paint_fixture(a, true)
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         flush_captures(mut state)
@@ -277,7 +301,7 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
         assert panel.tiles[0].source.is_none() && panel.tiles[0].stream.is_none()
         assert panel.tiles[1].stream.is_some()
     }
-    Mac.background(a, Mac.black(Mac.class_named(c"NSColor")).raw)
+    paint_fixture(a, false)
     assert wait_colors(token, false, false)
     let .Some(new_panel) = live_panel(token) else { assert false; return }
     let .Some(image) = Mac.get_image(new_panel.tiles[0].image) else { assert false; return }
