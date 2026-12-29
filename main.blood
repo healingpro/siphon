@@ -1,0 +1,34 @@
+namespace siphon
+
+priv extern service Desktop {
+    fn run() = "siphon_run"
+}
+
+pub fn main() {
+    provide { Desktop } { Desktop.run() }
+}
+
+// The native timer supplies a stable Dock target and monotonic durations.
+// Keep the previous panel while crossing a gap or passing another icon.
+@derive(Copy)
+@repr(u8)
+pub enum Action { Wait, Show, Hide }
+
+@export("siphon_action")
+pub fn action(target: i32, displayed: i32, dwell_ms: u64, away_ms: u64) -> Action {
+    if target != 0 && target != displayed && dwell_ms >= 250 { return .Show }
+    if displayed != 0 && target != displayed && away_ms >= 350 { return .Hide }
+    .Wait
+}
+
+test "brief flyovers do not open a preview" {
+    assert action(12, 0, 249, 0) is .Wait
+    assert action(12, 0, 250, 0) is .Show
+}
+
+test "cross the gap and switch apps without flicker" {
+    assert action(0, 12, 0, 349) is .Wait
+    assert action(0, 12, 0, 350) is .Hide
+    assert action(13, 12, 250, 400) is .Show
+    assert action(12, 12, 1000, 1000) is .Wait
+}
