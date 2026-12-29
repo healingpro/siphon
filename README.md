@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Siphon
+# siphon
 
 Hover over a running app in the macOS Dock for a quarter second to see its windows. Move into the panel and click a thumbnail to bring that window forward. Scroll to see additional rows. Moving away dismisses the panel after 350 ms.
 
@@ -10,10 +10,10 @@ On Apple Silicon with macOS 15 or later, install Xcode Command Line Tools and [B
 
 ```sh
 make app
-open build/Siphon.app
+open build/siphon.app
 ```
 
-Siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild.
+siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild.
 
 ## How it works
 

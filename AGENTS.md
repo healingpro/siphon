@@ -3,9 +3,9 @@ Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures
 Run `blood check` and `blood test` after edits (both auto-sync disk).
 Run `blood lint` and `blood build` before finishing.
 
-## Siphon
+## siphon
 
-Siphon is a macOS menu bar app that shows previews of an app's windows when you hover over its Dock icon.
+siphon is a macOS menu bar app that shows previews of an app's windows when you hover over its Dock icon.
 
 ## Working rules
 

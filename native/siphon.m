@@ -110,7 +110,7 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
     return titles == 1 ? byTitle : frames == 1 ? byFrame : nil;
 }
 
-@interface Siphon : NSObject <NSApplicationDelegate>
+@interface siphon : NSObject <NSApplicationDelegate>
 @property(strong) NSStatusItem *status;
 @property(strong) NSPanel *panel;
 @property(strong) NSRunningApplication *displayed;
@@ -124,13 +124,13 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
 @property double lastProbe;
 @end
 
-@implementation Siphon
+@implementation siphon
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    self.status.button.image = [NSImage imageWithSystemSymbolName:@"rectangle.on.rectangle" accessibilityDescription:@"Siphon"];
+    self.status.button.image = [NSImage imageWithSystemSymbolName:@"rectangle.on.rectangle" accessibilityDescription:@"siphon"];
     NSMenu *menu = [NSMenu new];
     for (NSArray *entry in @[@[@"Accessibility", @"access:"], @[@"Screen Recording", @"record:"],
-                              @[@"Quit Siphon", @"quit:"]]) {
+                              @[@"Quit siphon", @"quit:"]]) {
         NSMenuItem *item = [menu addItemWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];
         item.target = self;
     }
@@ -151,8 +151,8 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
     [items[0] setState:self.trusted];
     BOOL recording = CGPreflightScreenCaptureAccess();
     [items[1] setState:recording];
-    self.status.button.toolTip = !self.trusted ? @"Siphon needs Accessibility access" :
-        !recording ? @"Siphon needs Screen Recording for thumbnails" : @"Siphon";
+    self.status.button.toolTip = !self.trusted ? @"siphon needs Accessibility access" :
+        !recording ? @"siphon needs Screen Recording for thumbnails" : @"siphon";
     self.status.button.title = self.trusted && recording ? @"" : @"!";
     self.status.length = self.trusted && recording ? NSSquareStatusItemLength : NSVariableStatusItemLength;
     if (self.trusted && !recording && !self.requestedRecording) {
@@ -380,7 +380,7 @@ void siphon_run(void) {
                    CGPreflightScreenCaptureAccess() ? "yes" : "no");
             return;
         }
-        __attribute__((objc_precise_lifetime)) Siphon *delegate = [Siphon new];
+        __attribute__((objc_precise_lifetime)) siphon *delegate = [siphon new];
         application.delegate = delegate;
         [application run];
         (void)delegate;

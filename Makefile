@@ -1,13 +1,13 @@
-APP = build/Siphon.app
+APP = build/siphon.app
 CONTENTS = $(APP)/Contents
 
 .PHONY: app run test
-app: $(CONTENTS)/MacOS/Siphon
+app: $(CONTENTS)/MacOS/siphon
 
-$(CONTENTS)/MacOS/Siphon: package.blood $(wildcard *.blood native/*)
+$(CONTENTS)/MacOS/siphon: package.blood $(wildcard *.blood native/*)
 	mkdir -p $(CONTENTS)/MacOS
 	cp native/Info.plist $(CONTENTS)/
-	blood build -o $(CONTENTS)/MacOS/Siphon
+	blood build -o $(CONTENTS)/MacOS/siphon
 	codesign --force --sign - $(APP)
 
 run: app

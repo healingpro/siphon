@@ -1,4 +1,4 @@
-#import "../native/Siphon.m"
+#import "../native/siphon.m"
 #include <assert.h>
 
 // Hover timing is covered by the Blood tests.
@@ -6,7 +6,7 @@ Action siphon_action(int32_t __unused target, int32_t __unused displayed, uint64
     abort();
 }
 
-@interface TestController : Siphon
+@interface TestController : siphon
 @property(strong) Tile *clicked;
 @end
 @implementation TestController
