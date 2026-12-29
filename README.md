@@ -33,13 +33,13 @@ When Dock auto-hide is enabled, siphon temporarily intercepts mouse-exit events 
 
 siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to pair snapshots with Accessibility windows. If unavailable, it uses frame and title matching and skips ambiguous images.
 
-macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 27.4 with one display.
+macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 15.8 and 27.4 with one display.
 
 Titles of windows on other Spaces need Screen Recording access. If you turn off “When switching to an application, switch to a Space with open windows for the application” in System Settings → Desktop & Dock, clicking a window on another Space focuses it without switching to it.
 
 ## Verify
 
-Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
+Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. The Space checks in `make test` need a second desktop, which you can add in Mission Control. CI runs these tests and the pointer checks below on macOS 15.
 
 For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration.
 
