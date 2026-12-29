@@ -72,8 +72,11 @@ priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, objc.
 priv fn tick(mut state: App) needs { Mac, Private, objc.BlockSys } {
     if !state.trusted { return }
     continue_jump(mut state)
-    let p = mouse()
-    let time = now()
+    let system = state.system
+    tick_at(mut state, mouse(), now()) { p => dock_target(system, p) }
+}
+
+priv fn tick_at(mut state: App, p: Point, time: f64, probe: Point -> Option<Target>) needs { Mac, Private, objc.BlockSys } {
     let displayed: i32 = 0
     let gap = EMPTY
     if state.preview is .Some(preview) {
@@ -103,7 +106,7 @@ priv fn tick(mut state: App) needs { Mac, Private, objc.BlockSys } {
     if idle && p == state.hover.last && time - state.hover.probe < 0.5 { return }
     state.hover.last = p
     state.hover.probe = time
-    let target = dock_target(state.system, p)
+    let target = probe(p)
     if target.is_none() && inside(p, gap) {
         state.hover.candidate = displayed
         return

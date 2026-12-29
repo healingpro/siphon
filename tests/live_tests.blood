@@ -356,9 +356,269 @@ test "live Space windows" {
     } }
 }
 
+priv fn save_default(pref: Obj) -> Option<Obj> needs { Mac } {
+    if Mac.get(defaults(), pref) is .Some(value) { .Some(Mac.retain(value)) } else { .None }
+}
+
+priv fn restore_default(pref: Obj, saved: Option<Obj>) needs { Mac } {
+    if saved is .Some(value) {
+        Mac.save(defaults(), value, pref)
+        Mac.release(value)
+    } else {
+        Mac.remove_key(defaults(), pref)
+    }
+}
+
+priv fn hovered_tile_at(preview: Preview, p: Point) -> Option<u64> needs { Mac } {
+    if !inside(p, Mac.frame(preview.panel)) { return .None }
+    let point = Mac.from_screen(preview.panel, move p)
+    for i in 0..preview.tiles.len() {
+        let container = preview.tiles[i].container
+        if inside(Mac.from_view(container, move point, 0), Mac.bounds(container)) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn step_icon(token: u64, target: Target, p: Point) -> f64 needs { Mac, Private, objc.BlockSys } {
+    let began = now()
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, p, now()) { at => if inside(at, target.icon) { .Some(target) } else { .None } }
+    }
+    now() - began
+}
+
+priv fn step_live(token: u64) -> f64 needs { Mac, Private, objc.BlockSys } {
+    let began = now()
+    std.hot.with_box_mut<App, ()>(token) { state => tick(mut state) }
+    now() - began
+}
+
+priv fn reset_hover(token: u64) needs { Mac } {
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        dismiss(mut state)
+        state.hover = Hover {}
+    }
+}
+
+priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Mover, Pointer, objc.BlockSys } {
+    let pid = Mac.pid(target.application)
+    let saved_hover = save_default(delay_key(true))
+    let saved_dismiss = save_default(delay_key(false))
+    let saved_space = save_default(space_key())
+    defer restore_default(space_key(), saved_space)
+    defer restore_default(delay_key(false), saved_dismiss)
+    defer restore_default(delay_key(true), saved_hover)
+    let original = cg_mouse()
+    defer move_pointer(original, 0.05)
+    defer reset_hover(token)
+    Mac.save_integer(defaults(), 0, delay_key(true))
+    Mac.save_integer(defaults(), 150, delay_key(false))
+    let f = Mac.frame(target.screen)
+    let away_cocoa = Point { x: f.x + f.w / 2.0, y: f.y + f.h - 100.0 }
+    let away_cg = Point { x: away_cocoa.x, y: screen_top() - away_cocoa.y }
+    let icon_pt = center(target.icon)
+
+    // 1. Freeze that ends (windows on both desktops, pointer inside panel).
+    Mac.save_integer(defaults(), 0, space_key())
+    reset_hover(token)
+    move_pointer(away_cg, 0.05)
+    {
+        send_signal(pid, SIGSTOP)
+        defer send_signal(pid, SIGCONT)
+        let slowest = step_icon(token, target, icon_pt)
+        let initial = live_panel(token)
+        let before_count: u64 = if initial is .Some(p) { p.tiles.len() } else { 0 }
+        let before_far = if initial is .Some(p) && p.tiles.len() == 1 { Mac.equal(p.tiles[0].title, ns("siphon far")) } else { false }
+        let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
+        if initial is .Some(p) {
+            let pf = Mac.frame(p.panel)
+            // Left quarter of the first tile: re-centering without anchoring would put siphon near here.
+            let hover_cocoa = Point { x: pf.x + 8.0 + 50.0, y: pf.y + 8.0 + 83.0 }
+            move_pointer(Point { x: hover_cocoa.x, y: screen_top() - hover_cocoa.y }, 0.05)
+        }
+        let frozen_until = now() + 0.5
+        while now() < frozen_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_live(token))
+        }
+        send_signal(pid, SIGCONT)
+        let wait_until = now() + 2.0
+        while now() < wait_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_live(token))
+            let count: u64 = if live_panel(token) is .Some(p) { p.tiles.len() } else { 0 }
+            if count == 2 { break }
+        }
+        let after = live_panel(token)
+        let after_count: u64 = if after is .Some(p) { p.tiles.len() } else { 0 }
+        let ordered = if after is .Some(p) && p.tiles.len() == 2 {
+            Mac.equal(p.tiles[0].title, ns("siphon near")) && Mac.equal(p.tiles[1].title, ns("siphon far"))
+        } else { false }
+        let same_panel = if after is .Some(p) { panel_id != 0 && Mac.window_number(p.panel) == panel_id } else { false }
+        let under_pointer: Option<u64> = if after is .Some(p) { hovered_tile_at(p, mouse()) } else { .None }
+        let same_tile = if after is .Some(p) && under_pointer is .Some(i) {
+            Mac.equal(p.tiles[i].title, ns("siphon far"))
+        } else { false }
+        let images: u64 = 0
+        let img_deadline = now() + 5.0
+        while images < 2 && now() < img_deadline {
+            pump(0.05)
+            images = std.hot.with_box<App, u64>(token) { state =>
+                let .Some(preview) = state.preview else { return 0 }
+                preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
+            }
+            if !Mac.recording() { break }
+        }
+        let images_ok = !Mac.recording() || images == 2
+        std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images slowest=${(slowest * 1000.0).round()} ms")
+        if !before_far || after_count != 2 || !ordered || !same_panel || !same_tile || !images_ok || slowest > 0.4 {
+            failed.push("frozen hover recovery across Spaces")
+        }
+    }
+    pump(0.2)
+
+    // 2. Freeze that ends (current Space only, so no panel opens initially).
+    Mac.save_integer(defaults(), 1, space_key())
+    reset_hover(token)
+    move_pointer(away_cg, 0.05)
+    {
+        send_signal(pid, SIGSTOP)
+        defer send_signal(pid, SIGCONT)
+        let slowest = step_icon(token, target, icon_pt)
+        let initially_none = live_panel(token).is_none()
+        let frozen_until = now() + 0.5
+        while now() < frozen_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        }
+        send_signal(pid, SIGCONT)
+        let wait_until = now() + 2.0
+        while now() < wait_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+            if live_panel(token).is_some() { break }
+        }
+        let after = live_panel(token)
+        let count: u64 = if after is .Some(p) { p.tiles.len() } else { 0 }
+        let near_only = if after is .Some(p) && p.tiles.len() == 1 {
+            Mac.equal(p.tiles[0].title, ns("siphon near"))
+        } else { false }
+        std.sys.Stdio.eprintln("Frozen hover (this Space only): initially_none=$initially_none count=$count near_only=$near_only slowest=${(slowest * 1000.0).round()} ms")
+        if !initially_none || !near_only || slowest > 0.4 {
+            failed.push("frozen hover recovery on current Space only")
+        }
+    }
+    pump(0.2)
+
+    // 3. App never recovers (both with partial panel and with current Space only).
+    {
+        Mac.save_integer(defaults(), 0, space_key())
+        reset_hover(token)
+        move_pointer(away_cg, 0.05)
+        send_signal(pid, SIGSTOP)
+        defer send_signal(pid, SIGCONT)
+        let slowest = step_icon(token, target, icon_pt)
+        let initial = live_panel(token)
+        let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
+        if initial is .Some(p) {
+            move_pointer(center(flip(Mac.frame(p.panel), screen_top())), 0.05)
+        }
+        let stop_until = now() + 3.1
+        while now() < stop_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_live(token))
+        }
+        send_signal(pid, SIGCONT)
+        // Once the retry limit expires, recovering later must not keep retrying on its own.
+        let quiet_until = now() + 0.7
+        while now() < quiet_until {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_live(token))
+        }
+        let after_a = live_panel(token)
+        let stopped_a = if after_a is .Some(p) { p.tiles.len() == 1 && Mac.window_number(p.panel) == panel_id } else { false }
+
+        Mac.save_integer(defaults(), 1, space_key())
+        reset_hover(token)
+        move_pointer(away_cg, 0.05)
+        send_signal(pid, SIGSTOP)
+        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        let stop_until_b = now() + 3.1
+        while now() < stop_until_b {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        }
+        send_signal(pid, SIGCONT)
+        let quiet_until_b = now() + 0.7
+        while now() < quiet_until_b {
+            pump(0.05)
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        }
+        let stopped_b = live_panel(token).is_none()
+        std.sys.Stdio.eprintln("Frozen hover throughout: panel_stopped=$stopped_a empty_stopped=$stopped_b slowest=${(slowest * 1000.0).round()} ms")
+        if !stopped_a || !stopped_b || slowest > 0.4 {
+            failed.push("frozen hover that never recovers")
+        }
+    }
+    pump(0.2)
+
+    // 4. Pointer leaves during the freeze (both with partial panel and with current Space only).
+    {
+        Mac.save_integer(defaults(), 0, space_key())
+        reset_hover(token)
+        move_pointer(away_cg, 0.05)
+        send_signal(pid, SIGSTOP)
+        defer send_signal(pid, SIGCONT)
+        let _ = step_icon(token, target, icon_pt)
+        let opened = live_panel(token).is_some()
+        if live_panel(token) is .Some(p) {
+            move_pointer(center(flip(Mac.frame(p.panel), screen_top())), 0.05)
+            let _ = step_live(token)
+        }
+        move_pointer(away_cg, 0.05)
+        let dismiss_until = now() + 0.5
+        while now() < dismiss_until {
+            pump(0.05)
+            let _ = step_live(token)
+        }
+        let dismissed = live_panel(token).is_none()
+        send_signal(pid, SIGCONT)
+        let after_until = now() + 0.8
+        while now() < after_until {
+            pump(0.05)
+            let _ = step_live(token)
+        }
+        let stayed_closed_a = opened && dismissed && live_panel(token).is_none()
+
+        Mac.save_integer(defaults(), 1, space_key())
+        reset_hover(token)
+        move_pointer(away_cg, 0.05)
+        send_signal(pid, SIGSTOP)
+        let _ = step_icon(token, target, icon_pt)
+        let none_before = live_panel(token).is_none()
+        let leave_until = now() + 0.25
+        while now() < leave_until {
+            pump(0.05)
+            let _ = step_icon(token, target, away_cocoa)
+        }
+        send_signal(pid, SIGCONT)
+        let after_until_b = now() + 0.8
+        while now() < after_until_b {
+            pump(0.05)
+            let _ = step_icon(token, target, away_cocoa)
+        }
+        let stayed_closed_b = none_before && live_panel(token).is_none()
+        std.sys.Stdio.eprintln("Frozen hover left early: panel_stayed_closed=$stayed_closed_a empty_stayed_closed=$stayed_closed_b")
+        if !stayed_closed_a || !stayed_closed_b {
+            failed.push("pointer leaving during frozen hover")
+        }
+    }
+    pump(0.2)
+}
+
 @timeout(ms: 120000)
 test "live Dock previews switch Spaces" {
-    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover, objc.BlockSys } {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover, Pointer, objc.BlockSys } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)
@@ -487,6 +747,8 @@ test "live Dock previews switch Spaces" {
         let found = std.hot.with_box<App, bool>(token) { state => !state.recent.is_empty() }
         std.sys.Stdio.eprintln("Focus read while frozen: missed=$missed, found later=$found")
         if !missed || !found { failed.push("focus read after a freeze") }
+        // Hovering an app that stops answering.
+        check_frozen_hover(token, target, mut failed)
         // From a full-screen Space and back to it.
         set_window(application, "siphon near", "AXFullScreen", true)
         if titled_window(application, "siphon near") is .Some(window) {
