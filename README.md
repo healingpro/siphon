@@ -2,7 +2,7 @@
 
 # siphon
 
-Hover over a running app in the macOS Dock for a quarter second to see its windows. Move into the panel and click a thumbnail to bring that window forward. Scroll to see additional rows. Moving away dismisses the panel after 350 ms.
+Hover over a running app in the macOS Dock to see its windows. Once the panel opens, move to another app to switch previews immediately. Move into the panel and click a thumbnail to bring that window forward. Scroll to see additional rows.
 
 ## Build and run
 
@@ -13,25 +13,33 @@ make app
 open build/siphon.app
 ```
 
-siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild.
+siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild. Check permissions for the app opened from Finder or with `make run`. Running the executable directly in a terminal can give different results.
 
 ## Settings
 
-Click the menu bar icon and choose **Settings…**. Search by category (General or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+Click the menu bar icon and choose **Settings…**. Search by category (General, Timing or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
 
 With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
 
+Under **Timing**, **Hover delay** controls how long you wait for the first preview (250 ms by default). **Dismissal delay** controls how long the panel stays open after you move away (350 ms by default). Both sliders run from 0 to 1,000 ms in 50 ms steps. Changes apply immediately and survive a relaunch.
+
 ## How it works
 
-Blood controls hover timing and dismissal. The Objective-C bridge uses Accessibility to identify Dock items and enumerate windows, AppKit for a nonactivating panel, and ScreenCaptureKit for one snapshot per window each time the panel opens. Images stay in memory. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
+The app and tests are written in Blood. Blood calls macOS frameworks directly through its foreign-function interface. Accessibility identifies Dock items and windows, AppKit draws a nonactivating panel, and ScreenCaptureKit takes one snapshot per window when the panel opens. Images stay in memory. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
 
-The bridge optionally resolves the private macOS function `_AXUIElementGetWindow` to pair snapshots with Accessibility windows. If unavailable, it uses frame and title matching and skips ambiguous images. Clicking always uses the original Accessibility window.
+When Dock auto-hide is enabled, siphon temporarily intercepts mouse-exit events sent to the Dock and sends a mouse-move event to that process at the screen edge. This keeps the Dock visible while the pointer moves into the preview. Dismissing the panel removes the event tap. The app leaves the actual pointer and Dock preferences alone. If macOS denies the event tap, previews still work and the Dock can hide normally.
+
+siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to pair snapshots with Accessibility windows. If unavailable, it uses frame and title matching and skips ambiguous images. Clicking always uses the original Accessibility window.
 
 ## Verify
 
 Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window.
 
-To verify settings, enable both switches, close Settings, then reopen `build/siphon.app`. Quit from Settings and open the app again. Check that both switches are still on and the icon is hidden. Restore the original settings afterward.
+For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps and verifies dismissal with default and zero delays. It uses the current Dock configuration.
+
+To verify settings, enable both switches, change the delays, close Settings, then reopen `build/siphon.app`. Quit from Settings and open the app again. Check that the delays and switches were saved and the icon is hidden. Restore the original settings afterward.
+
+To check timing, set a long hover delay and zero dismissal delay. Hover over an app, switch directly to another app, then move slowly from the icon into its panel. Only the first preview should wait. Repeat with the Dock on the bottom, left and right, with magnification off and at maximum.
 
 ## Contributing
 

@@ -1,0 +1,142 @@
+namespace siphon
+
+priv fn view(name: std.ffi.CStr, frame: Rect) -> Obj needs { Mac } {
+    Mac.autorelease(Mac.init_frame(Mac.alloc(Mac.class_named(name)), move frame))
+}
+
+priv fn label(text: Obj, frame: Rect, size: f64) -> Obj needs { Mac } {
+    let field = Mac.label(Mac.class_named(c"NSTextField"), text)
+    Mac.set_frame(field, move frame)
+    Mac.font(field, Mac.medium_font(Mac.class_named(c"NSFont"), size, 0.23))
+    Mac.line_break(field, 4)
+    Mac.lines(field, 1)
+    field
+}
+
+priv fn rounded(view: Obj, radius: f64) needs { Mac } {
+    Mac.wants_layer(view, true)
+    Mac.radius(Mac.layer(view), radius)
+    Mac.masks(Mac.layer(view), true)
+}
+
+priv fn image_view(frame: Rect, icon: Option<Obj>) -> Obj needs { Mac } {
+    let image = view(c"NSImageView", frame)
+    if icon is .Some(value) { Mac.image(image, value) }
+    Mac.scaling(image, 0)
+    image
+}
+
+@c_fn("siphon_flipped")
+pub fn flipped(_self: Obj, _cmd: u64) -> bool { true }
+
+priv fn register_grid() needs { Mac } {
+    let grid = Mac.allocate(Mac.class_named(c"NSView"), c"SiphonGrid", 0)
+    let _ = Mac.method(grid, Mac.sel(c"isFlipped"), Mac.flipped().raw(), c"B@:")
+    Mac.register(grid)
+}
+
+// AX elements are retained until dismissal. The panel owns all tile views.
+priv struct Tile {
+    element: Obj, title: Obj, frame: Rect, id: u32
+    container: Obj, image: Obj, button: Obj
+}
+
+priv struct Preview {
+    panel: Obj, application: Obj, gap: Rect, tiles: Vec<Tile>
+}
+
+priv fn tile(delegate: Obj, grid: Obj, element: Obj, icon: Option<Obj>, index: u64,
+             geometry: Layout, window: Rect, id: u32) -> Tile needs { Mac } {
+    let w = geometry.tile_w
+    let h = geometry.tile_h
+    let x = (index % geometry.columns).to_f64() * w
+    let y = (index / geometry.columns).to_f64() * h
+    let container = view(c"NSView", rect(x, y, w, h))
+    rounded(container, 10.0)
+    let image = image_view(rect(8.0, 30.0, w - 16.0, h - 38.0), icon)
+    rounded(image, 6.0)
+    Mac.add(container, image)
+    let title = ax(element, "AXTitle") ?? ns("")
+    let text = if Mac.length(title) > 0 { title } else { ns("Window ${index + 1}") }
+    let caption = label(text, rect(10.0, 7.0, w - 20.0, 17.0), 12.0)
+    Mac.alignment(caption, 2)
+    Mac.add(container, caption)
+    // A transparent button above the image and caption owns every click.
+    let button = view(c"NSButton", rect(0.0, 0.0, w, h))
+    Mac.bordered(button, false)
+    Mac.transparent(button, true)
+    Mac.accessibility(button, text)
+    Mac.tag(button, index.to_i64())
+    Mac.target(button, delegate)
+    Mac.action(button, Mac.sel(c"focus:"))
+    Mac.add(container, button)
+    Mac.add(grid, container)
+    Tile { element: Mac.retain(element), title: Mac.retain(title), frame: window, id, container, image, button }
+}
+
+priv fn present(delegate: Obj, target: Target, elements: Vec<Obj>, geometry: Layout) -> Preview needs { Mac, WindowID } {
+    let w = geometry.frame.w
+    let h = geometry.frame.h
+    let application = Mac.retain(target.application)
+    let icon = Mac.icon(application)
+    let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move geometry.frame, 128, 2, false)
+    Mac.release_on_close(panel, false)
+    Mac.animation(panel, 2)
+    Mac.level(panel, 25)
+    Mac.behavior(panel, 257)
+    Mac.hides(panel, false)
+    Mac.opaque(panel, false)
+    Mac.background(panel, Mac.clear(Mac.class_named(c"NSColor")).raw)
+    Mac.shadow(panel, true)
+    let glass = view(c"NSVisualEffectView", rect(0.0, 0.0, w, h))
+    Mac.material(glass, 6)
+    Mac.state(glass, 1)
+    rounded(glass, 16.0)
+    Mac.content(panel, glass)
+    Mac.add(glass, image_view(rect(16.0, h - 31.0, 22.0, 22.0), icon))
+    Mac.add(glass, label(Mac.name(application) ?? ns("Windows"), rect(45.0, h - 30.0, w - 60.0, 19.0), 14.0))
+    let scroll = view(c"NSScrollView", rect(8.0, 8.0, w - 16.0, h - 48.0))
+    Mac.draws_background(scroll, false)
+    Mac.vertical(scroll, true)
+    Mac.scroller(scroll, 1)
+    let grid = view(c"SiphonGrid", rect(0.0, 0.0, w - 16.0, geometry.grid_h))
+    Mac.document(scroll, grid)
+    Mac.add(glass, scroll)
+    let fp = Mac.lookup(-2, c"_AXUIElementGetWindow")
+    let tiles: Vec<Tile> = []
+    for i in 0..elements.len() {
+        let element = elements[i]
+        tiles.push(move tile(delegate, grid, element, icon, i, geometry, bounds(element), window_id(fp, element)))
+    }
+    Mac.show(panel)
+    Preview { panel, application, gap: geometry.gap, tiles }
+}
+
+priv fn highlight(preview: Preview, mut current: Option<u64>, p: Point) needs { Mac } {
+    let point = Mac.from_screen(preview.panel, move p)
+    let hovered: Option<u64> = .None
+    for i in 0..preview.tiles.len() {
+        let container = preview.tiles[i].container
+        if inside(Mac.from_view(container, move point, 0), Mac.bounds(container)) {
+            hovered = .Some(i)
+            break
+        }
+    }
+    if current == hovered { return }
+    if current is .Some(i) { Mac.background(Mac.layer(preview.tiles[i].container), 0) }
+    if hovered is .Some(i) {
+        let color = Mac.alpha(Mac.accent(Mac.class_named(c"NSColor")), 0.35)
+        Mac.background(Mac.layer(preview.tiles[i].container), Mac.cg_color(color))
+    }
+    current = hovered
+}
+
+priv fn close_preview(preview: Preview) needs { Mac } {
+    Mac.hide(preview.panel, 0)
+    for tile in preview.tiles {
+        Mac.release(tile.element)
+        Mac.release(tile.title)
+    }
+    Mac.release(preview.application)
+    Mac.release(preview.panel)
+}

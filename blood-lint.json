@@ -1,3 +1,4 @@
 {
-  "lexicon": true
+  "lexicon": true,
+  "affine": ["siphon.Layout", "siphon.Reveal"]
 }

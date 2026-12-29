@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Hovering for 250 ms shows one snapshot per window. Clicking a preview focuses that window. Moving away dismisses the panel after 350 ms. Phase 1 is complete.
+**Current state.** Phases 1 and 2 are complete. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -35,11 +35,11 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** the panel appears, stays and closes predictably.
 
-- [ ] **Hover delay:** adjustable.
-- [ ] **Dismissal delay:** adjustable.
-- [ ] **Instant app switching:** the initial delay is skipped when moving between apps.
-- [ ] **Auto-hide Dock support:** a hidden-by-default Dock stays visible during previews. Investigate first.
-- [ ] **Stable anchoring:** the panel does not jump during Dock magnification.
+- [x] **Hover delay:** adjustable.
+- [x] **Dismissal delay:** adjustable.
+- [x] **Instant app switching:** the initial delay is skipped when moving between apps.
+- [x] **Auto-hide Dock support:** the Dock stays visible while a preview is open and resumes auto-hide on dismissal.
+- [x] **Stable anchoring:** the panel does not jump during Dock magnification.
 
 **Done when:** the pointer can move from an icon into its panel with the Dock on the bottom, left and right.
 

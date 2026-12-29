@@ -1,0 +1,114 @@
+namespace siphon
+
+@derive(Copy)
+priv struct Hover {
+    candidate: i32 = 0
+    since: f64 = 0.0
+    attempted: bool = false
+    last: Point = Point { x: 0.0, y: 0.0 }
+    probe: f64 = -1.0
+}
+
+priv fn update(mut hover: Hover, pid: i32, displayed: i32, time: f64, dwell: u64, dismissal: u64) -> Action {
+    // The first observed exit starts the timer, even after a long idle period.
+    if pid != hover.candidate {
+        hover.candidate = pid
+        hover.since = time
+        hover.attempted = false
+    } else if pid != 0 && hover.attempted {
+        return .Wait
+    }
+    let elapsed = std.f64.max(0.0, (time - hover.since) * 1000.0).round().to_u64()
+    let decision = action(pid, displayed, elapsed, dwell, dismissal)
+    if decision is .Show { hover.attempted = true }
+    decision
+}
+
+priv fn dismiss(mut state: App) needs { Mac } {
+    state.generation += 1
+    stop_reveal(state.reveal)
+    state.reveal = 0
+    if state.preview is .Some(preview) { close_preview(preview) }
+    state.preview = .None
+    state.highlight = .None
+}
+
+priv fn focus(mut state: App, button: Obj) needs { Mac } {
+    let .Some(preview) = state.preview else { return }
+    let index = Mac.get_tag(button).to_u64()
+    if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
+    let app = Mac.retain(preview.application)
+    let element = Mac.retain(preview.tiles[index].element)
+    dismiss(mut state)
+    state.hover = Hover {}
+    raise_window(app, element)
+    Mac.release(element)
+    Mac.release(app)
+}
+
+priv fn show_preview(mut state: App, target: Target) needs { Mac, WindowID, objc.BlockSys } {
+    let owner = Mac.later(Mac.ax_app(Mac.pid(target.application)))
+    let _ = Mac.timeout(owner, 0.2)
+    let .Some(windows) = ax(owner, "AXWindows") else { return }
+    let elements: Vec<Obj> = []
+    for i in 0..Mac.count(windows) {
+        let window = Mac.at(windows, i)
+        if !attr_is(window, "AXRole", "AXWindow") { continue }
+        let frame = bounds(window)
+        if frame.w > 0.0 && frame.h > 0.0 { elements.push(window) }
+    }
+    let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
+                                 magnification(), elements.len()) else { return }
+    state.preview = .Some(present(state.delegate, target, elements, geometry))
+    state.reveal = start_reveal(target)
+    if Mac.recording() { capture(key(state.delegate), state.generation) }
+}
+
+priv fn tick(mut state: App) needs { Mac, WindowID, objc.BlockSys } {
+    if !state.trusted { return }
+    let p = mouse()
+    let time = now()
+    let displayed: i32 = 0
+    let gap = EMPTY
+    if state.preview is .Some(preview) {
+        if Mac.terminated(preview.application) {
+            dismiss(mut state)
+            state.hover = Hover {}
+            return
+        }
+        displayed = Mac.pid(preview.application)
+        if inside(p, Mac.frame(preview.panel)) {
+            state.hover.candidate = displayed
+            state.hover.probe = -1.0
+            highlight(preview, mut state.highlight, p)
+            return
+        }
+        gap = preview.gap
+        if state.highlight.is_some() {
+            highlight(preview, mut state.highlight, p)
+        }
+    }
+    if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 {
+        if displayed != 0 { dismiss(mut state) }
+        state.hover = Hover {}
+        return
+    }
+    let idle = state.hover.candidate == displayed || state.hover.attempted
+    if idle && p == state.hover.last && time - state.hover.probe < 0.5 { return }
+    state.hover.last = p
+    state.hover.probe = time
+    let target = dock_target(state.system, p)
+    if target.is_none() && inside(p, gap) {
+        state.hover.candidate = displayed
+        return
+    }
+    let pid = if target is .Some(t) { Mac.pid(t.application) } else { 0 }
+    match update(mut state.hover, pid, displayed, time, delay(true), delay(false)) {
+        .Wait => {}
+        .Hide => dismiss(mut state)
+        .Show => {
+            dismiss(mut state)
+            if target is .Some(t) { show_preview(mut state, t) }
+        }
+    }
+}

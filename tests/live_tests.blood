@@ -1,0 +1,161 @@
+namespace siphon
+
+// Opt-in only. Requires an unlocked desktop, Accessibility and running apps.
+// Drive real pointer motion without clicking or changing the user's Dock preferences.
+priv extern service Pointer {
+    fn post_input(tap: u32, event: u64) = "CGEventPost"
+}
+
+priv fn pump(seconds: f64) needs { Mac } {
+    let date = Mac.date(Mac.class_named(c"NSDate"), seconds)
+    Mac.until(Mac.current_loop(Mac.class_named(c"NSRunLoop")), date)
+}
+
+priv fn move_pointer(p: Point, wait: f64) needs { Mac, Pointer } {
+    let event = Mac.mouse_event(0, MOVE_EVENT, move p, 0)
+    if event == 0 { return }
+    Pointer.post_input(0, event)
+    Mac.cf_release(event)
+    pump(wait)
+}
+
+priv fn live_icons(list: Obj) -> Vec<Obj> needs { Mac } {
+    let icons: Vec<Obj> = []
+    let .Some(items) = ax(list, "AXChildren") else { return icons }
+    let apps = Mac.running(workspace())
+    for i in 0..Mac.count(items) {
+        let item = Mac.at(items, i)
+        if !attr_is(item, "AXSubrole", "AXApplicationDockItem") { continue }
+        let .Some(url) = ax(item, "AXURL") else { continue }
+        for j in 0..Mac.count(apps) {
+            let application = Mac.at(apps, j)
+            let .Some(bundle) = Mac.bundle_url(application) else { continue }
+            if !Mac.equal(url, bundle) { continue }
+            let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
+            let .Some(windows) = ax(owner, "AXWindows") else { continue }
+            if Mac.count(windows) > 0 { icons.push(item) }
+        }
+    }
+    icons
+}
+
+priv fn live_panel(token: u64) -> Option<Preview> {
+    std.hot.with_box<App, Option<Preview>>(token) { state => state.preview.clone() }
+}
+
+@timeout(ms: 20000)
+test "live Dock crossings" {
+    provide { std.sys.Host, Mac, Pointer } {
+        let mode = std.sys.Env.var("SIPHON_LIVE") ?? "skip"
+        assert mode == "skip" || mode == "default" || mode == "instant"
+        if mode == "skip" { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let delegate = new_delegate()
+        let token = key(delegate)
+        Mac.delegate(app(), delegate)
+        assert Mac.trusted()
+        let .Some(dock) = desktop_dock() else {
+            assert false
+            return
+        }
+        let .Some(list) = dock_list(Mac.pid(dock)) else {
+            assert false
+            return
+        }
+        let icons = live_icons(list)
+        assert icons.len() > 1
+        let instant = mode == "instant"
+        Mac.save_integer(defaults(), if instant { 0 } else { 250 }, delay_key(true))
+        Mac.save_integer(defaults(), if instant { 0 } else { 350 }, delay_key(false))
+        defer Mac.remove_key(defaults(), delay_key(false))
+        defer Mac.remove_key(defaults(), delay_key(true))
+        let original = cg_mouse()
+        defer move_pointer(original, 0.05)
+        let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
+        move_pointer(center(screen), 0.8)
+        let edge = edge_for(flip(bounds(list), screen_top()), screen)
+        let first = icons[std.num.min(2, icons.len() - 2)]
+        let auto_hide = dock_flag("autohide")
+        let other = icons[icons.len() - 1]
+        let rest = center(bounds(other))
+        if auto_hide {
+            let trigger = edge_point(edge, screen, center(bounds(first)))
+            move_pointer(trigger, 0.75)
+        }
+        let icon = center(bounds(first))
+        assert inside(icon, screen)
+        std.hot.with_box_mut<App, ()>(token) { s => s.trusted = true }
+        let timer = Mac.timer(Mac.class_named(c"NSTimer"), 0.05, delegate, Mac.sel(c"tick:"), 0, true)
+        defer Mac.invalidate_timer(timer)
+        move_pointer(icon, 0.65)
+        let .Some(preview) = live_panel(token) else {
+            assert false
+            return
+        }
+        let .Some(first_url) = ax(first, "AXURL") else {
+            assert false
+            return
+        }
+        assert Mac.equal(Mac.bundle_url(preview.application) ?? first, first_url)
+        let first_pid = Mac.pid(preview.application)
+        let frame = Mac.frame(preview.panel)
+        let id = Mac.window_number(preview.panel)
+        let pin = std.hot.with_box<App, u64>(token) { state => state.reveal }
+        assert (pin != 0) == auto_hide
+        let start = center(bounds(first))
+        let end = center(flip(frame, screen_top()))
+        for i in 1..=12 {
+            let ratio = i.to_f64() / 12.0
+            move_pointer(Point { x: start.x + (end.x - start.x) * ratio, y: start.y + (end.y - start.y) * ratio }, 0.06)
+        }
+        pump(0.55)
+        let .Some(entered) = live_panel(token) else {
+            assert false
+            return
+        }
+        assert Mac.window_number(entered.panel) == id && Mac.frame(entered.panel) == frame
+        assert inside(center(bounds(first)), screen)
+        assert inside(cg_mouse(), flip(frame, screen_top()))
+        if auto_hide {
+            assert std.hot.with_box<Reveal, bool>(pin) { r => Mac.port_valid(r.port) }
+        }
+        let image = Mac.get_image(entered.tiles[0].image)
+        assert image.is_some()
+        if image is .Some(result) {
+            let size = Mac.image_size(result)
+            std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, image ${size.x} × ${size.y}")
+        }
+        // Magnification follows the real pointer as it re-enters. Aim for
+        // the second item's resting position along the Dock's axis.
+        let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
+        move_pointer(point, 0.2)
+        let .Some(switched) = live_panel(token) else {
+            assert false
+            return
+        }
+        assert Mac.window_number(switched.panel) != id
+        assert Mac.pid(switched.application) != first_pid
+        let .Some(other_url) = ax(other, "AXURL") else {
+            assert false
+            return
+        }
+        assert Mac.equal(Mac.bundle_url(switched.application) ?? other, other_url)
+        if auto_hide {
+            assert std.hot.try_with_box<Reveal, bool>(pin) { _ => true }.is_none()
+        }
+        let second = Mac.window_number(switched.panel)
+        move_pointer(center(flip(Mac.frame(switched.panel), screen_top())), 0.55)
+        assert inside(center(bounds(other)), screen)
+        let .Some(held) = live_panel(token) else {
+            assert false
+            return
+        }
+        assert Mac.window_number(held.panel) == second
+        move_pointer(center(screen), 1.1)
+        assert live_panel(token).is_none()
+        assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
+        if auto_hide { assert !inside(center(bounds(first)), screen) }
+    }
+}

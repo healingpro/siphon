@@ -1,12 +1,12 @@
 APP = build/siphon.app
 CONTENTS = $(APP)/Contents
-TEST_FLAGS = -fobjc-arc -Wall -Wextra -Werror -framework ServiceManagement -framework AppKit \
-             -framework ApplicationServices -framework ScreenCaptureKit -framework CoreGraphics -framework Foundation
+BLOOD_SOURCES = $(wildcard *.blood objc/*.blood)
+GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
-.PHONY: app run test
+.PHONY: app run test test-live
 app: $(CONTENTS)/MacOS/siphon
 
-$(CONTENTS)/MacOS/siphon: package.blood $(wildcard *.blood native/*)
+$(CONTENTS)/MacOS/siphon: $(BLOOD_SOURCES) native/Info.plist
 	mkdir -p $(CONTENTS)/MacOS
 	cp native/Info.plist $(CONTENTS)/
 	blood build -o $(CONTENTS)/MacOS/siphon
@@ -19,9 +19,11 @@ test:
 	blood test
 	blood check
 	blood lint
-	mkdir -p build
-	clang $(TEST_FLAGS) tests/Panel.m native/Settings.m -o build/panel-tests
-	build/panel-tests
-	clang $(TEST_FLAGS) tests/Settings.m -o build/settings-tests
-	build/settings-tests
-	build/settings-tests --relaunch
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit integration'
+	SIPHON_GUI=relaunch $(GUI_TEST) -k 'AppKit integration'
+
+# Moves the pointer. Leave the desktop unlocked with two running Dock apps.
+test-live:
+	SIPHON_LIVE=default $(GUI_TEST) -k 'live Dock'
+	SIPHON_LIVE=instant $(GUI_TEST) -k 'live Dock'

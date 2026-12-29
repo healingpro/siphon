@@ -1,34 +1,132 @@
 namespace siphon
 
-priv extern service Desktop {
-    fn run() = "siphon_run"
+priv fn ns(s: str) -> Obj needs { Mac } {
+    provide { std.mem.Arena } {
+        let str_ptr = std.ffi.CStr.from_str(s) ?? c""
+        Mac.string(Mac.class_named(c"NSString"), str_ptr)
+    }
+}
+
+priv fn number(n: u64) -> Obj needs { Mac } { Mac.number(Mac.class_named(c"NSNumber"), n) }
+priv fn create(name: std.ffi.CStr) -> Obj needs { Mac } { Mac.new(Mac.class_named(name)) }
+priv fn app() -> Obj needs { Mac } { Mac.application(Mac.class_named(c"NSApplication")) }
+priv fn arguments() -> Obj needs { Mac } { Mac.args(Mac.info(Mac.class_named(c"NSProcessInfo"))) }
+priv fn screens() -> Obj needs { Mac } { Mac.screens(Mac.class_named(c"NSScreen")) }
+priv fn screen_top() -> f64 needs { Mac } { Mac.frame(Mac.at(screens(), 0)).h }
+priv fn now() -> f64 needs { Mac } { Mac.uptime(Mac.info(Mac.class_named(c"NSProcessInfo"))) }
+priv fn mouse() -> Point needs { Mac } { Mac.mouse(Mac.class_named(c"NSEvent")) }
+
+priv struct App {
+    delegate: Obj
+    menu: Menu
+    settings: Option<Settings> = .None
+    requested: bool = false
+    trusted: bool = false
+    system: Obj
+    hover: Hover = Hover {}
+    reveal: u64 = 0
+    generation: u64 = 0
+    preview: Option<Preview> = .None
+    highlight: Option<u64> = .None
+}
+
+priv fn key(delegate: Obj) -> u64 needs { Mac } {
+    let .Some(n) = Mac.associated(delegate, Mac.sel(c"siphonState")) else { return 0 }
+    Mac.unsigned(n)
+}
+
+priv fn launch_settings(mut state: App, at_login: bool) needs { Mac } {
+    if !Mac.visible(state.menu.status) && !at_login { show_settings(mut state) }
+}
+
+priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, WindowID, objc.BlockSys } {
+    if selector == Mac.sel(c"tick:") { tick(mut state) }
+    else if selector == Mac.sel(c"refresh:") { refresh(mut state) }
+    else if selector == Mac.sel(c"applicationDidFinishLaunching:") {
+        refresh(mut state)
+        launch_settings(mut state, login_launch())
+        if !state.trusted { let _ = request_access() }
+        let timers = Mac.class_named(c"NSTimer")
+        let _ = Mac.timer(timers, 2.0, state.delegate, Mac.sel(c"refresh:"), 0, true)
+        let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
+    } else if selector == Mac.sel(c"applicationWillTerminate:") {
+        dismiss(mut state)
+    } else if selector == Mac.sel(c"showSettings:") {
+        show_settings(mut state)
+    } else if selector == Mac.sel(c"focus:") {
+        focus(mut state, Obj { raw: sender })
+    } else if selector == Mac.sel(c"access:") {
+        if !request_access() { permissions_page("Accessibility") }
+    } else if selector == Mac.sel(c"record:") {
+        state.requested = true
+        if !Mac.request_recording() { permissions_page("ScreenCapture") }
+    } else if state.settings is .Some(s) {
+        if selector == Mac.sel(c"controlTextDidChange:") { filter(s) }
+        else if selector == Mac.sel(c"windowDidBecomeKey:") { refresh_login(s) }
+        else if selector == Mac.sel(c"toggleLogin:") { toggle_login(s) }
+        else if selector == Mac.sel(c"toggleIcon:") { Mac.set_visible(state.menu.status, Mac.get_state(s.hide.control) != 1) }
+        else if selector == Mac.sel(c"changeDelay:") {
+            Mac.save_integer(defaults(), Mac.integer(Obj { raw: sender }), delay_key(s.hover.control.raw == sender))
+            refresh_delays(s)
+        }
+    }
+}
+
+@c_fn("siphon_handle")
+pub fn handle(delegate: Obj, selector: u64, sender: u64) {
+    provide { std.Unsafe } {
+        provide { Mac, WindowID, objc.BlockSys } {
+            // Nested delegate notifications can arrive synchronously during AppKit calls.
+            let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
+                dispatch(mut state, selector, sender)
+            }
+        }
+    }
+}
+
+@c_fn("siphon_reopen")
+pub fn reopen(delegate: Obj, _sel: u64, _app: Obj, _visible: bool) -> bool {
+    provide { Mac } {
+        let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => show_settings(mut state) }
+    }
+    false
+}
+
+priv fn new_delegate() -> Obj needs { Mac } {
+    register_grid()
+    let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
+    let selectors = [
+        c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:",
+        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
+        c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:"
+    ]
+    for name in selectors {
+        let _ = Mac.method(cls, Mac.sel(name), Mac.handler().raw(), c"v@:@")
+    }
+    let _ = Mac.method(cls, Mac.sel(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.reopen().raw(), c"B@:@B")
+    Mac.register(cls)
+    let delegate = Mac.new(cls)
+    let system = Mac.system()
+    let _ = Mac.timeout(system, 0.08)
+    let state = std.hot.box_new(move App { delegate, system, menu: menu(delegate) })
+    Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
+    delegate
 }
 
 pub fn main() {
-    provide { Desktop } { Desktop.run() }
-}
-
-// The native timer supplies a stable Dock target and monotonic durations.
-// Keep the previous panel while crossing a gap or passing another icon.
-@derive(Copy)
-@repr(u8)
-pub enum Action { Wait, Show, Hide }
-
-@export("siphon_action")
-pub fn action(target: i32, displayed: i32, dwell_ms: u64, away_ms: u64) -> Action {
-    if target != 0 && target != displayed && dwell_ms >= 250 { return .Show }
-    if displayed != 0 && target != displayed && away_ms >= 350 { return .Hide }
-    .Wait
-}
-
-test "brief flyovers do not open a preview" {
-    assert action(12, 0, 249, 0) is .Wait
-    assert action(12, 0, 250, 0) is .Show
-}
-
-test "cross the gap and switch apps without flicker" {
-    assert action(0, 12, 0, 349) is .Wait
-    assert action(0, 12, 0, 350) is .Hide
-    assert action(13, 12, 250, 400) is .Show
-    assert action(12, 12, 1000, 1000) is .Wait
+    provide { Mac, std.sys.Host } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        if Mac.has(arguments(), ns("--diagnose")) {
+            let access = if Mac.trusted() { "yes" } else { "no" }
+            let recording = if Mac.recording() { "yes" } else { "no" }
+            std.sys.Stdio.write_out("Accessibility: $access, Screen Recording: $recording\n") ?? ()
+            return
+        }
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        Mac.delegate(app(), delegate)
+        Mac.run(app())
+    }
 }
