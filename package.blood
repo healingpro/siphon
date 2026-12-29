@@ -1,0 +1,13 @@
+Package {
+    name: "siphon"
+    version: "0.1.0"
+    entry: "siphon.main"
+    ffi: Ffi {
+        symbols: ["siphon_run", "siphon_action"]
+        macos: Link {
+            c_sources: ["native/Siphon.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics", "Foundation"]
+        }
+    }
+}
