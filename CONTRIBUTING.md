@@ -1,5 +1,7 @@
 # Contributing to Siphon
 
+Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
+
 Bug reports, documentation fixes, tests, and code changes are welcome. You can help without building the app by sharing a reproducible [issue](https://github.com/healingpro/siphon/issues/new/choose).
 
 ## Choose a change

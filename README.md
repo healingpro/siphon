@@ -27,6 +27,8 @@ Run `make test` to check Blood logic and exercise panel placement and click rout
 
 ## Contributing
 
+Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in issues, reviews, and pull requests.
+
 Contributions are welcome. [Report a bug or suggest a change](https://github.com/healingpro/siphon/issues/new/choose), improve the docs, or pick a task from the [roadmap](ROADMAP.md). The [contributing guide](CONTRIBUTING.md) covers setup, testing, and pull requests.
 
 Please [report security vulnerabilities privately](SECURITY.md).
