@@ -2,7 +2,7 @@
 
 # siphon
 
-Hover over a running app in the macOS Dock to see its windows. Once the panel opens, move to another app to switch previews immediately. Move into the panel and click a thumbnail to bring that window forward. Scroll to see additional rows. The most recently focused windows come first, and the active window has a colored outline. Minimized and hidden windows are dimmed and labeled. A window with native macOS tabs gets one preview. With more than one Space, each preview shows its desktop number, **Full Screen** or **All Desktops**, and clicking it switches to that Space.
+Hover over a running app in the macOS Dock to see its windows. Once the panel opens, move to another app to switch previews immediately. Hover over a live thumbnail to see the window at full size without changing focus. Click the thumbnail to bring that window forward. Scroll to see additional rows. The most recently focused windows come first, and the active window has a colored outline. Minimized and hidden windows are dimmed and labeled. A window with native macOS tabs gets one preview. With more than one Space, each preview shows its desktop number, **Full Screen** or **All Desktops**, and clicking it switches to that Space.
 
 ## Build and run
 
@@ -17,7 +17,7 @@ siphon requests Accessibility first, then Screen Recording. An exclamation mark 
 
 ## Settings
 
-Click the menu bar icon and choose **Settings…**. Search by category (General, Timing, Windows or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+Click the menu bar icon and choose **Settings…**. Search by category (General, Timing, Windows, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
 
 With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
 
@@ -25,21 +25,29 @@ Under **Timing**, **Hover delay** controls how long you wait for the first previ
 
 Under **Windows**, turn off **Show minimized windows** to leave them out of previews. Turn on **Only this Space** to leave out windows on other Spaces. Use **Excluded apps** to pick running apps that should never show previews. Choose a checked app again to allow it.
 
+Under **Capture**, choose how much work siphon does for live previews.
+
+- **Capture quality** sets thumbnail resolution from 1× to 3× (2× by default). Higher settings show finer detail.
+- **Frame rate** limits live streams to 5–30 frames per second (15 by default). Lower settings use fewer resources for video.
+- **Stream keep-alive** keeps recently viewed windows streaming for up to 10 seconds after dismissal (2 seconds by default). Choose zero to stop immediately. The screen recording indicator may stay visible during this interval.
+
 ## How it works
 
-The app and tests are written in Blood. Blood calls macOS frameworks directly through its foreign-function interface. Accessibility identifies Dock items and windows, AppKit draws a nonactivating panel, and ScreenCaptureKit takes one snapshot of each window on the current Space when the panel opens. Images stay in memory. While siphon runs, it follows which window has focus in the frontmost app to sort previews. Windows it has not seen focused come last, in the order macOS lists them. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
+The app and tests are written in Blood. Blood calls macOS frameworks directly through its foreign-function interface. Accessibility identifies Dock items and windows, AppKit draws a nonactivating panel, and ScreenCaptureKit streams windows on the current Space while their thumbnails are in view. Resting the pointer on a thumbnail for 100 ms opens a full-size preview. It ignores mouse clicks and closes when the pointer leaves the tile. Up to eight thumbnail streams can stay open briefly for reuse. A memory-only cache holds up to 32 recent thumbnails, keyed by process and window ID, so a preview can appear while its stream starts.
+
+siphon tracks which window has focus in the frontmost app to sort previews. Windows it has not seen focused come last, in the order macOS lists them. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
 
 When Dock auto-hide is enabled, siphon temporarily intercepts mouse-exit events sent to the Dock and sends a mouse-move event to that process at the screen edge. This keeps the Dock visible while the pointer moves into the preview. Dismissing the panel removes the event tap. The app leaves the actual pointer and Dock preferences alone. If macOS denies the event tap, previews still work and the Dock can hide normally.
 
-siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to pair snapshots with Accessibility windows. If unavailable, it uses frame and title matching and skips ambiguous images.
+siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to pair streams with Accessibility windows. If unavailable, it uses frame and title matching and skips ambiguous images.
 
-macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 15.8 and 27.4 with one display.
+macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. For windows on other Spaces, a background worker refreshes visible thumbnails at up to 10 fps. It scales images down for the cache and keeps the original resolution for the full-size preview. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 15.8 and 27.4 with one display.
 
 Titles of windows on other Spaces need Screen Recording access. If you turn off “When switching to an application, switch to a Space with open windows for the application” in System Settings → Desktop & Dock, clicking a window on another Space focuses it without switching to it. If the clicked app is busy, siphon keeps trying for 2.5 seconds, then brings the app forward unless you have switched to another one.
 
 ## Verify
 
-Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
+Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, live capture and stream cleanup, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. With Screen Recording enabled, play a video, watch its thumbnail update, then hover the thumbnail and check that the full-size preview leaves the active window alone. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
 
 CI runs Blood checks, lint, tests and a build on every pull request and push to `main`. It also runs graphical tests and pointer checks on macOS 15 when the app, tests or their configuration change. Documentation edits and file moves that leave the code unchanged skip the graphical jobs.
 

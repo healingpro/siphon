@@ -15,7 +15,8 @@ priv fn delay(hover: bool) -> u64 needs { Mac } {
 priv struct Row { title: Obj, detail: Obj, control: Obj, view: Obj }
 priv struct Settings {
     window: Obj, search: Obj, empty: Obj
-    general: Obj, timing: Obj, windows: Obj, permissions: Obj
+    general: Obj, timing: Obj, windows: Obj, capture: Obj, permissions: Obj
+    quality: Row, rate: Row, keep: Row
     login: Row, hide: Row, hover: Row, dismissal: Row, minimized: Row, space: Row, excluded: Row, access: Row, record: Row
 }
 
@@ -50,15 +51,15 @@ priv fn toggle(delegate: Obj, selector: std.ffi.CStr) -> Obj needs { Mac } {
     control
 }
 
-priv fn slider(delegate: Obj) -> Obj needs { Mac } {
+priv fn slider(delegate: Obj, low: i64, high: i64, step: i64, action: std.ffi.CStr) -> Obj needs { Mac } {
     let control = view(c"NSSlider", rect(236.0, 2.0, 160.0, 30.0))
-    Mac.minimum(control, 0.0)
-    Mac.maximum(control, MAX_DELAY.to_f64())
-    Mac.ticks(control, MAX_DELAY / 50 + 1)
+    Mac.minimum(control, low.to_f64())
+    Mac.maximum(control, high.to_f64())
+    Mac.ticks(control, (high - low) / step + 1)
     Mac.discrete(control, true)
     Mac.continuous(control, true)
     Mac.target(control, delegate)
-    Mac.action(control, Mac.sel(c"changeDelay:"))
+    Mac.action(control, Mac.sel(action))
     control
 }
 
@@ -71,7 +72,7 @@ priv fn button(title: str, target: Obj, selector: std.ffi.CStr, frame: Rect) -> 
 priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     // Leave room for the title bar. A short display scrolls the rest.
     let room = Mac.visible_frame(Mac.at(screens(), 0)).h - 32.0
-    let frame = rect(0.0, 0.0, 440.0, std.f64.min(675.0, room))
+    let frame = rect(0.0, 0.0, 440.0, std.f64.min(850.0, room))
     let window = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move frame, 3, 2, false)
     Mac.title(window, ns("siphon Settings"))
     Mac.delegate(window, delegate)
@@ -82,35 +83,39 @@ priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     Mac.vertical(scroll, true)
     Mac.hide_scroller(scroll, true)
     Mac.scroller(scroll, 1)
-    let parent = view(c"NSView", rect(0.0, 0.0, 440.0, 675.0))
+    let parent = view(c"NSView", rect(0.0, 0.0, 440.0, 850.0))
     Mac.document(scroll, parent)
     Mac.content(window, scroll)
-    let _ = Mac.reveal(parent, rect(0.0, 674.0, 1.0, 1.0))
-    let search = view(c"NSSearchField", rect(22.0, 630.0, 396.0, 27.0))
+    let _ = Mac.reveal(parent, rect(0.0, 849.0, 1.0, 1.0))
+    let search = view(c"NSSearchField", rect(22.0, 805.0, 396.0, 27.0))
     Mac.placeholder(search, ns("Search settings"))
     Mac.delegate(search, delegate)
     Mac.add(parent, search)
     Mac.responder(window, search)
-    let empty = label(ns("No matching settings"), rect(22.0, 587.0, 396.0, 20.0), 13.0)
+    let empty = label(ns("No matching settings"), rect(22.0, 762.0, 396.0, 20.0), 13.0)
     Mac.color(empty, Mac.secondary(Mac.class_named(c"NSColor")))
     Mac.add(parent, empty)
     let general = heading(parent, "General")
     let timing = heading(parent, "Timing")
     let windows = heading(parent, "Windows")
+    let capture = heading(parent, "Capture")
     let permissions = heading(parent, "Permissions")
     let login = row(parent, "Launch at login", "", toggle(delegate, c"toggleLogin:"))
     let hide = row(parent, "Hide menu bar icon", "Open siphon again to return to Settings.", toggle(delegate, c"toggleIcon:"))
-    let hover = row(parent, "Hover delay", "", slider(delegate))
-    let dismissal = row(parent, "Dismissal delay", "", slider(delegate))
+    let hover = row(parent, "Hover delay", "", slider(delegate, 0, MAX_DELAY, 50, c"changeDelay:"))
+    let dismissal = row(parent, "Dismissal delay", "", slider(delegate, 0, MAX_DELAY, 50, c"changeDelay:"))
     let minimized = row(parent, "Show minimized windows", "Include minimized windows in previews.", toggle(delegate, c"toggleMinimized:"))
     let space = row(parent, "Only this Space", "Leave out windows on other Spaces.", toggle(delegate, c"toggleSpace:"))
     let excluded = row(parent, "Excluded apps", "", exclusion_button(delegate))
+    let quality = row(parent, "Capture quality", "", slider(delegate, 1, 3, 1, c"changeCapture:"))
+    let rate = row(parent, "Frame rate", "", slider(delegate, 5, 30, 5, c"changeCapture:"))
+    let keep = row(parent, "Stream keep-alive", "", slider(delegate, 0, 10, 1, c"changeCapture:"))
     let area = rect(304.0, 2.0, 92.0, 32.0)
     let access = row(parent, "Accessibility", "Detect Dock icons and focus windows.", button("Allow…", delegate, c"access:", area))
     let record = row(parent, "Screen Recording", "Show window thumbnails.", button("Allow…", delegate, c"record:", area))
     Mac.add(parent, button("Quit siphon", app(), c"terminate:", rect(310.0, 12.0, 112.0, 32.0)))
     Settings {
-        window, search, empty, general, timing, windows, permissions
+        window, search, empty, general, timing, windows, capture, quality, rate, keep, permissions
         login, hide, hover, dismissal, minimized, space, excluded, access, record
     }
 }
@@ -133,11 +138,12 @@ priv fn category(heading: Obj, rows: Vec<Row>, query: Obj, top: f64) -> f64 need
 
 priv fn filter(settings: Settings) needs { Mac } {
     let query = Mac.trim(Mac.value(settings.search), Mac.whitespace(Mac.class_named(c"NSCharacterSet")))
-    let y = category(settings.general, [settings.login, settings.hide], query, 612.0)
+    let y = category(settings.general, [settings.login, settings.hide], query, 787.0)
     y = category(settings.timing, [settings.hover, settings.dismissal], query, y)
     y = category(settings.windows, [settings.minimized, settings.space, settings.excluded], query, y)
+    y = category(settings.capture, [settings.quality, settings.rate, settings.keep], query, y)
     y = category(settings.permissions, [settings.access, settings.record], query, y)
-    Mac.hidden(settings.empty, y < 612.0)
+    Mac.hidden(settings.empty, y < 787.0)
 }
 
 priv fn refresh_delays(settings: Settings) needs { Mac } {
@@ -203,11 +209,42 @@ priv fn show_settings(mut state: App) needs { Mac } {
     let .Some(s) = state.settings else { return }
     Mac.text(s.search, ns(""))
     filter(s)
+    let _ = Mac.reveal(s.search, Mac.bounds(s.search))
     Mac.state(s.hide.control, if Mac.visible(state.menu.status) { 0 } else { 1 })
     refresh_permissions(s, state.menu)
+    refresh_capture(s)
     refresh_delays(s)
     refresh_windows(s)
     refresh_login(s)
     Mac.activate(app())
     Mac.front(s.window, 0)
+}
+
+priv fn capture_value(name: str, fallback: i64, low: i64, high: i64) -> i64 needs { Mac } {
+    let .Some(n) = Mac.get(defaults(), ns(name)) else { return fallback }
+    if !Mac.kind(n, Mac.class_named(c"NSNumber")) { return fallback }
+    std.num.clamp(Mac.integer(n), low, high)
+}
+
+priv fn quality() -> i64 needs { Mac } { capture_value("captureScale", 2, 1, 3) }
+priv fn frame_rate() -> i64 needs { Mac } { capture_value("captureFPS", 15, 5, 30) }
+priv fn keep_alive() -> i64 needs { Mac } { capture_value("keepAliveSeconds", 2, 0, 10) }
+
+priv fn refresh_capture(s: Settings) needs { Mac } {
+    let scale = quality()
+    let fps = frame_rate()
+    let seconds = keep_alive()
+    Mac.set_integer(s.quality.control, scale)
+    Mac.set_integer(s.rate.control, fps)
+    Mac.set_integer(s.keep.control, seconds)
+    Mac.text(s.quality.detail, ns("$scale× thumbnail resolution"))
+    Mac.text(s.rate.detail, ns("Up to $fps frames per second"))
+    Mac.text(s.keep.detail, ns(if seconds == 0 { "Stop streams on dismissal" } else { "Keep streams for $seconds s after closing" }))
+}
+
+priv fn save_capture(s: Settings, control: Obj) needs { Mac } {
+    let name = if control == s.quality.control { "captureScale" }
+               else if control == s.rate.control { "captureFPS" } else { "keepAliveSeconds" }
+    Mac.save_integer(defaults(), Mac.integer(control), ns(name))
+    refresh_capture(s)
 }

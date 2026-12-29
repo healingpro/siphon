@@ -28,6 +28,7 @@ test:
 	blood check
 	blood lint
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit capture'
 	$(MAKE) test-windows
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit previews'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit integration'

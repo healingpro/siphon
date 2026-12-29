@@ -50,8 +50,9 @@ priv fn refresh_pending(mut state: App, target: Target) needs { Mac } {
     state.pending = .Some(move pending)
 }
 
-priv fn dismiss(mut state: App) needs { Mac } {
+priv fn dismiss(mut state: App) needs { Mac, objc.BlockSys } {
     clear_pending(mut state)
+    park(mut state)
     state.generation += 1
     Mac.cancel_all(state.worker)
     stop_reveal(state.reveal)
@@ -61,7 +62,7 @@ priv fn dismiss(mut state: App) needs { Mac } {
     state.highlight = .None
 }
 
-priv fn focus(mut state: App, button: Obj) needs { Mac } {
+priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
     let .Some(preview) = state.preview else { return }
     let index = Mac.get_tag(button).to_u64()
     if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
@@ -87,23 +88,12 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
     Mac.release(app)
 }
 
-priv fn start_captures(state: App) needs { Mac, Private, objc.BlockSys } {
-    if !Mac.recording() { return }
-    let token = key(state.delegate)
-    let .Some(preview) = state.preview else { return }
-    for i in 0..preview.tiles.len() {
-        let tile = preview.tiles[i]
-        if !tile.here && !tile.captured { capture_distant(state.worker, token, state.generation, i, tile.id) }
-    }
-    if preview.tiles.any({ tile => tile.here && !tile.captured }) { capture(token, state.generation) }
-}
-
 priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys } {
     let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
                                  magnification(), windows.len()) else { return }
     state.preview = .Some(present(state.delegate, target, windows, geometry))
     state.reveal = start_reveal(target)
-    start_captures(state)
+    start_captures(mut state)
 }
 
 priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: Point) needs { Mac, Private, objc.BlockSys } {
@@ -115,11 +105,9 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
         dismiss(mut state)
         return
     }
+    if state.preview is .Some(current) && same_windows(current.tiles, windows) { return }
+    park(mut state)
     let .Some(preview) = std.mem.take(mut state.preview) else { return }
-    if same_windows(preview.tiles, windows) {
-        state.preview = .Some(move preview)
-        return
-    }
     let old_scroll_y = Mac.doc_visible(preview.scroll).y
     let before = tile_at(preview, p)
     let screen_frame = Mac.frame(target.screen)
@@ -174,7 +162,7 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
         highlight(mut updated, mut state.highlight, p)
     }
     state.preview = .Some(move updated)
-    start_captures(state)
+    start_captures(mut state)
 }
 
 priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, Ax, objc.BlockSys } {
@@ -210,7 +198,7 @@ priv enum Ready { Apply(Point, Target), Defer, Cancel }
 
 // Re-check live pointer and mouse buttons after a blocking AX read before changing the panel.
 priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Target,
-                              probe: Point -> Option<Target>) -> Ready needs { Mac } {
+                              probe: Point -> Option<Target>) -> Ready needs { Mac, objc.BlockSys } {
     if !live { return .Apply(p, fallback) }
     let current_p = mouse()
     if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 {
@@ -268,6 +256,7 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
+    expire(mut state, now())
     if !state.trusted { return }
     continue_jump(mut state)
     let system = state.system
@@ -276,6 +265,7 @@ priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
 
 priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
                 probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
+    defer { if state.preview.is_some() { refresh_frames(mut state, time) } }
     let displayed: i32 = 0
     let gap = EMPTY
     if state.preview.is_some() {

@@ -40,10 +40,14 @@ priv struct Tile {
     element: Option<Obj>, title: Obj, frame: Rect, id: u32, here: bool, minimized: bool
     status: Status, active: bool, place: Place, captured: bool
     container: Obj, image: Obj, button: Obj
+    source: Option<Obj> = .None, stream: Option<Obj> = .None
+    pending_frame: bool = false, next_frame: f64 = 0.0
+    first_frame_deadline: f64 = 0.0
 }
 
 priv struct Preview {
     panel: Obj, scroll: Obj, application: Obj, gap: Rect, tiles: Vec<Tile>
+    capture_enabled: bool = false, viewport: Option<Rect> = .None, peek_after: f64 = 0.0
     refilled_at: f64 = 0.0, guard_tile: Option<u64> = .None, guard_until: f64 = 0.0
 }
 
@@ -209,6 +213,7 @@ priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: L
 priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
     for tile in tiles {
         if tile.element is .Some(element) { Mac.release(element) }
+        if tile.source is .Some(window) { Mac.release(window) }
         Mac.release(tile.title)
     }
 }
@@ -252,6 +257,8 @@ priv fn highlight(mut preview: Preview, mut current: Option<u64>, p: Point) need
     if current == hovered { return }
     if current is .Some(i) && i < preview.tiles.len() { Mac.background(Mac.layer(preview.tiles[i].container), 0) }
     if hovered is .Some(i) {
+        // Sweeping the row should not start a full-resolution stream per tile.
+        preview.peek_after = now() + 0.1
         let color = Mac.alpha(Mac.accent(Mac.class_named(c"NSColor")), 0.35)
         Mac.background(Mac.layer(preview.tiles[i].container), Mac.cg_color(color))
     }

@@ -137,13 +137,14 @@ priv fn is_previewable(parent: u32, tags: u64, attributes: u64, hidden: bool) ->
 }
 
 // The caller owns the result. Any thread may call this.
-priv fn grab_image(id: u32) -> u64 needs { Mac, Private } {
+priv fn grab_image(id: u32, full: bool) -> u64 needs { Mac, Private } {
     let connect = symbol(c"SLSMainConnectionID")
     let grab = symbol(c"SLSHWCaptureWindowList")
     if connect == 0 || grab == 0 || id == 0 { return 0 }
     let window = id
-    // Ignore screen clipping, at one pixel per point.
-    let .Some(images) = Private.grab(grab, Private.connection(connect), mut window, 1, 0xa00) else { return 0 }
+    // Ignore screen clipping. Only thumbnails request one pixel per point.
+    let options: u32 = if full { 0x800 } else { 0xa00 }
+    let .Some(images) = Private.grab(grab, Private.connection(connect), mut window, 1, options) else { return 0 }
     let image = if Mac.count(images) > 0 { Mac.cf_retain(Mac.at(images, 0).raw) } else { 0 }
     Mac.release(images)
     image

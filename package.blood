@@ -19,17 +19,26 @@ Package {
             "CGRequestScreenCaptureAccess", "URLForApplicationWithBundleIdentifier:",
             "URLWithString:", "_Block_copy", "activate", "activateWithOptions:",
             "activationPolicy", "addItem:", "addItemWithTitle:action:keyEquivalent:",
-            "addObject:", "addObserver:selector:name:object:", "addOperationWithBlock:",
+            "addObject:", "addObserver:selector:name:object:", "addOperationWithBlock:", "addTimer:forMode:",
             "addSubview:", "alloc", "arguments", "arrayWithArray:", "arrayWithObject:", "CGWindowListCopyWindowInfo",
             "beginSheetModalForWindow:completionHandler:", "blackColor", "boldSystemFontOfSize:",
             "boolValue", "bounds", "bundleIdentifier", "bundleURL", "button",
             "buttonWithTitle:target:action:",
-            "captureImageWithFilter:configuration:completionHandler:", "center",
+            "pointPixelScale", "setScalesToFit:", "backingScaleFactor", "CGImageGetWidth", "CGImageGetHeight",
+            "CGColorSpaceCreateDeviceRGB", "CGBitmapContextCreate", "CGContextDrawImage", "CGBitmapContextCreateImage",
+            "setMinimumFrameInterval:", "setQueueDepth:", "initWithFilter:configuration:delegate:",
+            "addStreamOutput:type:sampleHandlerQueue:error:", "removeStreamOutput:type:error:",
+            "updateConfiguration:completionHandler:", "startCaptureWithCompletionHandler:", "stopCaptureWithCompletionHandler:",
+            "siphon_sample", "siphon_stopped", "CMSampleBufferGetSampleAttachmentsArray",
+            "CMSampleBufferGetImageBuffer", "VTCreateCGImageFromCVPixelBuffer", "setCountLimit:",
+            "removeAllObjects", "setIgnoresMouseEvents:", "ignoresMouseEvents", "keyWindow",
+            "TIFFRepresentation", "imageRepWithData:", "colorAtX:y:", "redComponent", "center",
             "class_addMethod", "clearColor", "close", "colorWithAlphaComponent:",
             "containsObject:", "contentView", "controlAccentColor", "convertPoint:fromView:", "convertPoint:toView:",
             "convertPointFromScreen:", "count", "currentAppleEvent", "currentApplication", "currentEvent",
             "currentRunLoop", "dateWithTimeIntervalSinceNow:", "defaultManager", "documentVisibleRect",
             "dictionaryWithObject:forKey:", "displayNameAtPath:", "dlsym", "doubleValue",
+            "dispatch_group_create", "dispatch_group_enter", "dispatch_group_leave", "dispatch_group_wait",
             "enumCodeValue", "eventID", "frame", "frontmostApplication",
             "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
             "hitTest:", "icon", "image", "imageWithSystemSymbolName:accessibilityDescription:",
@@ -82,7 +91,7 @@ Package {
         ]
         macos: Link {
             frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics",
-                         "CoreFoundation", "Foundation", "ServiceManagement"]
+                         "CoreFoundation", "Foundation", "ServiceManagement", "CoreMedia", "VideoToolbox"]
         }
     }
 }

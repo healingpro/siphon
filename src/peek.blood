@@ -1,0 +1,49 @@
+namespace siphon
+
+@derive(Copy)
+priv struct Peek { panel: Obj, image: Obj, index: u64 }
+
+priv fn close_peek(mut state: App) needs { Mac } {
+    let .Some(peek) = std.mem.take(mut state.peek) else { return }
+    if state.preview is .Some(p) {
+        let tile = p.tiles[peek.index]
+        if tile.stream is .Some(stream) && tile.source is .Some(source) {
+            resize_stream(stream, source, false)
+        }
+    }
+    Mac.hide(peek.panel, 0)
+    Mac.release(peek.panel)
+}
+
+priv fn update_peek(mut state: App, time: f64) needs { Mac } {
+    if state.peek is .Some(peek) {
+        if state.highlight == .Some(peek.index) && state.preview is .Some(p) && p.tiles[peek.index].captured { return }
+        close_peek(mut state)
+    }
+    let .Some(index) = state.highlight else { return }
+    let .Some(preview) = state.preview else { return }
+    if time < preview.peek_after { return }
+    let tile = preview.tiles[index]
+    if tile.here && (tile.stream.is_none() || tile.first_frame_deadline > 0.0) { return }
+    if !tile.captured || tile.frame.w <= 0.0 || tile.frame.h <= 0.0 { return }
+    let .Some(thumbnail) = Mac.get_image(tile.image) else { return }
+    let frame = flip(tile.frame, screen_top())
+    // A click-through, nonactivating panel below the thumbnail grid.
+    let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move frame, 128, 2, false)
+    Mac.release_on_close(panel, false)
+    Mac.animation(panel, 2)
+    Mac.level(panel, 24)
+    Mac.behavior(panel, 257)
+    Mac.hides(panel, false)
+    Mac.ignore_mouse(panel, true)
+    Mac.opaque(panel, false)
+    Mac.background(panel, Mac.clear(Mac.class_named(c"NSColor")).raw)
+    let image = image_view(rect(0.0, 0.0, frame.w, frame.h), .Some(thumbnail))
+    Mac.scaling(image, 3)
+    Mac.content(panel, image)
+    Mac.show(panel)
+    if tile.stream is .Some(stream) && tile.source is .Some(source) {
+        resize_stream(stream, source, true)
+    }
+    state.peek = .Some(Peek { panel, image, index })
+}

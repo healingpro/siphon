@@ -52,9 +52,13 @@ priv fn live_panel(token: u64) -> Option<Preview> {
     std.hot.with_box<App, Option<Preview>>(token) { state => state.preview.clone() }
 }
 
+priv fn finish_test_captures(token: u64) needs { Mac, objc.BlockSys } {
+    std.hot.with_box_mut<App, ()>(token) { state => assert shutdown_captures(mut state) }
+}
+
 @timeout(ms: 20000)
 test "live Dock crossings" {
-    provide { std.sys.Host, Mac, Pointer } {
+    provide { std.sys.Host, Mac, Pointer, objc.BlockSys } {
         let mode = std.sys.Env.var("SIPHON_LIVE") ?? "skip"
         assert mode == "skip" || mode == "default" || mode == "instant"
         if mode == "skip" { return }
@@ -63,6 +67,7 @@ test "live Dock crossings" {
         let _ = Mac.policy(app(), 1)
         let delegate = new_delegate()
         let token = key(delegate)
+        defer finish_test_captures(token)
         Mac.delegate(app(), delegate)
         assert Mac.trusted()
         let .Some(dock) = desktop_dock() else {
@@ -344,6 +349,9 @@ test "live Space windows" {
         let .Some(other) = other_desktop(s) else { return }
         let near = test_window("siphon near", 60.0, false)
         let far = test_window("siphon far", 420.0, false)
+        let colors = Mac.class_named(c"NSColor")
+        Mac.background(near, Mac.white(colors).raw)
+        Mac.background(far, Mac.black(colors).raw)
         for window in [near, far] { Mac.show(window) }
         pump_events(0.3)
         let id = number(Mac.window_number(far).to_u64())
@@ -383,14 +391,14 @@ priv fn step_live(token: u64) -> f64 needs { Mac, Private, Ax, objc.BlockSys } {
     now() - began
 }
 
-priv fn reset_hover(token: u64) needs { Mac } {
+priv fn reset_hover(token: u64) needs { Mac, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         state.hover = Hover {}
     }
 }
 
-priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, objc.BlockSys } {
+priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, Bitmap, objc.BlockSys } {
     let pid = Mac.pid(target.application)
     let saved_hover = save_default(delay_key(true))
     let saved_dismiss = save_default(delay_key(false))
@@ -440,16 +448,21 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             if ready { break }
             pump(0.05)
         }
-        let far_img_before: Option<Obj> = std.hot.with_box<App, Option<Obj>>(token) { st =>
-            if st.preview is .Some(pv) && pv.tiles.len() == 1 && pv.tiles[0].captured { Mac.get_image(pv.tiles[0].image) } else { .None }
-        }
         send_signal(pid, SIGCONT)
         let wait_until = now() + 2.0
+        let preserved = false
         while now() < wait_until {
             pump(0.05)
+            // Frames can change on each run-loop pass. Compare the image
+            // immediately across the synchronous refill, before pumping again.
+            let before: Option<Obj> = if live_panel(token) is .Some(p) && p.tiles.len() == 1 && p.tiles[0].captured {
+                Mac.get_image(p.tiles[0].image)
+            } else { .None }
             slowest = std.f64.max(slowest, step_live(token))
-            let count: u64 = if live_panel(token) is .Some(p) { p.tiles.len() } else { 0 }
-            if count == 2 { break }
+            if live_panel(token) is .Some(p) && p.tiles.len() == 2 {
+                preserved = before.is_some() && Mac.get_image(p.tiles[1].image) == before
+                break
+            }
         }
         let after = live_panel(token)
         let after_count: u64 = if after is .Some(p) { p.tiles.len() } else { 0 }
@@ -471,18 +484,17 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             }
             if !Mac.recording() { break }
         }
-        // Verify siphon far kept its exact preserved thumbnail at index 1 and siphon near got a distinct image at index 0.
+        // Inspect the two fixtures after asynchronous delivery as well.
         let images_distinct = std.hot.with_box<App, bool>(token) { st =>
             if !Mac.recording() { return true }
             let .Some(pv) = st.preview else { return false }
             if pv.tiles.len() != 2 { return false }
-            let img0 = Mac.get_image(pv.tiles[0].image)
-            let img1 = Mac.get_image(pv.tiles[1].image)
-            let preserved = if far_img_before is .Some(before_img) { img1 == .Some(before_img) } else { img1.is_some() }
-            preserved && img0.is_some() && img0 != img1
+            let .Some(near) = Mac.get_image(pv.tiles[0].image) else { return false }
+            let .Some(far) = Mac.get_image(pv.tiles[1].image) else { return false }
+            preserved && bright(near) && !bright(far)
         }
         let images_ok = !Mac.recording() || images == 2 && images_distinct
-        std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images distinct=$images_distinct slowest=${(slowest * 1000.0).round()} ms")
+        std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images preserved=$preserved distinct=$images_distinct slowest=${(slowest * 1000.0).round()} ms")
         if !before_far || after_count != 2 || !ordered || !same_panel || !same_tile || !images_ok || slowest > 0.4 {
             failed.push("frozen hover recovery across Spaces")
         }
@@ -667,13 +679,14 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
 
 @timeout(ms: 120000)
 test "live Dock previews switch Spaces" {
-    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Pointer, objc.BlockSys } {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Pointer, Bitmap, objc.BlockSys } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
         let delegate = new_delegate()
         let token = key(delegate)
+        defer finish_test_captures(token)
         let .Some(s) = server() else {
             assert false
             return
