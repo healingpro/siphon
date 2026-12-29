@@ -1,0 +1,118 @@
+namespace siphon
+
+// Resolve the optional AX window ID bridge once. Only this function calls
+// through a private symbol. Missing IDs use frame and title matching.
+priv extern service WindowID {
+    @indirect fn read(fp: u64, element: Obj, mut result: u32) -> i32
+}
+
+priv fn window_id(fp: u64, element: Obj) -> u32 needs { WindowID } {
+    if fp == 0 { return 0 }
+    let result: u32 = 0
+    if WindowID.read(fp, element, mut result) == 0 { return result }
+    0
+}
+
+priv fn ax(element: Obj, name: str) -> Option<Obj> needs { Mac } {
+    let raw: u64 = 0
+    if Mac.attribute(element, ns(name), mut raw) != 0 || raw == 0 { return .None }
+    .Some(Mac.later(Obj { raw }))
+}
+
+priv fn bounds(element: Obj) -> Rect needs { Mac } {
+    let .Some(pos) = ax(element, "AXPosition") else { return EMPTY }
+    let .Some(size) = ax(element, "AXSize") else { return EMPTY }
+    let p = Point { x: 0.0, y: 0.0 }
+    let s = p
+    if !Mac.ax_value(pos, 1, mut p) || !Mac.ax_value(size, 2, mut s) { return EMPTY }
+    rect(p.x, p.y, s.x, s.y)
+}
+
+priv fn attr_is(item: Obj, name: str, value: str) -> bool needs { Mac } {
+    let .Some(result) = ax(item, name) else { return false }
+    Mac.equal(result, ns(value))
+}
+
+priv fn workspace() -> Obj needs { Mac } { Mac.workspace(Mac.class_named(c"NSWorkspace")) }
+
+priv fn desktop_dock() -> Option<Obj> needs { Mac } {
+    let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.dock"))
+    if Mac.count(apps) == 0 { return .None }
+    .Some(Mac.at(apps, 0))
+}
+
+priv fn dock_list(pid: i32) -> Option<Obj> needs { Mac } {
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 0.08)
+    let .Some(children) = ax(owner, "AXChildren") else { return .None }
+    for i in 0..Mac.count(children) {
+        let child = Mac.at(children, i)
+        if attr_is(child, "AXRole", "AXList") { return .Some(child) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Target { application: Obj, icon: Rect, screen: Obj }
+
+priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
+    let displays = screens()
+    for i in 0..Mac.count(displays) {
+        let screen = Mac.at(displays, i)
+        let f = Mac.frame(screen)
+        if !inside(p, f) { continue }
+        if p.y > f.y + 180.0 && p.x > f.x + 180.0 && p.x < f.x + f.w - 180.0 { return .None }
+        let top = screen_top()
+        let raw: u64 = 0
+        if Mac.ax_hit(system, p.x.to_f32(), (top - p.y).to_f32(), mut raw) != 0 || raw == 0 { return .None }
+        let item = Mac.later(Obj { raw })
+        for _ in 0..2 {
+            if !attr_is(item, "AXRole", "AXImage") { break }
+            let .Some(parent) = ax(item, "AXParent") else { return .None }
+            item = parent
+        }
+        if !attr_is(item, "AXSubrole", "AXApplicationDockItem") { return .None }
+        let .Some(url) = ax(item, "AXURL") else { return .None }
+        if !Mac.kind(url, Mac.class_named(c"NSURL")) { return .None }
+        let .Some(path) = Mac.path(url) else { return .None }
+        let icon = flip(bounds(item), top)
+        if icon.w <= 0.0 || icon.h <= 0.0 { return .None }
+        let apps = Mac.running(workspace())
+        for j in 0..Mac.count(apps) {
+            let application = Mac.at(apps, j)
+            let .Some(bundle) = Mac.bundle_url(application) else { continue }
+            let .Some(candidate) = Mac.path(bundle) else { continue }
+            if Mac.equal(candidate, path) { return .Some(Target { application, icon, screen }) }
+        }
+    }
+    .None
+}
+
+priv fn flag(value: bool) -> Obj needs { Mac } { Mac.flag(Mac.class_named(c"NSNumber"), value) }
+
+priv fn raise_window(application: Obj, element: Obj) needs { Mac } {
+    if ax(element, "AXMinimized") is .Some(value) && Mac.boolean(value) {
+        let _ = Mac.set_attribute(element, ns("AXMinimized"), flag(false))
+    }
+    let _ = Mac.unhide(application)
+    let _ = Mac.set_attribute(element, ns("AXMain"), flag(true))
+    let _ = Mac.activate_app(application, 0)
+    let _ = Mac.perform(element, ns("AXRaise"))
+}
+
+priv fn defaults() -> Obj needs { Mac } { Mac.defaults(Mac.class_named(c"NSUserDefaults")) }
+priv fn dock_pref(name: str) -> Option<Obj> needs { Mac } {
+    let .Some(domain) = Mac.domain(defaults(), ns("com.apple.dock")) else { return .None }
+    Mac.get(domain, ns(name))
+}
+
+priv fn dock_flag(name: str) -> bool needs { Mac } {
+    let .Some(value) = dock_pref(name) else { return false }
+    Mac.boolean(value)
+}
+
+priv fn magnification() -> f64 needs { Mac } {
+    if !dock_flag("magnification") { return 0.0 }
+    let .Some(size) = dock_pref("largesize") else { return 0.0 }
+    std.f64.min(128.0, Mac.double_value(size))
+}

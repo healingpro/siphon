@@ -1,0 +1,93 @@
+namespace siphon
+
+priv fn integral(r: Rect) -> Rect {
+    let x = r.x.floor()
+    let y = r.y.floor()
+    rect(x, y, (r.x + r.w).ceil() - x, (r.y + r.h).ceil() - y)
+}
+
+priv fn match_window(tile: Tile, windows: Obj, pid: i32) -> Option<Obj> needs { Mac } {
+    let by_frame: Option<Obj> = .None
+    let by_title: Option<Obj> = .None
+    let frames: u64 = 0
+    let titles: u64 = 0
+    for i in 0..Mac.count(windows) {
+        let window = Mac.at(windows, i)
+        let .Some(owner) = Mac.owner(window) else { continue }
+        if Mac.owner_pid(owner) != pid || Mac.window_layer(window) != 0 { continue }
+        if tile.id != 0 {
+            if Mac.window_id(window) == tile.id { return .Some(window) }
+            continue
+        }
+        if integral(Mac.frame(window)) != integral(tile.frame) { continue }
+        by_frame = .Some(window)
+        frames += 1
+        if Mac.window_title(window) is .Some(title) && Mac.equal(title, tile.title) {
+            by_title = .Some(window)
+            titles += 1
+        }
+    }
+    if titles == 1 { return by_title }
+    if frames == 1 { return by_frame }
+    .None
+}
+
+// Only raw, explicitly retained results cross queues. Access App and
+// its views exclusively on the main queue, after checking the generation.
+priv fn capture_image(token: u64, generation: u64, index: u64, window: Obj) needs { Mac, objc.BlockSys } {
+    let frame = Mac.frame(window)
+    if frame.w <= 0.0 || frame.h <= 0.0 { return }
+    let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
+    defer Mac.release(filter)
+    let config = create(c"SCStreamConfiguration")
+    defer Mac.release(config)
+    let scale = std.f64.min(432.0 / frame.w, 256.0 / frame.h)
+    Mac.width(config, std.num.max(2, (frame.w * scale).round().to_u64()))
+    Mac.height(config, std.num.max(2, (frame.h * scale).round().to_u64()))
+    Mac.cursor(config, false)
+    Mac.ignore_shadow(config, true)
+    let done = Mac.completion() { image, error =>
+        if image == 0 || error != 0 { return }
+        let kept = Mac.cf_retain(image)
+        let task = Mac.task() {
+            defer Mac.cf_release(kept)
+            let _ = std.hot.try_with_box<App, ()>(token) { state =>
+                if state.generation != generation { return }
+                let .Some(preview) = state.preview else { return }
+                if index >= preview.tiles.len() { return }
+                let thumbnail = Mac.init_image(Mac.alloc(Mac.class_named(c"NSImage")), kept, move Point { x: 0.0, y: 0.0 })
+                Mac.image(preview.tiles[index].image, thumbnail)
+                Mac.release(thumbnail)
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
+        objc.release(move task)
+    }
+    Mac.capture(Mac.class_named(c"SCScreenshotManager"), filter, config, done)
+    objc.release(move done)
+}
+
+priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
+    let done = Mac.completion() { content, error =>
+        if content == 0 || error != 0 { return }
+        let kept = Mac.retain(Obj { raw: content })
+        let task = Mac.task() {
+            defer Mac.release(kept)
+            let _ = std.hot.try_with_box<App, ()>(token) { state =>
+                if state.generation != generation { return }
+                let .Some(preview) = state.preview else { return }
+                let windows = Mac.windows(kept)
+                let pid = Mac.pid(preview.application)
+                for i in 0..preview.tiles.len() {
+                    if match_window(preview.tiles[i], windows, pid) is .Some(window) {
+                        capture_image(token, generation, i, window)
+                    }
+                }
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
+        objc.release(move task)
+    }
+    Mac.shareable(Mac.class_named(c"SCShareableContent"), true, false, done)
+    objc.release(move done)
+}

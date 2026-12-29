@@ -1,0 +1,110 @@
+namespace siphon
+
+// NSEventTypeMouseExited. This tap is scoped to the Dock process and this
+// event alone. Posting to its PID leaves the physical pointer untouched.
+priv const EXIT_EVENT: u32 = 9
+priv const MOVE_EVENT: u32 = 5
+
+priv struct Reveal {
+    pid: i32, edge: Edge, display: Rect
+    last: Option<Point> = .None
+    port: u64 = 0
+    source: u64 = 0
+}
+
+priv fn edge_point(edge: Edge, screen: Rect, p: Point) -> Point {
+    let x = std.f64.max(screen.x + 32.0, std.f64.min(p.x, screen.x + screen.w - 32.0))
+    let y = std.f64.max(screen.y + 32.0, std.f64.min(p.y, screen.y + screen.h - 32.0))
+    match edge {
+        .Bottom => Point { x, y: screen.y + screen.h - 1.0 }
+        .Left => Point { x: screen.x, y }
+        .Right => Point { x: screen.x + screen.w - 1.0, y }
+    }
+}
+
+priv fn dock_event(pid: i32, kind: u32, p: Point) -> bool needs { Mac } {
+    let event = Mac.mouse_event(0, MOVE_EVENT, move p, 0)
+    if event == 0 { return false }
+    Mac.set_type(event, kind)
+    Mac.post(pid, event)
+    Mac.cf_release(event)
+    true
+}
+
+// Main run loop only. Pass through if the context or event is unavailable.
+@c_fn("siphon_dock_exit")
+pub fn dock_exit(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
+    provide { Mac } {
+        let handled = std.hot.try_with_box_mut<Reveal, bool>(context) { pin =>
+            if kind == 0xfffffffe && Mac.port_valid(pin.port) { Mac.enable_tap(pin.port, true) }
+            if kind != EXIT_EVENT || event == 0 { return false }
+            let p = edge_point(pin.edge, pin.display, Mac.event_position(event))
+            if !dock_event(pin.pid, MOVE_EVENT, p) { return false }
+            pin.last = .Some(p)
+            true
+        }
+        if handled ?? false { return 0 }
+        event
+    }
+}
+
+priv fn cg_mouse() -> Point needs { Mac } {
+    let p = mouse()
+    Point { x: p.x, y: screen_top() - p.y }
+}
+
+priv fn start_reveal(target: Target) -> u64 needs { Mac } {
+    if !dock_flag("autohide") || !Mac.can_post() { return 0 }
+    let .Some(dock) = desktop_dock() else { return 0 }
+    let pid = Mac.pid(dock)
+    let .Some(list) = dock_list(pid) else { return 0 }
+    let dock_rect = bounds(list)
+    if dock_rect.w <= 0.0 || dock_rect.h <= 0.0 { return 0 }
+    let screen = Mac.frame(target.screen)
+    let display = flip(screen, screen_top())
+    let edge = edge_for(target.icon, screen)
+    let .Ok(context) = std.hot.try_box_new(move Reveal { pid, edge, display }) else { return 0 }
+    let port = Mac.make_tap(pid, 1, 0, 1 << EXIT_EVENT.to_u64(), Mac.exit_handler(), context)
+    if port == 0 {
+        std.hot.box_drop<Reveal>(context)
+        return 0
+    }
+    let source = Mac.source(0, port, 0)
+    if source == 0 {
+        Mac.invalidate(port)
+        Mac.cf_release(port)
+        std.hot.box_drop<Reveal>(context)
+        return 0
+    }
+    std.hot.with_box_mut<Reveal, ()>(context) { pin =>
+        pin.port = port
+        pin.source = source
+        let p = cg_mouse()
+        if !inside(p, dock_rect) {
+            let point = edge_point(edge, display, p)
+            if dock_event(pid, MOVE_EVENT, point) { pin.last = .Some(point) }
+        }
+    }
+    Mac.add_source(Mac.main_loop(), source, ns("kCFRunLoopCommonModes"))
+    Mac.enable_tap(port, true)
+    context
+}
+
+priv fn stop_reveal(context: u64) needs { Mac } {
+    if context == 0 { return }
+    let .Some(pin) = std.hot.try_box_into_inner<Reveal>(context) else { return }
+    Mac.enable_tap(pin.port, false)
+    Mac.remove_source(Mac.main_loop(), pin.source, ns("kCFRunLoopCommonModes"))
+    Mac.invalidate(pin.port)
+    Mac.cf_release(pin.source)
+    Mac.cf_release(pin.port)
+    // Only synthesize a leave after detaching. A new Dock process must
+    // never receive the previous one's event.
+    let .Some(dock) = desktop_dock() else { return }
+    if Mac.pid(dock) != pin.pid { return }
+    let .Some(list) = dock_list(pin.pid) else { return }
+    let p = cg_mouse()
+    if !inside(p, bounds(list)) {
+        let _ = dock_event(pin.pid, EXIT_EVENT, pin.last ?? p)
+    }
+}

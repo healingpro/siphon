@@ -1,0 +1,92 @@
+namespace siphon
+
+@derive(Copy)
+priv struct Menu {
+    status: Obj, access: Obj, record: Obj
+}
+
+priv fn item(menu: Obj, title: str, action: std.ffi.CStr, shortcut: str, target: Obj) -> Obj needs { Mac } {
+    let entry = Mac.item(menu, ns(title), Mac.sel(action), ns(shortcut))
+    Mac.target(entry, target)
+    entry
+}
+
+priv fn separator(menu: Obj) needs { Mac } {
+    Mac.add_item(menu, Mac.separator(Mac.class_named(c"NSMenuItem")))
+}
+
+priv fn menu(delegate: Obj) -> Menu needs { Mac } {
+    let bar = Mac.status_bar(Mac.class_named(c"NSStatusBar"))
+    let status = Mac.retain(Mac.status_item(bar, -2.0))
+    Mac.autosave_name(status, ns("siphon"))
+    let button = Mac.status_button(status)
+    if Mac.symbol(Mac.class_named(c"NSImage"), ns("rectangle.on.rectangle"), ns("siphon")) is .Some(icon) {
+        Mac.image(button, icon)
+    }
+    Mac.image_position(button, 2)
+    let popup = Mac.autorelease(create(c"NSMenu"))
+    let _ = item(popup, "Settings…", c"showSettings:", ",", delegate)
+    separator(popup)
+    let access = item(popup, "Accessibility", c"access:", "", delegate)
+    let record = item(popup, "Screen Recording", c"record:", "", delegate)
+    separator(popup)
+    let _ = item(popup, "Quit siphon", c"terminate:", "q", app())
+    Mac.menu(status, popup)
+
+    let root = Mac.autorelease(create(c"NSMenu"))
+    let application = Mac.autorelease(create(c"NSMenu"))
+    let _ = Mac.item(application, ns("Close"), Mac.sel(c"performClose:"), ns("w"))
+    let _ = item(application, "Quit siphon", c"terminate:", "q", app())
+    Mac.submenu(Mac.item(root, ns("siphon"), 0, ns("")), application)
+    let edit = Mac.autorelease(create(c"NSMenu"))
+    let _ = Mac.item(edit, ns("Cut"), Mac.sel(c"cut:"), ns("x"))
+    let _ = Mac.item(edit, ns("Copy"), Mac.sel(c"copy:"), ns("c"))
+    let _ = Mac.item(edit, ns("Paste"), Mac.sel(c"paste:"), ns("v"))
+    let _ = Mac.item(edit, ns("Select All"), Mac.sel(c"selectAll:"), ns("a"))
+    Mac.submenu(Mac.item(root, ns("Edit"), 0, ns("")), edit)
+    Mac.main_menu(app(), root)
+    Menu { status, access, record }
+}
+
+priv fn login_launch() -> bool needs { Mac } {
+    let manager = Mac.event_manager(Mac.class_named(c"NSAppleEventManager"))
+    let .Some(event) = Mac.current_event(manager) else { return false }
+    if Mac.event_id(event) != 0x6f617070 { return false } // oapp
+    let .Some(param) = Mac.parameter(event, 0x70726474) else { return false } // prdt
+    Mac.enum_code(param) == 0x6c676974 // lgit
+}
+
+priv fn request_access() -> bool needs { Mac } {
+    let options = Mac.dictionary(Mac.class_named(c"NSDictionary"), flag(true), ns("AXTrustedCheckOptionPrompt"))
+    Mac.prompt(options)
+}
+
+priv fn permissions_page(name: str) needs { Mac } {
+    let url = ns("x-apple.systempreferences:com.apple.preference.security?Privacy_$name")
+    let _ = Mac.open(workspace(), Mac.url(Mac.class_named(c"NSURL"), url))
+}
+
+priv fn refresh(mut state: App) needs { Mac } {
+    state.trusted = Mac.trusted()
+    let recording = Mac.recording()
+    let ready = state.trusted && recording
+    Mac.state(state.menu.access, if state.trusted { 1 } else { 0 })
+    Mac.state(state.menu.record, if recording { 1 } else { 0 })
+    let button = Mac.status_button(state.menu.status)
+    let hint = if !state.trusted { "siphon needs Accessibility access" }
+               else if !recording { "siphon needs Screen Recording for thumbnails" } else { "siphon" }
+    Mac.tooltip(button, ns(hint))
+    Mac.title(button, ns(if ready { "" } else { "!" }))
+    Mac.item_length(state.menu.status, if ready { -2.0 } else { -1.0 })
+    if state.settings is .Some(settings) && Mac.visible(settings.window) {
+        refresh_permissions(settings, state.menu)
+    }
+    if state.trusted && !recording && !state.requested {
+        state.requested = true
+        let _ = Mac.request_recording()
+    }
+    if !state.trusted {
+        state.hover = Hover {}
+        if state.preview.is_some() { dismiss(mut state) }
+    }
+}

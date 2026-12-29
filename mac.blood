@@ -1,0 +1,253 @@
+namespace siphon
+
+// Apple Silicon macOS bindings. Obj is borrowed unless the method follows
+// the alloc/new/copy/retain convention. Nullable results use Option or raw C pointers.
+@derive(Copy, Eq)
+@repr(transparent)
+priv struct Obj { priv raw: u64 }
+
+priv extern service Mac {
+    // Runtime
+    fn class_named(name: std.ffi.CStr) -> Obj = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(pool: u64) = "objc_autoreleasePoolPop"
+    fn allocate(base: Obj, name: std.ffi.CStr, bytes: u64) -> Obj = "objc_allocateClassPair"
+    fn register(cls: Obj) = "objc_registerClassPair"
+    fn method(cls: Obj, name: u64, callback: u64, encoding: std.ffi.CStr) -> bool = "class_addMethod"
+    fn associate(obj: Obj, key: u64, value: Obj, policy: u64) = "objc_setAssociatedObject"
+    fn associated(obj: Obj, key: u64) -> Option<Obj> = "objc_getAssociatedObject"
+    fn release(obj: Obj) = "objc_release"
+    fn retain(obj: Obj) -> Obj = "objc_retain"
+    fn autorelease(obj: Obj) -> Obj = "objc_autorelease"
+    @objc("new") fn new(obj: Obj) -> Obj
+    @objc("alloc") fn alloc(obj: Obj) -> Obj
+    @objc("stringWithUTF8String:") fn string(obj: Obj, s: std.ffi.CStr) -> Obj
+    @objc("numberWithUnsignedLongLong:") fn number(obj: Obj, n: u64) -> Obj
+    @objc("unsignedLongLongValue") fn unsigned(obj: Obj) -> u64
+    @objc("count") fn count(obj: Obj) -> u64
+    @objc("objectAtIndex:") fn at(obj: Obj, index: u64) -> Obj
+    @objc("objectForKey:") fn get(obj: Obj, key: Obj) -> Option<Obj>
+    @objc("isEqual:") fn equal(obj: Obj, other: Obj) -> bool
+    @objc("boolValue") fn boolean(obj: Obj) -> bool
+    @objc("integerValue") fn integer(obj: Obj) -> i64
+    @objc("doubleValue") fn double_value(obj: Obj) -> f64
+    @objc("length") fn length(obj: Obj) -> u64
+    @objc("containsObject:") fn has(obj: Obj, value: Obj) -> bool
+    @objc("processInfo") fn info(obj: Obj) -> Obj
+    @objc("arguments") fn args(obj: Obj) -> Obj
+    @objc("systemUptime") fn uptime(obj: Obj) -> f64
+
+    // AppKit
+    @objc("sharedApplication") fn application(obj: Obj) -> Obj
+    @objc("setActivationPolicy:") fn policy(obj: Obj, value: i64) -> bool
+    @objc("setDelegate:") fn delegate(obj: Obj, value: Obj)
+    @objc("run") fn run(obj: Obj)
+    @objc("activate") fn activate(obj: Obj)
+    @objc("screens") fn screens(obj: Obj) -> Obj
+    @objc("frame") fn frame(obj: Obj) -> Rect
+    @objc("visibleFrame") fn visible_frame(obj: Obj) -> Rect
+    @objc("mouseLocation") fn mouse(obj: Obj) -> Point
+    @objc("pressedMouseButtons") fn buttons(obj: Obj) -> u64
+    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(obj: Obj, delay: f64, target: Obj, sel: u64, info: u64, repeats: bool) -> Obj
+    @c_symbol("siphon_handle") fn handler() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
+    @c_symbol("siphon_reopen") fn reopen() -> std.ffi.CFn<fn(Obj, u64, Obj, bool) -> bool>
+
+    // Accessibility and running apps
+    fn trusted() -> bool = "AXIsProcessTrusted"
+    fn prompt(options: Obj) -> bool = "AXIsProcessTrustedWithOptions"
+    fn system() -> Obj = "AXUIElementCreateSystemWide"
+    fn ax_app(pid: i32) -> Obj = "AXUIElementCreateApplication"
+    fn timeout(element: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn ax_hit(system: Obj, x: f32, y: f32, mut result: u64) -> i32 = "AXUIElementCopyElementAtPosition"
+    fn attribute(element: Obj, name: Obj, mut result: u64) -> i32 = "AXUIElementCopyAttributeValue"
+    fn ax_value(value: Obj, kind: u32, mut result: Point) -> bool = "AXValueGetValue"
+    fn set_attribute(element: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn perform(element: Obj, action: Obj) -> i32 = "AXUIElementPerformAction"
+    fn cf_release(value: u64) = "CFRelease"
+    fn cf_retain(value: u64) -> u64 = "CFRetain"
+    fn lookup(handle: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn later(value: Obj) -> Obj = "CFAutorelease"
+    @objc("sharedWorkspace") fn workspace(obj: Obj) -> Obj
+    @objc("runningApplications") fn running(obj: Obj) -> Obj
+    @objc("runningApplicationsWithBundleIdentifier:") fn apps(obj: Obj, bundle: Obj) -> Obj
+    @objc("bundleURL") fn bundle_url(obj: Obj) -> Option<Obj>
+    @objc("path") fn path(obj: Obj) -> Option<Obj>
+    @objc("isKindOfClass:") fn kind(obj: Obj, cls: Obj) -> bool
+    @objc("processIdentifier") fn pid(obj: Obj) -> i32
+    @objc("isTerminated") fn terminated(obj: Obj) -> bool
+    @objc("unhide") fn unhide(obj: Obj) -> bool
+    @objc("activateWithOptions:") fn activate_app(obj: Obj, options: u64) -> bool
+    @objc("localizedName") fn name(obj: Obj) -> Option<Obj>
+    @objc("icon") fn icon(obj: Obj) -> Option<Obj>
+    @objc("currentApplication") fn current(obj: Obj) -> Obj
+    @objc("dictionaryWithObject:forKey:") fn dictionary(obj: Obj, value: Obj, key: Obj) -> Obj
+    @objc("numberWithBool:") fn flag(obj: Obj, value: bool) -> Obj
+    @objc("openURL:") fn open(obj: Obj, url: Obj) -> bool
+    @objc("URLWithString:") fn url(obj: Obj, value: Obj) -> Obj
+    @objc("standardUserDefaults") fn defaults(obj: Obj) -> Obj
+    @objc("persistentDomainForName:") fn domain(obj: Obj, name: Obj) -> Option<Obj>
+
+    // Dock event tap
+    fn can_post() -> bool = "CGPreflightPostEventAccess"
+    fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
+    @c_symbol("siphon_dock_exit") fn exit_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    fn enable_tap(port: u64, enabled: bool) = "CGEventTapEnable"
+    fn port_valid(port: u64) -> bool = "CFMachPortIsValid"
+    fn invalidate(port: u64) = "CFMachPortInvalidate"
+    fn source(allocator: u64, port: u64, order: i64) -> u64 = "CFMachPortCreateRunLoopSource"
+    fn main_loop() -> u64 = "CFRunLoopGetMain"
+    fn add_source(event_loop: u64, source: u64, mode: Obj) = "CFRunLoopAddSource"
+    fn remove_source(event_loop: u64, source: u64, mode: Obj) = "CFRunLoopRemoveSource"
+    fn event_position(event: u64) -> Point = "CGEventGetLocation"
+    fn mouse_event(source: u64, kind: u32, move position: Point, button: u32) -> u64 = "CGEventCreateMouseEvent"
+    fn set_type(event: u64, kind: u32) = "CGEventSetType"
+    fn post(pid: i32, event: u64) = "CGEventPostToPid"
+
+    // Windows and controls
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(obj: Obj, move frame: Rect, style: u64, backing: u64, deferred: bool) -> Obj
+    @objc("initWithFrame:") fn init_frame(obj: Obj, move frame: Rect) -> Obj
+    @objc("setFrame:") fn set_frame(obj: Obj, move frame: Rect)
+    @objc("setReleasedWhenClosed:") fn release_on_close(obj: Obj, value: bool)
+    @objc("setContentView:") fn content(obj: Obj, view: Obj)
+    @objc("contentView") fn content_view(obj: Obj) -> Obj
+    @objc("setLevel:") fn level(obj: Obj, n: i64)
+    @objc("setAnimationBehavior:") fn animation(obj: Obj, n: i64)
+    @objc("setCollectionBehavior:") fn behavior(obj: Obj, n: u64)
+    @objc("setHidesOnDeactivate:") fn hides(obj: Obj, value: bool)
+    @objc("setOpaque:") fn opaque(obj: Obj, value: bool)
+    @objc("setBackgroundColor:") fn background(obj: Obj, color: u64)
+    @objc("setHasShadow:") fn shadow(obj: Obj, value: bool)
+    @objc("clearColor") fn clear(obj: Obj) -> Obj
+    @objc("controlAccentColor") fn accent(obj: Obj) -> Obj
+    @objc("colorWithAlphaComponent:") fn alpha(obj: Obj, value: f64) -> Obj
+    @objc("CGColor") fn cg_color(obj: Obj) -> u64
+    @objc("setMaterial:") fn material(obj: Obj, n: i64)
+    @objc("setState:") fn state(obj: Obj, n: i64)
+    @objc("state") fn get_state(obj: Obj) -> i64
+    @objc("setWantsLayer:") fn wants_layer(obj: Obj, value: bool)
+    @objc("layer") fn layer(obj: Obj) -> Obj
+    @objc("setCornerRadius:") fn radius(obj: Obj, n: f64)
+    @objc("setMasksToBounds:") fn masks(obj: Obj, value: bool)
+    @objc("setTitle:") fn title(obj: Obj, text: Obj)
+    @objc("setTarget:") fn target(obj: Obj, value: Obj)
+    @objc("setAction:") fn action(obj: Obj, selector: u64)
+    @objc("setTag:") fn tag(obj: Obj, n: i64)
+    @objc("tag") fn get_tag(obj: Obj) -> i64
+    @objc("setAccessibilityLabel:") fn accessibility(obj: Obj, text: Obj)
+    @objc("setBordered:") fn bordered(obj: Obj, value: bool)
+    @objc("setTransparent:") fn transparent(obj: Obj, value: bool)
+    @objc("addSubview:") fn add(obj: Obj, child: Obj)
+    @objc("setHidden:") fn hidden(obj: Obj, value: bool)
+    @objc("isHiddenOrHasHiddenAncestor") fn is_hidden(obj: Obj) -> bool
+    @objc("setEnabled:") fn enabled(obj: Obj, value: bool)
+    @objc("isEnabled") fn is_enabled(obj: Obj) -> bool
+    @objc("setDrawsBackground:") fn draws_background(obj: Obj, value: bool)
+    @objc("setHasVerticalScroller:") fn vertical(obj: Obj, value: bool)
+    @objc("setScrollerStyle:") fn scroller(obj: Obj, n: i64)
+    @objc("setDocumentView:") fn document(obj: Obj, view: Obj)
+    @objc("setImage:") fn image(obj: Obj, value: Obj)
+    @objc("setImageScaling:") fn scaling(obj: Obj, n: u64)
+    @objc("labelWithString:") fn label(obj: Obj, text: Obj) -> Obj
+    @objc("setStringValue:") fn text(obj: Obj, value: Obj)
+    @objc("stringValue") fn value(obj: Obj) -> Obj
+    @objc("setFont:") fn font(obj: Obj, font: Obj)
+    @objc("systemFontOfSize:") fn system_font(obj: Obj, size: f64) -> Obj
+    @objc("boldSystemFontOfSize:") fn bold_font(obj: Obj, size: f64) -> Obj
+    @objc("systemFontOfSize:weight:") fn medium_font(obj: Obj, size: f64, weight: f64) -> Obj
+    @objc("setTextColor:") fn color(obj: Obj, value: Obj)
+    @objc("secondaryLabelColor") fn secondary(obj: Obj) -> Obj
+    @objc("setLineBreakMode:") fn line_break(obj: Obj, n: u64)
+    @objc("setMaximumNumberOfLines:") fn lines(obj: Obj, n: i64)
+    @objc("setAlignment:") fn alignment(obj: Obj, n: u64)
+    @objc("orderFrontRegardless") fn show(obj: Obj)
+    @objc("orderOut:") fn hide(obj: Obj, sender: u64)
+    @objc("isVisible") fn visible(obj: Obj) -> bool
+    @objc("convertPointFromScreen:") fn from_screen(obj: Obj, move point: Point) -> Point
+    @objc("convertPoint:fromView:") fn from_view(obj: Obj, move point: Point, view: u64) -> Point
+    @objc("bounds") fn bounds(obj: Obj) -> Rect
+    @objc("hitTest:") fn hit_test(obj: Obj, move point: Point) -> Option<Obj>
+    @objc("performClick:") fn click(obj: Obj, sender: u64)
+    @c_symbol("siphon_flipped") fn flipped() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+
+    // ScreenCaptureKit
+    fn recording() -> bool = "CGPreflightScreenCaptureAccess"
+    fn request_recording() -> bool = "CGRequestScreenCaptureAccess"
+    @objc_block("once") fn completion(f: (u64, u64) -> ()) -> objc.OnceBlock<fn(u64, u64) -> ()>
+    @objc_block("once") fn task(f: () -> ()) -> objc.OnceBlock<fn() -> ()>
+    @objc("mainQueue") fn main_queue(obj: Obj) -> Obj
+    @objc("addOperationWithBlock:") fn enqueue(obj: Obj, b: objc.OnceBlock<fn() -> ()>)
+    @objc("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:") fn shareable(obj: Obj, exclude: bool, onscreen: bool, b: objc.OnceBlock<fn(u64, u64) -> ()>)
+    @objc("windows") fn windows(obj: Obj) -> Obj
+    @objc("windowLayer") fn window_layer(obj: Obj) -> i64
+    @objc("owningApplication") fn owner(obj: Obj) -> Option<Obj>
+    @objc("windowID") fn window_id(obj: Obj) -> u32
+    @objc("title") fn window_title(obj: Obj) -> Option<Obj>
+    @objc("initWithDesktopIndependentWindow:") fn init_filter(obj: Obj, window: Obj) -> Obj
+    @objc("setWidth:") fn width(obj: Obj, n: u64)
+    @objc("setHeight:") fn height(obj: Obj, n: u64)
+    @objc("setShowsCursor:") fn cursor(obj: Obj, value: bool)
+    @objc("setIgnoreShadowsSingleWindow:") fn ignore_shadow(obj: Obj, value: bool)
+    @objc("captureImageWithFilter:configuration:completionHandler:") fn capture(obj: Obj, filter: Obj, config: Obj, b: objc.OnceBlock<fn(u64, u64) -> ()>)
+    @objc("initWithCGImage:size:") fn init_image(obj: Obj, image: u64, move size: Point) -> Obj
+    @objc("processID") fn owner_pid(obj: Obj) -> i32
+
+    // Menu and settings
+    @objc("systemStatusBar") fn status_bar(obj: Obj) -> Obj
+    @objc("statusItemWithLength:") fn status_item(obj: Obj, length: f64) -> Obj
+    @objc("setAutosaveName:") fn autosave_name(obj: Obj, value: Obj)
+    @objc("setVisible:") fn set_visible(obj: Obj, value: bool)
+    @objc("button") fn status_button(obj: Obj) -> Obj
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(obj: Obj, name: Obj, description: Obj) -> Option<Obj>
+    @objc("setImagePosition:") fn image_position(obj: Obj, value: u64)
+    @objc("menu") fn popup(obj: Obj) -> Obj
+    @objc("performActionForItemAtIndex:") fn perform_item(obj: Obj, index: i64)
+    @objc("setMenu:") fn menu(obj: Obj, menu: Obj)
+    @objc("setMainMenu:") fn main_menu(obj: Obj, menu: Obj)
+    @objc("setSubmenu:") fn submenu(obj: Obj, menu: Obj)
+    @objc("addItemWithTitle:action:keyEquivalent:") fn item(obj: Obj, title: Obj, selector: u64, shortcut: Obj) -> Obj
+    @objc("addItem:") fn add_item(obj: Obj, item: Obj)
+    @objc("separatorItem") fn separator(obj: Obj) -> Obj
+    @objc("setToolTip:") fn tooltip(obj: Obj, value: Obj)
+    @objc("setLength:") fn item_length(obj: Obj, value: f64)
+    @objc("sharedAppleEventManager") fn event_manager(obj: Obj) -> Obj
+    @objc("currentAppleEvent") fn current_event(obj: Obj) -> Option<Obj>
+    @objc("eventID") fn event_id(obj: Obj) -> u32
+    @objc("paramDescriptorForKeyword:") fn parameter(obj: Obj, keyword: u32) -> Option<Obj>
+    @objc("enumCodeValue") fn enum_code(obj: Obj) -> u32
+    @objc("setInteger:forKey:") fn save_integer(obj: Obj, n: i64, key: Obj)
+    @objc("removeObjectForKey:") fn remove_key(obj: Obj, key: Obj)
+    @objc("setIntegerValue:") fn set_integer(obj: Obj, n: i64)
+    @objc("setMinValue:") fn minimum(obj: Obj, n: f64)
+    @objc("setMaxValue:") fn maximum(obj: Obj, n: f64)
+    @objc("setNumberOfTickMarks:") fn ticks(obj: Obj, n: i64)
+    @objc("setAllowsTickMarkValuesOnly:") fn discrete(obj: Obj, value: bool)
+    @objc("setContinuous:") fn continuous(obj: Obj, value: bool)
+    @objc("setPlaceholderString:") fn placeholder(obj: Obj, text: Obj)
+    @objc("setInitialFirstResponder:") fn responder(obj: Obj, view: Obj)
+    @objc("buttonWithTitle:target:action:") fn button(obj: Obj, title: Obj, target: Obj, selector: u64) -> Obj
+    @objc("center") fn center(obj: Obj)
+    @objc("makeKeyAndOrderFront:") fn front(obj: Obj, sender: u64)
+    @objc("close") fn close(obj: Obj)
+    @objc("whitespaceAndNewlineCharacterSet") fn whitespace(obj: Obj) -> Obj
+    @objc("stringByTrimmingCharactersInSet:") fn trim(obj: Obj, chars: Obj) -> Obj
+    @objc("localizedStandardContainsString:") fn contains(obj: Obj, text: Obj) -> bool
+    @objc("mainAppService") fn login_service(obj: Obj) -> Obj
+    @objc("status") fn status(obj: Obj) -> i64
+    @objc("registerAndReturnError:") fn login_on(obj: Obj, mut error: u64) -> bool
+    @objc("unregisterAndReturnError:") fn login_off(obj: Obj, mut error: u64) -> bool
+    @objc("openSystemSettingsLoginItems") fn login_settings(obj: Obj)
+    @objc("localizedDescription") fn description(obj: Obj) -> Obj
+    @objc("setMessageText:") fn message(obj: Obj, text: Obj)
+    @objc("setInformativeText:") fn detail(obj: Obj, text: Obj)
+    @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
+
+    // Run loop
+    @objc("currentRunLoop") fn current_loop(obj: Obj) -> Obj
+    @objc("dateWithTimeIntervalSinceNow:") fn date(obj: Obj, interval: f64) -> Obj
+    @objc("runUntilDate:") fn until(obj: Obj, date: Obj)
+    @objc("invalidate") fn invalidate_timer(obj: Obj)
+    @objc("windowNumber") fn window_number(obj: Obj) -> i64
+    @objc("image") fn get_image(obj: Obj) -> Option<Obj>
+    @objc("size") fn image_size(obj: Obj) -> Point
+}

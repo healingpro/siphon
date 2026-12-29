@@ -1,0 +1,40 @@
+namespace siphon
+
+// Only the first preview needs a dwell. Switch directly while a panel is open.
+@derive(Copy)
+@repr(u8)
+pub enum Action { Wait, Show, Hide }
+
+pub fn action(target: i32, displayed: i32, elapsed_ms: u64,
+              hover_ms: u64, dismissal_ms: u64) -> Action {
+    if target == displayed { return .Wait }
+    if target == 0 {
+        if elapsed_ms >= dismissal_ms { return .Hide }
+    } else if displayed != 0 || elapsed_ms >= hover_ms {
+        return .Show
+    }
+    .Wait
+}
+
+test "first preview waits for the configured hover delay" {
+    assert action(12, 0, 249, 250, 350) is .Wait
+    assert action(12, 0, 250, 250, 350) is .Show
+    assert action(12, 0, 499, 500, 0) is .Wait
+    assert action(12, 0, 500, 500, 0) is .Show
+    assert action(12, 0, 0, 0, 350) is .Show
+}
+
+test "dismiss only after the configured time away" {
+    assert action(0, 12, 349, 250, 350) is .Wait
+    assert action(0, 12, 350, 250, 350) is .Hide
+    assert action(0, 12, 99, 0, 100) is .Wait
+    assert action(0, 12, 100, 0, 100) is .Hide
+    assert action(0, 12, 0, 250, 0) is .Hide
+    assert action(0, 0, 0, 0, 0) is .Wait
+}
+
+test "switch immediately without reopening the same preview" {
+    assert action(13, 12, 0, 1000, 350) is .Show
+    assert action(13, 12, 0, 1000, 0) is .Show
+    assert action(12, 12, 1000, 0, 0) is .Wait
+}

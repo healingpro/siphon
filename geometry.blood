@@ -1,0 +1,73 @@
+namespace siphon
+
+@derive(Copy, Eq, Show)
+@repr(C)
+priv struct Point { x: f64, y: f64 }
+
+@derive(Copy, Eq, Show)
+@repr(C)
+priv struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+priv fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+priv fn inside(p: Point, r: Rect) -> bool {
+    p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h
+}
+priv fn flip(r: Rect, top: f64) -> Rect { Rect { y: top - r.y - r.h, ..r } }
+priv fn center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+priv const EMPTY: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+@derive(Copy, Eq, Show)
+priv enum Edge { Bottom, Left, Right }
+
+priv fn edge_for(icon: Rect, screen: Rect) -> Edge {
+    let left = icon.x - screen.x
+    let right = screen.x + screen.w - icon.x - icon.w
+    if std.f64.min(left, right) >= icon.y - screen.y { return .Bottom }
+    if left < right { .Left } else { .Right }
+}
+
+priv struct Layout {
+    frame: Rect, gap: Rect, columns: u64, tile_w: f64, tile_h: f64, grid_h: f64
+}
+
+priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -> Option<Layout> {
+    if count == 0 { return .None }
+    let edge = edge_for(icon, screen)
+    // A zero-delay preview can open before the icon has finished growing.
+    let pad = 6.0 + std.f64.max(0.0, zoom - std.f64.min(icon.w, icon.h))
+    let left = visible.x + 8.0
+    let right = visible.x + visible.w - 8.0
+    let bottom = visible.y + 8.0
+    match edge {
+        .Left => left = std.f64.max(left, icon.x + icon.w + pad)
+        .Right => right = std.f64.min(right, icon.x - pad)
+        .Bottom => bottom = std.f64.max(bottom, icon.y + icon.h + pad)
+    }
+    let width = right - left
+    let height = visible.y + visible.h - 8.0 - bottom
+    if width < 160.0 || height < 120.0 { return .None }
+    let columns = std.num.min(count, std.num.max(1, ((width - 16.0) / 232.0).to_u64()))
+    let rows = (count + columns - 1) / columns
+    let tile_w = std.f64.min(232.0, width - 16.0)
+    let tile_h = std.f64.min(166.0, height - 48.0)
+    let grid_h = rows.to_f64() * tile_h
+    let w = columns.to_f64() * tile_w + 16.0
+    let h = std.f64.min(grid_h + 48.0, height)
+    let mid = center(icon)
+    let x = match edge {
+        .Left => left
+        .Right => right - w
+        .Bottom => std.f64.max(left, std.f64.min(mid.x - w / 2.0, right - w))
+    }
+    let y = if edge == .Bottom { bottom } else {
+        std.f64.max(bottom, std.f64.min(mid.y - h / 2.0, bottom + height - h))
+    }
+    let frame = rect(x.round(), y.round(), w, h)
+    // AX can stop reporting a hit just inside the icon's visible boundary.
+    let gap = match edge {
+        .Bottom => rect(icon.x, mid.y, icon.w, frame.y - mid.y)
+        .Left => rect(mid.x, icon.y, frame.x - mid.x, icon.h)
+        .Right => rect(frame.x + w, icon.y, mid.x - frame.x - w, icon.h)
+    }
+    .Some(Layout { frame, gap, columns, tile_w, tile_h, grid_h })
+}

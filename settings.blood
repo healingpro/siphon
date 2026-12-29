@@ -1,0 +1,183 @@
+namespace siphon
+
+priv const MAX_DELAY: i64 = 1000
+priv fn delay_key(hover: bool) -> Obj needs { Mac } {
+    ns(if hover { "hoverDelayMS" } else { "dismissalDelayMS" })
+}
+priv fn delay(hover: bool) -> u64 needs { Mac } {
+    let fallback: u64 = if hover { 250 } else { 350 }
+    let .Some(n) = Mac.get(defaults(), delay_key(hover)) else { return fallback }
+    if !Mac.kind(n, Mac.class_named(c"NSNumber")) { return fallback }
+    std.num.clamp(Mac.integer(n), 0, MAX_DELAY).to_u64()
+}
+
+@derive(Copy)
+priv struct Row { title: Obj, detail: Obj, control: Obj, view: Obj }
+priv struct Settings {
+    window: Obj, search: Obj, empty: Obj
+    general: Obj, timing: Obj, permissions: Obj
+    login: Row, hide: Row, hover: Row, dismissal: Row, access: Row, record: Row
+}
+
+priv fn heading(parent: Obj, title: str) -> Obj needs { Mac } {
+    let field = label(ns(title), EMPTY, 13.0)
+    Mac.font(field, Mac.bold_font(Mac.class_named(c"NSFont"), 13.0))
+    Mac.add(parent, field)
+    field
+}
+
+priv fn row(parent: Obj, title: str, detail: str, control: Obj) -> Row needs { Mac } {
+    let container = view(c"NSView", EMPTY)
+    Mac.add(parent, container)
+    let name = ns(title)
+    let field = label(name, rect(0.0, 17.0, 220.0, 18.0), 13.0)
+    Mac.font(field, Mac.system_font(Mac.class_named(c"NSFont"), 13.0))
+    Mac.add(container, field)
+    let width = if Mac.frame(control).w > 120.0 { 228.0 } else { 296.0 }
+    let description = label(ns(detail), rect(0.0, 0.0, width, 16.0), 11.0)
+    Mac.font(description, Mac.system_font(Mac.class_named(c"NSFont"), 11.0))
+    Mac.color(description, Mac.secondary(Mac.class_named(c"NSColor")))
+    Mac.add(container, description)
+    Mac.accessibility(control, name)
+    Mac.add(container, control)
+    Row { title: name, detail: description, control, view: container }
+}
+
+priv fn toggle(delegate: Obj, selector: std.ffi.CStr) -> Obj needs { Mac } {
+    let control = view(c"NSSwitch", rect(340.0, 5.0, 56.0, 26.0))
+    Mac.target(control, delegate)
+    Mac.action(control, Mac.sel(selector))
+    control
+}
+
+priv fn slider(delegate: Obj) -> Obj needs { Mac } {
+    let control = view(c"NSSlider", rect(236.0, 2.0, 160.0, 30.0))
+    Mac.minimum(control, 0.0)
+    Mac.maximum(control, MAX_DELAY.to_f64())
+    Mac.ticks(control, MAX_DELAY / 50 + 1)
+    Mac.discrete(control, true)
+    Mac.continuous(control, true)
+    Mac.target(control, delegate)
+    Mac.action(control, Mac.sel(c"changeDelay:"))
+    control
+}
+
+priv fn button(title: str, target: Obj, selector: std.ffi.CStr, frame: Rect) -> Obj needs { Mac } {
+    let b = Mac.button(Mac.class_named(c"NSButton"), ns(title), target, Mac.sel(selector))
+    Mac.set_frame(b, move frame)
+    b
+}
+
+priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
+    let frame = rect(0.0, 0.0, 440.0, 500.0)
+    let window = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move frame, 3, 2, false)
+    Mac.title(window, ns("siphon Settings"))
+    Mac.delegate(window, delegate)
+    Mac.release_on_close(window, false)
+    Mac.center(window)
+    let parent = Mac.content_view(window)
+    let search = view(c"NSSearchField", rect(22.0, 455.0, 396.0, 27.0))
+    Mac.placeholder(search, ns("Search settings"))
+    Mac.delegate(search, delegate)
+    Mac.add(parent, search)
+    Mac.responder(window, search)
+    let empty = label(ns("No matching settings"), rect(22.0, 412.0, 396.0, 20.0), 13.0)
+    Mac.color(empty, Mac.secondary(Mac.class_named(c"NSColor")))
+    Mac.add(parent, empty)
+    let general = heading(parent, "General")
+    let timing = heading(parent, "Timing")
+    let permissions = heading(parent, "Permissions")
+    let login = row(parent, "Launch at login", "", toggle(delegate, c"toggleLogin:"))
+    let hide = row(parent, "Hide menu bar icon", "Open siphon again to return to Settings.", toggle(delegate, c"toggleIcon:"))
+    let hover = row(parent, "Hover delay", "", slider(delegate))
+    let dismissal = row(parent, "Dismissal delay", "", slider(delegate))
+    let area = rect(304.0, 2.0, 92.0, 32.0)
+    let access = row(parent, "Accessibility", "Detect Dock icons and focus windows.", button("Allow…", delegate, c"access:", area))
+    let record = row(parent, "Screen Recording", "Show window thumbnails.", button("Allow…", delegate, c"record:", area))
+    Mac.add(parent, button("Quit siphon", app(), c"terminate:", rect(310.0, 12.0, 112.0, 32.0)))
+    Settings { window, search, empty, general, timing, permissions, login, hide, hover, dismissal, access, record }
+}
+
+priv fn place(view: Obj, visible: bool, y: f64, height: f64) -> f64 needs { Mac } {
+    Mac.hidden(view, !visible)
+    if !visible { return y }
+    Mac.set_frame(view, move rect(22.0, y - height, 396.0, height))
+    y - height - 9.0
+}
+
+priv fn category(heading: Obj, first: Row, second: Row, query: Obj, top: f64) -> f64 needs { Mac } {
+    let all = Mac.length(query) == 0 || Mac.contains(Mac.value(heading), query)
+    let a = all || Mac.contains(first.title, query)
+    let b = all || Mac.contains(second.title, query)
+    let y = place(heading, a || b, top, 19.0)
+    y = place(first.view, a, y, 36.0)
+    y = place(second.view, b, y, 36.0)
+    if a || b { y - 12.0 } else { top }
+}
+
+priv fn filter(settings: Settings) needs { Mac } {
+    let query = Mac.trim(Mac.value(settings.search), Mac.whitespace(Mac.class_named(c"NSCharacterSet")))
+    let y = category(settings.general, settings.login, settings.hide, query, 437.0)
+    y = category(settings.timing, settings.hover, settings.dismissal, query, y)
+    y = category(settings.permissions, settings.access, settings.record, query, y)
+    Mac.hidden(settings.empty, y < 437.0)
+}
+
+priv fn refresh_delays(settings: Settings) needs { Mac } {
+    let hover = delay(true)
+    let dismissal = delay(false)
+    Mac.set_integer(settings.hover.control, hover.to_i64())
+    Mac.set_integer(settings.dismissal.control, dismissal.to_i64())
+    Mac.text(settings.hover.detail, ns("Show previews after $hover ms."))
+    Mac.text(settings.dismissal.detail, ns("Close previews after $dismissal ms."))
+}
+
+priv fn permission_button(control: Obj, item: Obj) needs { Mac } {
+    let allowed = Mac.get_state(item) == 1
+    Mac.enabled(control, !allowed)
+    Mac.title(control, ns(if allowed { "Allowed" } else { "Allow…" }))
+}
+
+priv fn refresh_permissions(settings: Settings, menu: Menu) needs { Mac } {
+    permission_button(settings.access.control, menu.access)
+    permission_button(settings.record.control, menu.record)
+}
+
+priv fn login_service() -> Obj needs { Mac } { Mac.login_service(Mac.class_named(c"SMAppService")) }
+priv fn refresh_login(settings: Settings) needs { Mac } {
+    let status = Mac.status(login_service())
+    Mac.state(settings.login.control, if status == 1 { 1 } else { 0 })
+    Mac.text(settings.login.detail, ns(if status == 2 { "Allow siphon in System Settings → Login Items." }
+                                       else { "Start siphon automatically when you sign in." }))
+}
+
+priv fn toggle_login(settings: Settings) needs { Mac } {
+    let service = login_service()
+    let enable = Mac.get_state(settings.login.control) == 1
+    defer refresh_login(settings)
+    if enable && Mac.status(service) == 2 {
+        Mac.login_settings(Mac.class_named(c"SMAppService"))
+        return
+    }
+    let error: u64 = 0
+    let changed = if enable { Mac.login_on(service, mut error) } else { Mac.login_off(service, mut error) }
+    if !changed {
+        let alert = Mac.autorelease(create(c"NSAlert"))
+        Mac.message(alert, ns("Couldn’t change Launch at login"))
+        Mac.detail(alert, if error == 0 { ns("Check Login Items in System Settings.") } else { Mac.description(Obj { raw: error }) })
+        Mac.sheet(alert, settings.window, 0)
+    }
+}
+
+priv fn show_settings(mut state: App) needs { Mac } {
+    if state.settings.is_none() { state.settings = .Some(make_settings(state.delegate)) }
+    let .Some(s) = state.settings else { return }
+    Mac.text(s.search, ns(""))
+    filter(s)
+    Mac.state(s.hide.control, if Mac.visible(state.menu.status) { 0 } else { 1 })
+    refresh_permissions(s, state.menu)
+    refresh_delays(s)
+    refresh_login(s)
+    Mac.activate(app())
+    Mac.front(s.window, 0)
+}

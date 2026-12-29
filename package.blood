@@ -1,14 +1,84 @@
 Package {
     name: "siphon"
     version: "0.1.0"
-    toolchain: "0.0.26"
     entry: "siphon.main"
+    deps: [Dep { name: "objc", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["siphon_run", "siphon_action"]
+        symbols: [
+            "AXIsProcessTrusted", "AXIsProcessTrustedWithOptions",
+            "AXUIElementCopyAttributeValue", "AXUIElementCopyElementAtPosition",
+            "AXUIElementCreateApplication", "AXUIElementCreateSystemWide",
+            "AXUIElementPerformAction", "AXUIElementSetAttributeValue",
+            "AXUIElementSetMessagingTimeout", "AXValueGetValue", "CFAutorelease",
+            "CFMachPortCreateRunLoopSource", "CFMachPortInvalidate", "CFMachPortIsValid",
+            "CFRelease", "CFRetain", "CFRunLoopAddSource", "CFRunLoopGetMain",
+            "CFRunLoopRemoveSource", "CGColor", "CGEventCreateMouseEvent",
+            "CGEventGetLocation", "CGEventPost", "CGEventPostToPid", "CGEventSetType",
+            "CGEventTapCreateForPid", "CGEventTapEnable", "CGPreflightPostEventAccess",
+            "CGPreflightScreenCaptureAccess", "CGRequestScreenCaptureAccess",
+            "URLWithString:", "@indirect", "_Block_copy", "activate", "activateWithOptions:",
+            "addItem:", "addItemWithTitle:action:keyEquivalent:", "addOperationWithBlock:",
+            "addSubview:", "alloc", "arguments",
+            "beginSheetModalForWindow:completionHandler:", "boldSystemFontOfSize:",
+            "boolValue", "bounds", "bundleURL", "button", "buttonWithTitle:target:action:",
+            "captureImageWithFilter:configuration:completionHandler:", "center",
+            "class_addMethod", "clearColor", "close", "colorWithAlphaComponent:",
+            "containsObject:", "contentView", "controlAccentColor",
+            "convertPoint:fromView:", "convertPointFromScreen:", "count",
+            "currentAppleEvent", "currentApplication", "currentRunLoop",
+            "dateWithTimeIntervalSinceNow:", "dictionaryWithObject:forKey:", "dlsym",
+            "doubleValue", "enumCodeValue", "eventID", "frame",
+            "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
+            "hitTest:", "icon", "image",
+            "imageWithSystemSymbolName:accessibilityDescription:", "initWithCGImage:size:",
+            "initWithContentRect:styleMask:backing:defer:",
+            "initWithDesktopIndependentWindow:", "initWithFrame:", "integerValue",
+            "invalidate", "isEnabled", "isEqual:", "isHiddenOrHasHiddenAncestor",
+            "isKindOfClass:", "isTerminated", "isVisible", "labelWithString:", "layer",
+            "length", "localizedDescription", "localizedName",
+            "localizedStandardContainsString:", "mainAppService", "mainQueue",
+            "makeKeyAndOrderFront:", "menu", "mouseLocation", "new", "numberWithBool:",
+            "numberWithUnsignedLongLong:", "objc_allocateClassPair", "objc_autorelease",
+            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush",
+            "objc_getAssociatedObject", "objc_getClass", "objc_registerClassPair",
+            "objc_release", "objc_retain", "objc_setAssociatedObject", "objectAtIndex:",
+            "objectForKey:", "openSystemSettingsLoginItems", "openURL:",
+            "orderFrontRegardless", "orderOut:", "owningApplication",
+            "paramDescriptorForKeyword:", "path", "performActionForItemAtIndex:", "performClick:",
+            "persistentDomainForName:", "pressedMouseButtons", "processID",
+            "processIdentifier", "processInfo", "registerAndReturnError:",
+            "removeObjectForKey:", "run", "runUntilDate:", "runningApplications",
+            "runningApplicationsWithBundleIdentifier:",
+            "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", "screens",
+            "secondaryLabelColor", "sel_registerName", "separatorItem",
+            "setAccessibilityLabel:", "setAction:", "setActivationPolicy:",
+            "setAlignment:", "setAllowsTickMarkValuesOnly:", "setAnimationBehavior:",
+            "setAutosaveName:", "setBackgroundColor:", "setBordered:",
+            "setCollectionBehavior:", "setContentView:", "setContinuous:",
+            "setCornerRadius:", "setDelegate:", "setDocumentView:", "setDrawsBackground:",
+            "setEnabled:", "setFont:", "setFrame:", "setHasShadow:",
+            "setHasVerticalScroller:", "setHeight:", "setHidden:", "setHidesOnDeactivate:",
+            "setIgnoreShadowsSingleWindow:", "setImage:", "setImagePosition:",
+            "setImageScaling:", "setInformativeText:", "setInitialFirstResponder:",
+            "setInteger:forKey:", "setIntegerValue:", "setLength:", "setLevel:",
+            "setLineBreakMode:", "setMainMenu:", "setMasksToBounds:", "setMaterial:",
+            "setMaxValue:", "setMaximumNumberOfLines:", "setMenu:", "setMessageText:",
+            "setMinValue:", "setNumberOfTickMarks:", "setOpaque:", "setPlaceholderString:",
+            "setReleasedWhenClosed:", "setScrollerStyle:", "setShowsCursor:", "setState:",
+            "setStringValue:", "setSubmenu:", "setTag:", "setTarget:", "setTextColor:",
+            "setTitle:", "setToolTip:", "setTransparent:", "setVisible:", "setWantsLayer:",
+            "setWidth:", "sharedAppleEventManager", "sharedApplication", "sharedWorkspace",
+            "siphon_dock_exit", "siphon_flipped", "siphon_handle", "siphon_reopen", "size",
+            "standardUserDefaults", "state", "status", "statusItemWithLength:",
+            "stringByTrimmingCharactersInSet:", "stringValue", "stringWithUTF8String:",
+            "systemFontOfSize:", "systemFontOfSize:weight:", "systemStatusBar",
+            "systemUptime", "tag", "title", "unhide", "unregisterAndReturnError:",
+            "unsignedLongLongValue", "visibleFrame", "whitespaceAndNewlineCharacterSet",
+            "windowID", "windowLayer", "windowNumber", "windows",
+        ]
         macos: Link {
-            c_sources: ["native/siphon.m", "native/Settings.m"]
-            c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics", "Foundation", "ServiceManagement"]
+            frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics",
+                         "CoreFoundation", "Foundation", "ServiceManagement"]
         }
     }
 }

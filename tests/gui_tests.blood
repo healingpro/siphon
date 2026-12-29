@@ -1,0 +1,149 @@
+namespace siphon
+
+priv fn query(s: Settings, term: str) needs { Mac } {
+    Mac.text(s.search, ns(term))
+    filter(s)
+}
+
+test "AppKit integration" {
+    provide { std.sys.Host, Mac } {
+        let mode = std.sys.Env.var("SIPHON_GUI") ?? "skip"
+        assert mode == "skip" || mode == "first" || mode == "relaunch"
+        if mode == "skip" { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        Mac.delegate(app(), delegate)
+        let token = key(delegate)
+        let menu = std.hot.with_box<App, Menu>(token) { state => state.menu }
+        if mode == "relaunch" {
+            assert delay(true) == 0 && delay(false) == 750
+            assert !Mac.visible(menu.status)
+        } else {
+            Mac.set_visible(menu.status, true)
+            Mac.remove_key(defaults(), delay_key(true))
+            Mac.remove_key(defaults(), delay_key(false))
+            assert delay(true) == 250 && delay(false) == 350
+            Mac.save_integer(defaults(), -1, delay_key(true))
+            Mac.save_integer(defaults(), 1001, delay_key(false))
+            assert delay(true) == 0 && delay(false) == 1000
+            Mac.remove_key(defaults(), delay_key(true))
+            Mac.remove_key(defaults(), delay_key(false))
+        }
+        std.hot.with_box_mut<App, ()>(token) { state => launch_settings(mut state, mode == "relaunch") }
+        assert std.hot.with_box<App, bool>(token) { state => state.settings.is_none() }
+        if mode == "relaunch" {
+            std.hot.with_box_mut<App, ()>(token) { state => launch_settings(mut state, false) }
+        } else {
+            Mac.perform_item(Mac.popup(menu.status), 0)
+        }
+        let settings = std.hot.with_box<App, Option<Settings>>(token) { state => state.settings.clone() }
+        let .Some(s) = settings else {
+            assert false
+            return
+        }
+        assert Mac.visible(s.window)
+        assert (Mac.get_state(s.login.control) == 1) == (Mac.status(login_service()) == 1)
+        assert Mac.integer(s.hover.control) == delay(true).to_i64()
+        assert Mac.integer(s.dismissal.control) == delay(false).to_i64()
+        if mode == "relaunch" {
+            assert Mac.get_state(s.hide.control) == 1
+            Mac.click(s.hide.control, 0)
+            assert Mac.visible(menu.status)
+            Mac.remove_key(defaults(), delay_key(true))
+            Mac.remove_key(defaults(), delay_key(false))
+            Mac.close(s.window)
+            std.sys.Stdio.eprintln("Timing and menu bar preferences survived relaunch")
+            return
+        }
+        Mac.text(s.search, ns(" PERMISSIONS "))
+        handle(delegate, Mac.sel(c"controlTextDidChange:"), s.search.raw)
+        assert Mac.is_hidden(s.login.control)
+        assert !Mac.is_hidden(s.access.control) && !Mac.is_hidden(s.record.control)
+        query(s, "menu bar")
+        assert !Mac.is_hidden(s.hide.control) && Mac.is_hidden(s.login.control)
+        query(s, "timing")
+        assert !Mac.is_hidden(s.hover.control) && !Mac.is_hidden(s.dismissal.control)
+        query(s, "dismissal")
+        assert Mac.is_hidden(s.hover.control) && !Mac.is_hidden(s.dismissal.control)
+        Mac.set_integer(s.dismissal.control, 750)
+        handle(delegate, Mac.sel(c"changeDelay:"), s.dismissal.control.raw)
+        assert delay(false) == 750 && delay(true) == 250
+        assert Mac.contains(Mac.value(s.dismissal.detail), ns("750 ms"))
+        query(s, "hover")
+        assert !Mac.is_hidden(s.hover.control) && Mac.is_hidden(s.dismissal.control)
+        Mac.set_integer(s.hover.control, 0)
+        handle(delegate, Mac.sel(c"changeDelay:"), s.hover.control.raw)
+        assert delay(true) == 0 && delay(false) == 750
+        query(s, "no matches")
+        assert !Mac.is_hidden(s.empty)
+        query(s, "")
+        assert Mac.is_hidden(s.empty) && !Mac.is_hidden(s.login.control)
+        Mac.state(menu.access, 1)
+        refresh_permissions(s, menu)
+        assert !Mac.is_enabled(s.access.control) && Mac.is_enabled(s.record.control)
+        Mac.click(s.hide.control, 0)
+        assert !Mac.visible(menu.status)
+        query(s, "login")
+        Mac.close(s.window)
+        assert !Mac.visible(s.window)
+        assert !reopen(delegate, 0, app(), false)
+        assert Mac.visible(s.window) && Mac.length(Mac.value(s.search)) == 0
+        assert Mac.get_state(s.hide.control) == 1
+        Mac.close(s.window)
+        std.sys.Stdio.eprintln("Search, permissions, timing, icon visibility and reopen passed")
+    }
+}
+
+test "AppKit panels route clicks and clean up every Dock edge" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        provide { std.Unsafe } {
+            provide { Mac, WindowID } {
+                let pool = Mac.pool()
+                defer Mac.drain(pool)
+                let _ = Mac.policy(app(), 1)
+                let delegate = new_delegate()
+                defer Mac.release(delegate)
+                let token = key(delegate)
+                let application = Mac.current(Mac.class_named(c"NSRunningApplication"))
+                let screen = Mac.at(screens(), 0)
+                let f = Mac.frame(screen)
+                let area = Mac.visible_frame(screen)
+                let icons = [
+                    rect(f.x + f.w / 2.0, f.y, 48.0, 48.0),
+                    rect(f.x, f.y + f.h / 2.0, 48.0, 48.0),
+                    rect(f.x + f.w - 48.0, f.y + f.h / 2.0, 48.0, 48.0)
+                ]
+                // Use only our own AX application in place of external windows.
+                let own = Mac.later(Mac.ax_app(Mac.pid(application)))
+                for icon in icons {
+                    let count: u64 = if icon.y == f.y { 2 } else { 60 }
+                    let elements = Vec.filled(count, own)
+                    let .Some(g) = layout(icon, f, area, 128.0, count) else {
+                        assert false
+                        return
+                    }
+                    let target = Target { application, icon, screen }
+                    let preview = present(delegate, target, elements, g)
+                    let frame = Mac.frame(preview.panel)
+                    assert frame.x >= area.x && frame.y >= area.y
+                    assert frame.x + frame.w <= area.x + area.w && frame.y + frame.h <= area.y + area.h
+                    assert !inside(center(icon), frame)
+                    let button = preview.tiles[1].button
+                    let point = center(Mac.frame(button))
+                    assert Mac.hit_test(button, move point) == .Some(button)
+                    assert Mac.get_tag(button) == 1
+                    let state = std.hot.box_take<App>(token)
+                    state.preview = .Some(move preview)
+                    std.hot.box_put(token, move state)
+                    Mac.click(button, 0)
+                    assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
+                }
+                std.sys.Stdio.eprintln("AppKit panel positioning, scrolling grid and click routing passed")
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+namespace objc
+
+// Blood requires this nominal type for @objc_block("once"). The compiler
+// constructs the block, and the caller releases its copy after enqueueing.
+@repr(transparent)
+pub linear struct OnceBlock<S> { priv raw: u64 }
+pub extern service BlockSys {
+    fn release_raw(b: u64) = "_Block_release"
+}
+pub fn release<S>(move b: OnceBlock<S>) needs { BlockSys } {
+    let OnceBlock { raw } = b
+    BlockSys.release_raw(raw)
+}

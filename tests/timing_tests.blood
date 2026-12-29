@@ -1,0 +1,83 @@
+namespace siphon
+
+test "parking on an icon never shortens the dismissal delay" {
+    let h = Hover {}
+    assert update(mut h, 12, 0, 1.0, 500, 350) is .Wait
+    assert update(mut h, 12, 0, 1.5, 500, 350) is .Show
+    assert update(mut h, 0, 12, 8.0, 500, 350) is .Wait
+    assert update(mut h, 0, 12, 8.349, 500, 350) is .Wait
+    assert update(mut h, 12, 12, 8.35, 500, 350) is .Wait
+    assert update(mut h, 0, 12, 9.0, 500, 350) is .Wait
+    assert update(mut h, 0, 12, 9.35, 500, 350) is .Hide
+}
+
+test "empty apps get one enumeration and never skip the next initial dwell" {
+    let h = Hover {}
+    assert update(mut h, 14, 12, 1.0, 500, 0) is .Show
+    assert update(mut h, 14, 0, 2.0, 500, 0) is .Wait
+    assert update(mut h, 15, 0, 2.1, 500, 0) is .Wait
+    assert update(mut h, 16, 0, 2.5, 500, 0) is .Wait
+    assert update(mut h, 16, 0, 3.0, 500, 0) is .Show
+}
+
+test "edge coordinates stay on the right display and avoid hot corners" {
+    let display = rect(-1440.0, -200.0, 1440.0, 900.0)
+    let p = Point { x: 200.0, y: -500.0 }
+    assert edge_point(.Bottom, display, p) == Point { x: -32.0, y: 699.0 }
+    assert edge_point(.Left, display, p) == Point { x: -1440.0, y: -168.0 }
+    assert edge_point(.Right, display, p) == Point { x: -1.0, y: -168.0 }
+    assert flip(flip(display, 982.0), 982.0) == display
+}
+
+test "empty lists and unusably small display areas do not open a panel" {
+    let screen = rect(0.0, 0.0, 1400.0, 900.0)
+    let icon = rect(600.0, 0.0, 48.0, 48.0)
+    assert layout(icon, screen, screen, 0.0, 0).is_none()
+    assert layout(icon, screen, rect(0.0, 0.0, 130.0, 100.0), 0.0, 1).is_none()
+}
+
+test "crossings include the AX boundary and reserve space for full magnification" {
+    let screen = rect(0.0, 0.0, 1400.0, 900.0)
+    let icons = [rect(700.0, 0.0, 48.0, 48.0), rect(0.0, 450.0, 48.0, 48.0), rect(1352.0, 450.0, 48.0, 48.0)]
+    let boundary = [Point { x: 724.0, y: 47.0 }, Point { x: 47.0, y: 474.0 }, Point { x: 1353.0, y: 474.0 }]
+    for i in 0..3 {
+        let sizes: Vec<f64> = [0.0, 57.0, 128.0]
+        for zoom in sizes {
+            let .Some(g) = layout(icons[i], screen, screen, zoom, 60) else {
+                assert false
+                return
+            }
+            let f = g.frame
+            assert f.x >= 0.0 && f.y >= 0.0 && f.x + f.w <= screen.w && f.y + f.h <= screen.h
+            assert inside(boundary[i], g.gap)
+            assert g.grid_h > f.h
+            if i == 0 { assert f.y >= zoom }
+            if i == 1 { assert f.x >= zoom }
+            if i == 2 { assert f.x + f.w <= screen.w - zoom }
+        }
+    }
+}
+
+test "the Dock tap passes unrelated events and stale callbacks through" {
+    let display = rect(0.0, 0.0, 1440.0, 900.0)
+    let context = std.hot.box_new(move Reveal { pid: 0, edge: .Bottom, display })
+    // Deliberately opaque tokens, never dereferenced on these paths.
+    assert dock_exit(0, MOVE_EVENT, 123, context) == 123
+    assert dock_exit(0, 0xffffffff, 456, context) == 456
+    assert dock_exit(0, EXIT_EVENT, 0, context) == 0
+    std.hot.box_drop<Reveal>(context)
+    assert dock_exit(0, EXIT_EVENT, 789, context) == 789
+}
+
+test "each slider tick takes effect at its exact delay" {
+    for step in 0..=20 {
+        let ms = step * 50
+        if ms > 0 {
+            assert action(21, 0, ms - 1, ms, 0) is .Wait
+            assert action(0, 21, ms - 1, 0, ms) is .Wait
+        }
+        assert action(21, 0, ms, ms, 0) is .Show
+        assert action(0, 21, ms, 0, ms) is .Hide
+        assert action(22, 21, 0, ms, ms) is .Show
+    }
+}
