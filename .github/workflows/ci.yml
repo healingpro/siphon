@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  build:
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +30,14 @@ jobs:
             echo "Look up NSGlassEffectView at runtime to support macOS 15."
             exit 1
           fi
+
+  # Branch protection requires the exact check name "verify".
+  verify:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }}" = success
 
   changes:
     runs-on: ubuntu-latest
