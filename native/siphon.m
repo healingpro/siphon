@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <dlfcn.h>
+#import "Settings.h"
 
 typedef NS_ENUM(uint8_t, Action) { Wait, Show, Hide };
 extern Action siphon_action(int32_t target, int32_t displayed, uint64_t dwell, uint64_t away);
@@ -112,6 +113,8 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
 
 @interface siphon : NSObject <NSApplicationDelegate>
 @property(strong) NSStatusItem *status;
+@property(strong) NSMenuItem *accessItem, *recordItem;
+@property(strong) SettingsController *settings;
 @property(strong) NSPanel *panel;
 @property(strong) NSRunningApplication *displayed;
 @property pid_t candidate;
@@ -125,18 +128,46 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
 @end
 
 @implementation siphon
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+- (void)setupMenu {
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    // AppKit saves and restores visibility for this item across launches.
+    self.status.autosaveName = @"siphon";
     self.status.button.image = [NSImage imageWithSystemSymbolName:@"rectangle.on.rectangle" accessibilityDescription:@"siphon"];
     NSMenu *menu = [NSMenu new];
-    for (NSArray *entry in @[@[@"Accessibility", @"access:"], @[@"Screen Recording", @"record:"],
-                              @[@"Quit siphon", @"quit:"]]) {
-        NSMenuItem *item = [menu addItemWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:@""];
-        item.target = self;
-    }
+    [menu addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    self.accessItem = [menu addItemWithTitle:@"Accessibility" action:@selector(access:) keyEquivalent:@""];
+    self.accessItem.target = self;
+    self.recordItem = [menu addItemWithTitle:@"Screen Recording" action:@selector(record:) keyEquivalent:@""];
+    self.recordItem.target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit siphon" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
     self.status.button.imagePosition = NSImageLeft;
     self.status.menu = menu;
+
+    // The accessory app has no nib to supply standard window and editing shortcuts.
+    NSMenu *main = [NSMenu new];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"siphon"];
+    [app addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [app addItemWithTitle:@"Quit siphon" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main addItemWithTitle:@"siphon" action:NULL keyEquivalent:@""].submenu = app;
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [main addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""].submenu = edit;
+    NSApp.mainMenu = main;
+}
+- (void)handleLaunch:(NSAppleEventDescriptor *)event {
+    BOOL atLogin = event.eventID == kAEOpenApplication &&
+        [event paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+    if (!self.status.visible && !atLogin) [self showSettings:nil];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self setupMenu];
     [self refresh];
+    [self handleLaunch:NSAppleEventManager.sharedAppleEventManager.currentAppleEvent];
     if (!self.trusted) {
         AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
             (__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES
@@ -145,12 +176,22 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
     [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer * __unused timer) { [self refresh]; }];
     [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * __unused timer) { [self tick]; }];
 }
+- (void)showSettings:(id)sender {
+    if (!self.settings)
+        self.settings = [[SettingsController alloc] initWithStatusItem:self.status
+            accessibility:self.accessItem recording:self.recordItem];
+    [self.settings showWindow:sender];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    [self showSettings:nil];
+    return NO;
+}
 - (void)refresh {
     self.trusted = AXIsProcessTrusted();
-    NSArray *items = self.status.menu.itemArray;
-    [items[0] setState:self.trusted];
+    self.accessItem.state = self.trusted;
     BOOL recording = CGPreflightScreenCaptureAccess();
-    [items[1] setState:recording];
+    self.recordItem.state = recording;
+    if (self.settings.window.visible) [self.settings refreshPermissions];
     self.status.button.toolTip = !self.trusted ? @"siphon needs Accessibility access" :
         !recording ? @"siphon needs Screen Recording for thumbnails" : @"siphon";
     self.status.button.title = self.trusted && recording ? @"" : @"!";
@@ -170,7 +211,6 @@ static SCWindow *matchWindow(Tile *tile, NSArray<SCWindow *> *windows, pid_t pid
     if (!CGRequestScreenCaptureAccess())
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
 }
-- (void)quit:(id)sender { [NSApp terminate:nil]; }
 - (void)dismiss {
     self.generation++;
     [self.panel orderOut:nil];

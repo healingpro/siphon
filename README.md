@@ -15,6 +15,12 @@ open build/siphon.app
 
 siphon requests Accessibility first, then Screen Recording. An exclamation mark beside the overlapping rectangles in the menu bar indicates missing permission. Hover over the icon to see which one, or click it to open the permission controls. In System Settings → Privacy & Security, enable Accessibility for Dock detection and window control. Enable Screen & System Audio Recording for window images. Hover detection starts automatically after Accessibility approval. If macOS asks you to quit and reopen after granting screen access, use that option. The local build is ad hoc signed, so macOS may require permission again after a rebuild.
 
+## Settings
+
+Click the menu bar icon and choose **Settings…**. Search by category (General or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+
+With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
+
 ## How it works
 
 Blood controls hover timing and dismissal. The Objective-C bridge uses Accessibility to identify Dock items and enumerate windows, AppKit for a nonactivating panel, and ScreenCaptureKit for one snapshot per window each time the panel opens. Images stay in memory. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
@@ -23,7 +29,9 @@ The bridge optionally resolves the private macOS function `_AXUIElementGetWindow
 
 ## Verify
 
-Run `make test` to check Blood logic and exercise panel placement and click routing in a graphical macOS session. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window.
+Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window.
+
+To verify settings, enable both switches, close Settings, then reopen `build/siphon.app`. Quit from Settings and open the app again. Check that both switches are still on and the icon is hidden. Restore the original settings afterward.
 
 ## Contributing
 

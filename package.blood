@@ -6,9 +6,9 @@ Package {
     ffi: Ffi {
         symbols: ["siphon_run", "siphon_action"]
         macos: Link {
-            c_sources: ["native/siphon.m"]
+            c_sources: ["native/siphon.m", "native/Settings.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics", "Foundation"]
+            frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics", "Foundation", "ServiceManagement"]
         }
     }
 }
