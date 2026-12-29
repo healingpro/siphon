@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         # Temporary
-        check: [images-1, images-2, images-3, images-4, clicks-1, clicks-2, clicks-3, clicks-4, clicks-5, clicks-6, clicks-7, clicks-8, clicks-9, clicks-10, clicks-11, clicks-12]
+        check: [service-1, service-2, service-3, service-4, stall-1, stall-2, fresh-1, fresh-2, fresh-3, fresh-4, fresh-5, fresh-6, fresh-7, fresh-8, fresh-9, fresh-10]
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -71,13 +71,21 @@ jobs:
           CHECK: ${{ matrix.check }}
         run: |
           export SIPHON_PROBE="${CHECK%-*}"
-          # Half of the click machines run the full suite first, as the original failure did.
-          case "$CHECK" in clicks-*[02468]) make test > /dev/null 2>&1 || echo "make test failed" ;; esac
-          for round in fresh warm cold warm cold; do
-            if [ "$round" = cold ]; then killall -9 replayd || true; fi
-            echo "ROUND $round"
-            make test-spaces 2>&1 | tee -a probe.log || screencapture -x "$round-$RANDOM.png"
-          done
+          round() {
+            echo "ROUND $1 replayd=$(pgrep -x replayd | wc -l | tr -d ' ')"
+            make test-spaces 2>&1 | tee -a probe.log || true
+          }
+          case "$SIPHON_PROBE" in
+            service)
+              round first
+              for _ in 1 2 3 4 5 6 7 8; do
+                killall -9 replayd || true
+                round killed
+                round kept
+              done ;;
+            stall) round stall; round stall ;;
+            fresh) make test > /dev/null 2>&1 || echo "make test failed"; round fresh ;;
+          esac
 
       - name: Test windows, settings and Spaces
         if: matrix.check == 'windows'
