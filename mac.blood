@@ -49,6 +49,9 @@ priv extern service Mac {
     @objc("visibleFrame") fn visible_frame(obj: Obj) -> Rect
     @objc("mouseLocation") fn mouse(obj: Obj) -> Point
     @objc("pressedMouseButtons") fn buttons(obj: Obj) -> u64
+    @objc("currentEvent") fn app_event(obj: Obj) -> Option<Obj>
+    @objc("type") fn event_type(obj: Obj) -> u64
+    @objc("timestamp") fn event_time(obj: Obj) -> f64
     @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(obj: Obj, delay: f64, target: Obj, sel: u64, info: u64, repeats: bool) -> Obj
     @c_symbol("siphon_handle") fn handler() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
     @c_symbol("siphon_reopen") fn reopen() -> std.ffi.CFn<fn(Obj, u64, Obj, bool) -> bool>
@@ -141,6 +144,7 @@ priv extern service Mac {
     @objc("setOpaque:") fn opaque(obj: Obj, value: bool)
     @objc("setBackgroundColor:") fn background(obj: Obj, color: u64)
     @objc("setHasShadow:") fn shadow(obj: Obj, value: bool)
+    @objc("invalidateShadow") fn invalidate_shadow(obj: Obj)
     @objc("clearColor") fn clear(obj: Obj) -> Obj
     @objc("controlAccentColor") fn accent(obj: Obj) -> Obj
     @objc("colorWithAlphaComponent:") fn alpha(obj: Obj, value: f64) -> Obj
@@ -177,6 +181,8 @@ priv extern service Mac {
     @objc("scrollRectToVisible:") fn reveal(obj: Obj, move area: Rect) -> bool
     @objc("setScrollerStyle:") fn scroller(obj: Obj, n: i64)
     @objc("setDocumentView:") fn document(obj: Obj, view: Obj)
+    @objc("documentVisibleRect") fn doc_visible(obj: Obj) -> Rect
+    @objc("scrollPoint:") fn scroll_point(obj: Obj, move point: Point)
     @objc("setImage:") fn image(obj: Obj, value: Obj)
     @objc("setImageScaling:") fn scaling(obj: Obj, n: u64)
     @objc("labelWithString:") fn label(obj: Obj, text: Obj) -> Obj

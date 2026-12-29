@@ -208,12 +208,12 @@ priv const SIGCONT: i32 = 19
 
 priv fn send_signal(pid: i32, signal: i32) needs { Mac, Mover } { let _ = Mover.signal(symbol(c"kill"), pid, signal) }
 
-priv fn click_through(token: u64, target: Target, title: str) -> bool needs { std.sys.Stdio, Mac, Private, Mover, objc.BlockSys } {
+priv fn click_through(token: u64, target: Target, title: str) -> bool needs { std.sys.Stdio, Mac, Private, Ax, Mover, objc.BlockSys } {
     click_frozen(token, target, title, .Never, 0.0)
 }
 
 // Click a preview the way a user does, then wait for its window to arrive.
-priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, lasting: f64) -> bool needs { std.sys.Stdio, Mac, Private, Mover, objc.BlockSys } {
+priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, lasting: f64) -> bool needs { std.sys.Stdio, Mac, Private, Ax, Mover, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         show_preview(mut state, target)
@@ -291,7 +291,7 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
 }
 
 // Run a jump that is already under way, and time siphon's slowest step.
-priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private } {
+priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private, Ax } {
     let slowest = 0.0
     let until = now() + seconds
     while now() < until {
@@ -310,7 +310,7 @@ priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
     .None
 }
 
-priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Mac, Private } {
+priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Mac, Private, Ax } {
     let none: Vec<Focus> = []
     for window in list_windows(application, none, true, false) {
         if Mac.equal(window.title, ns(title)) { return .Some(window.clone()) }
@@ -318,7 +318,7 @@ priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Ma
     .None
 }
 
-priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private } {
+priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private, Ax } {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
     }
@@ -369,15 +369,15 @@ priv fn restore_default(pref: Obj, saved: Option<Obj>) needs { Mac } {
     }
 }
 
-priv fn step_icon(token: u64, target: Target, p: Point) -> f64 needs { Mac, Private, objc.BlockSys } {
+priv fn step_icon(token: u64, target: Target, p: Point) -> f64 needs { Mac, Private, Ax, objc.BlockSys } {
     let began = now()
     std.hot.with_box_mut<App, ()>(token) { state =>
-        tick_at(mut state, p, now()) { at => if inside(at, target.icon) { .Some(target) } else { .None } }
+        tick_at(mut state, p, now(), false) { at => if inside(at, target.icon) { .Some(target) } else { .None } }
     }
     now() - began
 }
 
-priv fn step_live(token: u64) -> f64 needs { Mac, Private, objc.BlockSys } {
+priv fn step_live(token: u64) -> f64 needs { Mac, Private, Ax, objc.BlockSys } {
     let began = now()
     std.hot.with_box_mut<App, ()>(token) { state => tick(mut state) }
     now() - began
@@ -390,7 +390,7 @@ priv fn reset_hover(token: u64) needs { Mac } {
     }
 }
 
-priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Mover, Pointer, objc.BlockSys } {
+priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, objc.BlockSys } {
     let pid = Mac.pid(target.application)
     let saved_hover = save_default(delay_key(true))
     let saved_dismiss = save_default(delay_key(false))
@@ -431,6 +431,18 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             pump(0.05)
             slowest = std.f64.max(slowest, step_live(token))
         }
+        // Wait for siphon far's distant thumbnail while the app is still frozen so we can verify identity after refill.
+        let far_img_wait = now() + 3.0
+        while Mac.recording() && now() < far_img_wait {
+            let ready = std.hot.with_box<App, bool>(token) { st =>
+                if st.preview is .Some(pv) && pv.tiles.len() == 1 { pv.tiles[0].captured } else { false }
+            }
+            if ready { break }
+            pump(0.05)
+        }
+        let far_img_before: Option<Obj> = std.hot.with_box<App, Option<Obj>>(token) { st =>
+            if st.preview is .Some(pv) && pv.tiles.len() == 1 && pv.tiles[0].captured { Mac.get_image(pv.tiles[0].image) } else { .None }
+        }
         send_signal(pid, SIGCONT)
         let wait_until = now() + 2.0
         while now() < wait_until {
@@ -455,12 +467,22 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             pump(0.05)
             images = std.hot.with_box<App, u64>(token) { state =>
                 let .Some(preview) = state.preview else { return 0 }
-                preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
+                preview.tiles.filter({ tile => tile.captured && (if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false }) }).len()
             }
             if !Mac.recording() { break }
         }
-        let images_ok = !Mac.recording() || images == 2
-        std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images slowest=${(slowest * 1000.0).round()} ms")
+        // Verify siphon far kept its exact preserved thumbnail at index 1 and siphon near got a distinct image at index 0.
+        let images_distinct = std.hot.with_box<App, bool>(token) { st =>
+            if !Mac.recording() { return true }
+            let .Some(pv) = st.preview else { return false }
+            if pv.tiles.len() != 2 { return false }
+            let img0 = Mac.get_image(pv.tiles[0].image)
+            let img1 = Mac.get_image(pv.tiles[1].image)
+            let preserved = if far_img_before is .Some(before_img) { img1 == .Some(before_img) } else { img1.is_some() }
+            preserved && img0.is_some() && img0 != img1
+        }
+        let images_ok = !Mac.recording() || images == 2 && images_distinct
+        std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images distinct=$images_distinct slowest=${(slowest * 1000.0).round()} ms")
         if !before_far || after_count != 2 || !ordered || !same_panel || !same_tile || !images_ok || slowest > 0.4 {
             failed.push("frozen hover recovery across Spaces")
         }
@@ -617,18 +639,18 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             send_signal(pid, SIGSTOP)
             defer send_signal(pid, SIGCONT)
             let role_busy = false
-            let _ = ax_is(win, "AXRole", "AXWindow", mut role_busy)
+            let _ = ax_is(win, "AXRole", "AXWindow", 0.0, mut role_busy)
             let bounds_busy = false
-            let _ = ax_bounds(win, mut bounds_busy)
+            let _ = ax_bounds(win, 0.0, mut bounds_busy)
             let min_busy = false
-            let _ = ax_flag_read(win, "AXMinimized", mut min_busy)
+            let _ = ax_flag_read(win, "AXMinimized", 0.0, mut min_busy)
             let title_busy = false
-            let _ = ax_read(win, "AXTitle", mut title_busy)
+            let _ = ax_read(win, "AXTitle", 0.0, mut title_busy)
             // Once marked busy, further AX reads return immediately without waiting for another timeout.
             let skip_start = now()
-            let _ = ax_read(win, "AXTitle", mut title_busy)
+            let _ = ax_read(win, "AXTitle", 0.0, mut title_busy)
             let skip_elapsed = now() - skip_start
-            let partial = read_windows(target.application, [], true, false, 0.1)
+            let partial = read_windows(target.application, [], true, false, 0.2)
             send_signal(pid, SIGCONT)
             pump(0.2)
             let full = read_windows(target.application, [], true, false, 0.2)
@@ -645,7 +667,7 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
 
 @timeout(ms: 120000)
 test "live Dock previews switch Spaces" {
-    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover, Pointer, objc.BlockSys } {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Pointer, objc.BlockSys } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)

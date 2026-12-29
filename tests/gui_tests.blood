@@ -184,8 +184,9 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 }
 
                 // In-place refill keeps the same panel, anchors when possible, and guards shifted tiles.
-                let near_win = Window { element: .Some(own), id: 101, title: ns("Near"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: true, spot: NOWHERE }
-                let far_win = Window { element: .None, id: 102, title: ns("Far"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
+                // Use id=0 so synthetic fixtures never query a foreign window ID from the window server.
+                let near_win = Window { element: .Some(own), id: 0, title: ns("Near"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: true, spot: NOWHERE }
+                let far_win = Window { element: .None, id: 0, title: ns("Far"), frame: rect(300.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
 
                 // Bottom Dock middle: tile_screen_rect matches tile_rect and anchoring keeps Far under the pointer.
                 let bottom_target = Target { application, icon: icons[0], screen }
@@ -257,6 +258,57 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 Mac.click(far_btn, 0)
                 assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
                 std.hot.with_box_mut<App, ()>(token) { s => end_jump(mut s, .Replaced) }
+
+                // Ambiguous id=0 windows with identical frame and title never reuse thumbnails or skip the click guard.
+                let dup_a = Window { element: .None, id: 0, title: ns("Same"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
+                let dup_b = Window { element: .None, id: 0, title: ns("Same"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
+                let dp1 = present(delegate, bottom_target, [dup_a.clone()], g1)
+                let state3 = std.hot.box_take<App>(token)
+                state3.preview = .Some(move dp1)
+                apply_windows(mut state3, bottom_target, [dup_a, dup_b], left_quarter)
+                if state3.preview is .Some(pv) {
+                    assert pv.guard_tile.is_some()
+                } else { assert false }
+                dismiss(mut state3)
+                std.hot.box_put(token, move state3)
+
+                // Scrolled grid: header points do not hit scrolled tiles, and refill preserves scroll around the hovered tile.
+                let many: Vec<Window> = []
+                for k in 0..60 {
+                    many.push(Window { element: .None, id: 0, title: ns("W$k"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: NOWHERE })
+                }
+                let .Some(sg1) = layout(icons[0], f, area, 0.0, many.len()) else {
+                    assert false
+                    return
+                }
+                let sp1 = present(delegate, bottom_target, many, sg1)
+                let cols = sg1.columns
+                let target_idx = cols * 3
+                let scrolled_grid = Mac.at(Mac.subviews(Mac.at(Mac.subviews(sp1.scroll), 0)), 0)
+                Mac.scroll_point(scrolled_grid, move Point { x: 0.0, y: sg1.tile_h * 2.0 })
+                let scrolled_y = Mac.doc_visible(sp1.scroll).y
+                assert scrolled_y > 0.0
+                let sp_frame = Mac.frame(sp1.panel)
+                // Point over the top header must not match a tile scrolled behind it.
+                assert tile_at(sp1, Point { x: sp_frame.x + 80.0, y: sp_frame.y + sp_frame.h - 20.0 }).is_none()
+                let hovered_rect = tile_screen_rect(sp1, target_idx)
+                let hover_scrolled = center(hovered_rect)
+                assert tile_at(sp1, hover_scrolled) == .Some(target_idx)
+                let grown: Vec<Window> = []
+                for k in 0..cols {
+                    grown.push(Window { element: .None, id: 0, title: ns("New$k"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: NOWHERE })
+                }
+                for w in many { grown.push(move w) }
+                let state4 = std.hot.box_take<App>(token)
+                state4.preview = .Some(move sp1)
+                apply_windows(mut state4, bottom_target, grown, hover_scrolled)
+                if state4.preview is .Some(pv) {
+                    assert Mac.doc_visible(pv.scroll).y > scrolled_y
+                    assert tile_at(pv, hover_scrolled) == .Some(target_idx + cols)
+                    assert pv.guard_tile.is_none()
+                } else { assert false }
+                dismiss(mut state4)
+                std.hot.box_put(token, move state4)
 
                 std.sys.Stdio.eprintln("AppKit panel positioning, scrolling grid and click routing passed")
             }

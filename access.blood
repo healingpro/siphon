@@ -2,13 +2,45 @@ namespace siphon
 
 priv const AX_CANNOT_COMPLETE: i32 = -25204
 
+priv service Ax default LiveAx {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32
+    fn window_id(element: Obj, mut result: u32) -> i32
+    fn timeout(element: Obj, seconds: f32) -> i32
+    fn clock() -> f64
+}
+
+priv layer LiveAx: Ax needs { Mac, Private } {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
+        Mac.attribute(element, name, mut raw)
+    }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        let fp = symbol(c"_AXUIElementGetWindow")
+        if fp == 0 { return -25208 }
+        Private.read_id(fp, element, mut result)
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 {
+        Mac.timeout(element, seconds)
+    }
+    fn clock() -> f64 { now() }
+}
+
+priv fn ax_begin(element: Obj, deadline: f64, mut busy: bool) -> bool needs { Ax } {
+    if busy { return false }
+    if deadline <= 0.0 { return true }
+    let remaining = deadline - Ax.clock()
+    if remaining <= 0.005 {
+        busy = true
+        return false
+    }
+    let _ = Ax.timeout(element, remaining.to_f32())
+    true
+}
+
 // Zero when macOS doesn't offer the lookup. Frame and title matching take over.
-priv fn read_window_id(element: Obj, mut busy: bool) -> u32 needs { Mac, Private } {
-    if busy { return 0 }
-    let fp = symbol(c"_AXUIElementGetWindow")
-    if fp == 0 { return 0 }
+priv fn read_window_id(element: Obj, deadline: f64, mut busy: bool) -> u32 needs { Ax } {
+    if !ax_begin(element, deadline, mut busy) { return 0 }
     let result: u32 = 0
-    let error = Private.read_id(fp, element, mut result)
+    let error = Ax.window_id(element, mut result)
     if error == AX_CANNOT_COMPLETE {
         busy = true
         return 0
@@ -18,14 +50,16 @@ priv fn read_window_id(element: Obj, mut busy: bool) -> u32 needs { Mac, Private
 }
 
 priv fn window_id(element: Obj) -> u32 needs { Mac, Private } {
-    let busy = false
-    read_window_id(element, mut busy)
+    let fp = symbol(c"_AXUIElementGetWindow")
+    let result: u32 = 0
+    if fp != 0 && Private.read_id(fp, element, mut result) == 0 { return result }
+    0
 }
 
-priv fn ax_read(element: Obj, name: str, mut busy: bool) -> Option<Obj> needs { Mac } {
-    if busy { return .None }
+priv fn ax_read(element: Obj, name: str, deadline: f64, mut busy: bool) -> Option<Obj> needs { Mac, Ax } {
+    if !ax_begin(element, deadline, mut busy) { return .None }
     let raw: u64 = 0
-    let error = Mac.attribute(element, ns(name), mut raw)
+    let error = Ax.attribute(element, ns(name), mut raw)
     if error == AX_CANNOT_COMPLETE {
         busy = true
         return .None
@@ -35,13 +69,14 @@ priv fn ax_read(element: Obj, name: str, mut busy: bool) -> Option<Obj> needs { 
 }
 
 priv fn ax(element: Obj, name: str) -> Option<Obj> needs { Mac } {
-    let busy = false
-    ax_read(element, name, mut busy)
+    let raw: u64 = 0
+    if Mac.attribute(element, ns(name), mut raw) != 0 || raw == 0 { return .None }
+    .Some(Mac.later(Obj { raw }))
 }
 
-priv fn ax_bounds(element: Obj, mut busy: bool) -> Rect needs { Mac } {
-    let .Some(pos) = ax_read(element, "AXPosition", mut busy) else { return EMPTY }
-    let .Some(size) = ax_read(element, "AXSize", mut busy) else { return EMPTY }
+priv fn ax_bounds(element: Obj, deadline: f64, mut busy: bool) -> Rect needs { Mac, Ax } {
+    let .Some(pos) = ax_read(element, "AXPosition", deadline, mut busy) else { return EMPTY }
+    let .Some(size) = ax_read(element, "AXSize", deadline, mut busy) else { return EMPTY }
     let p = Point { x: 0.0, y: 0.0 }
     let s = p
     if !Mac.ax_value(pos, 1, mut p) || !Mac.ax_value(size, 2, mut s) { return EMPTY }
@@ -49,18 +84,22 @@ priv fn ax_bounds(element: Obj, mut busy: bool) -> Rect needs { Mac } {
 }
 
 priv fn bounds(element: Obj) -> Rect needs { Mac } {
-    let busy = false
-    ax_bounds(element, mut busy)
+    let .Some(pos) = ax(element, "AXPosition") else { return EMPTY }
+    let .Some(size) = ax(element, "AXSize") else { return EMPTY }
+    let p = Point { x: 0.0, y: 0.0 }
+    let s = p
+    if !Mac.ax_value(pos, 1, mut p) || !Mac.ax_value(size, 2, mut s) { return EMPTY }
+    rect(p.x, p.y, s.x, s.y)
 }
 
-priv fn ax_is(item: Obj, name: str, value: str, mut busy: bool) -> bool needs { Mac } {
-    let .Some(result) = ax_read(item, name, mut busy) else { return false }
+priv fn ax_is(item: Obj, name: str, value: str, deadline: f64, mut busy: bool) -> bool needs { Mac, Ax } {
+    let .Some(result) = ax_read(item, name, deadline, mut busy) else { return false }
     Mac.equal(result, ns(value))
 }
 
 priv fn attr_is(item: Obj, name: str, value: str) -> bool needs { Mac } {
-    let busy = false
-    ax_is(item, name, value, mut busy)
+    let .Some(result) = ax(item, name) else { return false }
+    Mac.equal(result, ns(value))
 }
 
 priv fn workspace() -> Obj needs { Mac } { Mac.workspace(Mac.class_named(c"NSWorkspace")) }
