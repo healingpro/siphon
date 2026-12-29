@@ -39,7 +39,9 @@ Titles of windows on other Spaces need Screen Recording access. If you turn off 
 
 ## Verify
 
-Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. The Space checks in `make test` need a second desktop, which you can add in Mission Control. CI runs these tests and the pointer checks below on macOS 15.
+Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
+
+CI runs Blood checks, lint, tests and a build on every pull request and push to `main`. It also runs graphical tests and pointer checks on macOS 15 when the app, tests or their configuration change. Documentation edits and file moves that leave the code unchanged skip the graphical jobs.
 
 For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration.
 

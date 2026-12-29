@@ -20,9 +20,44 @@ jobs:
       - run: blood test
       - run: blood build
 
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      graphical: ${{ steps.diff.outputs.graphical }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Check for graphical test inputs
+        env:
+          # Compare the PR merge commit with its base, or the whole push with its previous tip.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No comparison base. Running graphical checks."
+            echo "graphical=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Exclude only byte-for-byte renames. A move with edits counts as a change.
+          inputs=$(git diff --name-only --find-renames=100% --diff-filter=r "$BASE" HEAD -- \
+            '*.blood' ':!.agents/**' package.lock native/ .github/workflows/ci.yml)
+          # The graphical jobs use the test targets, not the app bundling rules.
+          tests=$(git diff --name-only -G 'GUI_TEST|SIPHON_(GUI|LIVE)|(^|[[:space:]])test[:-]|blood test' \
+            "$BASE" HEAD -- Makefile)
+          if [[ -n "$inputs$tests" ]]; then
+            echo "graphical=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "graphical=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # Runs on a real macOS 15 desktop. The runner image already allows
   # Accessibility and Screen Recording.
   graphical:
+    needs: changes
+    if: needs.changes.outputs.graphical == 'true'
     name: graphical (${{ matrix.check }})
     runs-on: macos-15
     timeout-minutes: 15
