@@ -351,7 +351,30 @@ test "live Dock previews switch Spaces" {
             state.trusted = true
             show_preview(mut state, target)
         }
-        pump(1.2)
+        // Temporary: time each thumbnail instead of waiting a fixed 1.2 seconds.
+        let probe = std.sys.Env.var("SIPHON_PROBE") ?? ""
+        if probe == "images" {
+            let shown = now()
+            let seen: Vec<bool> = [false, false]
+            for _ in 0..200 {
+                pump(0.05)
+                for i in 0..2 {
+                    if seen[i] { continue }
+                    let state_of = std.hot.with_box<App, Option<bool>>(token) { state =>
+                        let .Some(preview) = state.preview else { return .None }
+                        if i >= preview.tiles.len() { return .None }
+                        let ready = if Mac.get_image(preview.tiles[i].image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false }
+                        if ready { .Some(preview.tiles[i].here) } else { .None }
+                    }
+                    if state_of is .Some(here) {
+                        seen[i] = true
+                        std.sys.Stdio.eprintln("IMAGE here=$here ms=${((now() - shown) * 1000.0).round()}")
+                    }
+                }
+                if seen[0] && seen[1] { break }
+            }
+            if !(seen[0] && seen[1]) { std.sys.Stdio.eprintln("IMAGE missing after 10 s: ${std.text.show(seen)}") }
+        } else { pump(1.2) }
         // Before a capture arrives, every tile holds the 32-point app icon.
         let pictures = std.hot.with_box<App, u64>(token) { state =>
             let .Some(preview) = state.preview else { return 0 }
@@ -415,7 +438,7 @@ test "live Dock previews switch Spaces" {
         std.sys.Stdio.eprintln("Clicks arrived: ${std.text.show(arrived)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
         assert arrived == [true, true, true, true]
         assert tracked == [true, true, true, true]
-        if Mac.recording() { assert pictures == 2 }
+        if Mac.recording() && probe == "" { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
         assert failed.is_empty()
         std.sys.Stdio.eprintln("Full-screen, minimized and hidden windows were reached across Spaces")

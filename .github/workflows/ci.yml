@@ -29,7 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [repeat-1, repeat-2, repeat-3, repeat-4] # Temporary
+        # Temporary
+        check: [images-1, images-2, images-3, images-4, clicks-1, clicks-2, clicks-3, clicks-4, clicks-5, clicks-6, clicks-7, clicks-8, clicks-9, clicks-10, clicks-11, clicks-12]
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -65,24 +66,18 @@ jobs:
           sleep 2
 
       # Temporary: find out how often a click between desktops fails.
-      - name: Repeat the Space clicks
+      - name: Probe
+        env:
+          CHECK: ${{ matrix.check }}
         run: |
-          failed=0
-          case "${{ matrix.check }}" in
-            repeat-1|repeat-2) busy=1 ;;
-            *) busy=0 ;;
-          esac
-          for i in 1 2 3 4 5; do
-            echo "== round $i busy=$busy"
-            if [ $busy = 1 ]; then
-              for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & done
-            else
-              make test > /dev/null 2>&1 || echo "make test failed"
-            fi
-            make test-spaces 2>&1 | tee -a repeat.log || { failed=1; screencapture -x "round-$i.png"; }
-            killall yes 2> /dev/null || true
+          export SIPHON_PROBE="${CHECK%-*}"
+          # Half of the click machines run the full suite first, as the original failure did.
+          case "$CHECK" in clicks-*[02468]) make test > /dev/null 2>&1 || echo "make test failed" ;; esac
+          for round in fresh warm cold warm cold; do
+            if [ "$round" = cold ]; then killall -9 replayd || true; fi
+            echo "ROUND $round"
+            make test-spaces 2>&1 | tee -a probe.log || screencapture -x "$round-$RANDOM.png"
           done
-          exit $failed
 
       - name: Test windows, settings and Spaces
         if: matrix.check == 'windows'
