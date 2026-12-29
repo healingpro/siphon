@@ -1,31 +1,66 @@
 namespace siphon
 
+priv const AX_CANNOT_COMPLETE: i32 = -25204
+
 // Zero when macOS doesn't offer the lookup. Frame and title matching take over.
-priv fn window_id(element: Obj) -> u32 needs { Mac, Private } {
+priv fn read_window_id(element: Obj, mut busy: bool) -> u32 needs { Mac, Private } {
+    if busy { return 0 }
     let fp = symbol(c"_AXUIElementGetWindow")
+    if fp == 0 { return 0 }
     let result: u32 = 0
-    if fp != 0 && Private.read_id(fp, element, mut result) == 0 { return result }
+    let error = Private.read_id(fp, element, mut result)
+    if error == AX_CANNOT_COMPLETE {
+        busy = true
+        return 0
+    }
+    if error == 0 { return result }
     0
 }
 
-priv fn ax(element: Obj, name: str) -> Option<Obj> needs { Mac } {
+priv fn window_id(element: Obj) -> u32 needs { Mac, Private } {
+    let busy = false
+    read_window_id(element, mut busy)
+}
+
+priv fn ax_read(element: Obj, name: str, mut busy: bool) -> Option<Obj> needs { Mac } {
+    if busy { return .None }
     let raw: u64 = 0
-    if Mac.attribute(element, ns(name), mut raw) != 0 || raw == 0 { return .None }
+    let error = Mac.attribute(element, ns(name), mut raw)
+    if error == AX_CANNOT_COMPLETE {
+        busy = true
+        return .None
+    }
+    if error != 0 || raw == 0 { return .None }
     .Some(Mac.later(Obj { raw }))
 }
 
-priv fn bounds(element: Obj) -> Rect needs { Mac } {
-    let .Some(pos) = ax(element, "AXPosition") else { return EMPTY }
-    let .Some(size) = ax(element, "AXSize") else { return EMPTY }
+priv fn ax(element: Obj, name: str) -> Option<Obj> needs { Mac } {
+    let busy = false
+    ax_read(element, name, mut busy)
+}
+
+priv fn ax_bounds(element: Obj, mut busy: bool) -> Rect needs { Mac } {
+    let .Some(pos) = ax_read(element, "AXPosition", mut busy) else { return EMPTY }
+    let .Some(size) = ax_read(element, "AXSize", mut busy) else { return EMPTY }
     let p = Point { x: 0.0, y: 0.0 }
     let s = p
     if !Mac.ax_value(pos, 1, mut p) || !Mac.ax_value(size, 2, mut s) { return EMPTY }
     rect(p.x, p.y, s.x, s.y)
 }
 
-priv fn attr_is(item: Obj, name: str, value: str) -> bool needs { Mac } {
-    let .Some(result) = ax(item, name) else { return false }
+priv fn bounds(element: Obj) -> Rect needs { Mac } {
+    let busy = false
+    ax_bounds(element, mut busy)
+}
+
+priv fn ax_is(item: Obj, name: str, value: str, mut busy: bool) -> bool needs { Mac } {
+    let .Some(result) = ax_read(item, name, mut busy) else { return false }
     Mac.equal(result, ns(value))
+}
+
+priv fn attr_is(item: Obj, name: str, value: str) -> bool needs { Mac } {
+    let busy = false
+    ax_is(item, name, value, mut busy)
 }
 
 priv fn workspace() -> Obj needs { Mac } { Mac.workspace(Mac.class_named(c"NSWorkspace")) }

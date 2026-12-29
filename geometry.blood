@@ -71,3 +71,39 @@ priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64) -
     }
     .Some(Layout { frame, gap, columns, tile_w, tile_h, grid_h })
 }
+
+priv fn tile_rect(g: Layout, index: u64) -> Rect {
+    let col = (index % g.columns).to_f64()
+    let row = (index / g.columns).to_f64()
+    rect(g.frame.x + 8.0 + col * g.tile_w,
+         g.frame.y + g.frame.h - 40.0 - (row + 1.0) * g.tile_h,
+         g.tile_w, g.tile_h)
+}
+
+// Keep a hovered tile at its previous screen position when the panel resizes,
+// without detaching from the Dock or leaving the visible display area.
+priv fn anchored_layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64,
+                        pinned: Rect, index: u64) -> Option<Layout> {
+    let .Some(g) = layout(icon, screen, visible, zoom, count) else { return .None }
+    let edge = edge_for(icon, screen)
+    let pad = 6.0 + std.f64.max(0.0, zoom - std.f64.min(icon.w, icon.h))
+    let left = visible.x + 8.0
+    let right = visible.x + visible.w - 8.0
+    let bottom = visible.y + 8.0
+    let top = visible.y + visible.h - 8.0
+    match edge {
+        .Left => left = std.f64.max(left, icon.x + icon.w + pad)
+        .Right => right = std.f64.min(right, icon.x - pad)
+        .Bottom => bottom = std.f64.max(bottom, icon.y + icon.h + pad)
+    }
+    let col = (index % g.columns).to_f64()
+    let row = (index / g.columns).to_f64()
+    let x = if edge == .Bottom {
+        std.f64.max(left, std.f64.min(pinned.x - 8.0 - col * g.tile_w, right - g.frame.w)).round()
+    } else { g.frame.x }
+    let y = if edge == .Bottom { g.frame.y } else {
+        std.f64.max(bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h + 40.0 - g.frame.h, top - g.frame.h)).round()
+    }
+    let frame = rect(x, y, g.frame.w, g.frame.h)
+    .Some(Layout { frame, ..move g })
+}

@@ -81,3 +81,60 @@ test "each slider tick takes effect at its exact delay" {
         assert action(22, 21, 0, ms, ms) is .Show
     }
 }
+
+test "anchored layout keeps a hovered tile in place when space permits" {
+    let screen = rect(0.0, 0.0, 1400.0, 900.0)
+
+    // Bottom Dock, middle: adding a newer window at index 0 keeps the old tile at index 1 stationary.
+    let mid_icon = rect(700.0, 0.0, 48.0, 48.0)
+    let .Some(one) = layout(mid_icon, screen, screen, 0.0, 1) else {
+        assert false
+        return
+    }
+    let old_tile = tile_rect(one, 0)
+    let .Some(two) = anchored_layout(mid_icon, screen, screen, 0.0, 2, old_tile, 1) else {
+        assert false
+        return
+    }
+    assert tile_rect(two, 1) == old_tile
+    assert two.frame.x >= 8.0 && two.frame.x + two.frame.w <= screen.w - 8.0
+    assert two.frame.y == one.frame.y
+
+    // Bottom Dock near left screen edge: clamps inside the visible area instead of leaving the screen.
+    let edge_icon = rect(20.0, 0.0, 48.0, 48.0)
+    let .Some(edge_one) = layout(edge_icon, screen, screen, 0.0, 1) else {
+        assert false
+        return
+    }
+    let .Some(edge_two) = anchored_layout(edge_icon, screen, screen, 0.0, 2, tile_rect(edge_one, 0), 1) else {
+        assert false
+        return
+    }
+    assert edge_two.frame.x >= 8.0 && edge_two.frame.x + edge_two.frame.w <= screen.w - 8.0
+
+    // Right Dock: stays flush with the Dock and keeps index 1 at the old tile's screen position.
+    let right_icon = rect(1352.0, 450.0, 48.0, 48.0)
+    let .Some(right_one) = layout(right_icon, screen, screen, 0.0, 1) else {
+        assert false
+        return
+    }
+    let right_old = tile_rect(right_one, 0)
+    let .Some(right_two) = anchored_layout(right_icon, screen, screen, 0.0, 2, right_old, 1) else {
+        assert false
+        return
+    }
+    assert right_two.frame.x + right_two.frame.w == right_one.frame.x + right_one.frame.w
+    assert tile_rect(right_two, 1) == right_old
+
+    // Left Dock: stays flush with the Dock without detaching horizontally.
+    let left_icon = rect(0.0, 450.0, 48.0, 48.0)
+    let .Some(left_one) = layout(left_icon, screen, screen, 0.0, 1) else {
+        assert false
+        return
+    }
+    let .Some(left_two) = anchored_layout(left_icon, screen, screen, 0.0, 2, tile_rect(left_one, 0), 1) else {
+        assert false
+        return
+    }
+    assert left_two.frame.x == left_one.frame.x
+}

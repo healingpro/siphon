@@ -109,6 +109,10 @@ test "AppKit windows are grouped, sorted and filtered" {
             Mac.close(window)
             Mac.release(window)
         }
+        pump(0.2)
+        // An app that answers with no windows is complete and should not trigger retries.
+        let empty = read_windows(me, [], true, false, 0.2)
+        assert empty.complete && empty.windows.is_empty()
         std.sys.Stdio.eprintln("Window grouping and recent-use order passed")
     } }
 }

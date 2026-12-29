@@ -88,6 +88,7 @@ priv fn refresh(mut state: App) needs { Mac, Private } {
     follow(mut state)
     if !state.trusted {
         state.hover = Hover {}
+        clear_pending(mut state)
         if state.preview.is_some() { dismiss(mut state) }
     }
 }

@@ -369,16 +369,6 @@ priv fn restore_default(pref: Obj, saved: Option<Obj>) needs { Mac } {
     }
 }
 
-priv fn hovered_tile_at(preview: Preview, p: Point) -> Option<u64> needs { Mac } {
-    if !inside(p, Mac.frame(preview.panel)) { return .None }
-    let point = Mac.from_screen(preview.panel, move p)
-    for i in 0..preview.tiles.len() {
-        let container = preview.tiles[i].container
-        if inside(Mac.from_view(container, move point, 0), Mac.bounds(container)) { return .Some(i) }
-    }
-    .None
-}
-
 priv fn step_icon(token: u64, target: Target, p: Point) -> f64 needs { Mac, Private, objc.BlockSys } {
     let began = now()
     std.hot.with_box_mut<App, ()>(token) { state =>
@@ -455,7 +445,7 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
             Mac.equal(p.tiles[0].title, ns("siphon near")) && Mac.equal(p.tiles[1].title, ns("siphon far"))
         } else { false }
         let same_panel = if after is .Some(p) { panel_id != 0 && Mac.window_number(p.panel) == panel_id } else { false }
-        let under_pointer: Option<u64> = if after is .Some(p) { hovered_tile_at(p, mouse()) } else { .None }
+        let under_pointer: Option<u64> = if after is .Some(p) { tile_at(p, mouse()) } else { .None }
         let same_tile = if after is .Some(p) && under_pointer is .Some(i) {
             Mac.equal(p.tiles[i].title, ns("siphon far"))
         } else { false }
@@ -611,6 +601,43 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
         std.sys.Stdio.eprintln("Frozen hover left early: panel_stayed_closed=$stayed_closed_a empty_stayed_closed=$stayed_closed_b")
         if !stayed_closed_a || !stayed_closed_b {
             failed.push("pointer leaving during frozen hover")
+        }
+    }
+    pump(0.2)
+
+    // 5. Freezing partway through reading a window's attributes marks the list incomplete instead of dropping or mislabelling it.
+    {
+        let owner = Mac.later(Mac.ax_app(pid))
+        let _ = Mac.timeout(owner, 0.2)
+        let element: Option<Obj> = if ax(owner, "AXWindows") is .Some(windows) && Mac.count(windows) > 0 {
+            .Some(Mac.at(windows, 0))
+        } else { .None }
+        if element is .Some(win) {
+            let _ = Mac.timeout(win, 0.1)
+            send_signal(pid, SIGSTOP)
+            defer send_signal(pid, SIGCONT)
+            let role_busy = false
+            let _ = ax_is(win, "AXRole", "AXWindow", mut role_busy)
+            let bounds_busy = false
+            let _ = ax_bounds(win, mut bounds_busy)
+            let min_busy = false
+            let _ = ax_flag_read(win, "AXMinimized", mut min_busy)
+            let title_busy = false
+            let _ = ax_read(win, "AXTitle", mut title_busy)
+            // Once marked busy, further AX reads return immediately without waiting for another timeout.
+            let skip_start = now()
+            let _ = ax_read(win, "AXTitle", mut title_busy)
+            let skip_elapsed = now() - skip_start
+            let partial = read_windows(target.application, [], true, false, 0.1)
+            send_signal(pid, SIGCONT)
+            pump(0.2)
+            let full = read_windows(target.application, [], true, false, 0.2)
+            let ok = role_busy && bounds_busy && min_busy && title_busy && skip_elapsed < 0.02
+                     && !partial.complete && full.complete && full.windows.len() == 2
+            std.sys.Stdio.eprintln("Frozen mid-list AX: role=$role_busy bounds=$bounds_busy min=$min_busy title=$title_busy skip=${(skip_elapsed * 1000.0).round()} ms partial=${partial.complete} full=${full.complete}(${full.windows.len()})")
+            if !ok { failed.push("mid-list AX timeout detection") }
+        } else {
+            failed.push("mid-list AX window lookup")
         }
     }
     pump(0.2)

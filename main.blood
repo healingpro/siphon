@@ -31,6 +31,7 @@ priv struct App {
     jump: Option<Jump> = .None
     jump_end: JumpEnd = .Arrived
     watch: Watch = Watch {}
+    pending: Option<Pending> = .None
     preview: Option<Preview> = .None
     highlight: Option<u64> = .None
 }

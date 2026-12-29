@@ -141,7 +141,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
     provide { std.sys.Host } {
         if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
         provide { std.Unsafe } {
-            provide { Mac, Private } {
+            provide { Mac, Private, objc.BlockSys } {
                 let pool = Mac.pool()
                 defer Mac.drain(pool)
                 let _ = Mac.policy(app(), 1)
@@ -182,6 +182,82 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                     Mac.click(button, 0)
                     assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
                 }
+
+                // In-place refill keeps the same panel, anchors when possible, and guards shifted tiles.
+                let near_win = Window { element: .Some(own), id: 101, title: ns("Near"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: true, spot: NOWHERE }
+                let far_win = Window { element: .None, id: 102, title: ns("Far"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
+
+                // Bottom Dock middle: tile_screen_rect matches tile_rect and anchoring keeps Far under the pointer.
+                let bottom_target = Target { application, icon: icons[0], screen }
+                let .Some(g1) = layout(icons[0], f, area, 0.0, 1) else {
+                    assert false
+                    return
+                }
+                let p1 = present(delegate, bottom_target, [far_win.clone()], g1)
+                assert tile_screen_rect(p1, 0) == tile_rect(g1, 0)
+                let panel_num = Mac.window_number(p1.panel)
+                let left_quarter = Point { x: g1.frame.x + 8.0 + 40.0, y: g1.frame.y + 8.0 + 80.0 }
+                assert tile_at(p1, left_quarter) == .Some(0)
+                let state1 = std.hot.box_take<App>(token)
+                state1.preview = .Some(move p1)
+                let gen_before = state1.generation
+                apply_windows(mut state1, bottom_target, [near_win.clone(), far_win.clone()], left_quarter)
+                assert state1.generation == gen_before + 1
+                let .Some(refilled) = std.mem.take(mut state1.preview) else {
+                    assert false
+                    return
+                }
+                assert Mac.window_number(refilled.panel) == panel_num
+                assert refilled.tiles.len() == 2
+                assert tile_at(refilled, left_quarter) == .Some(1)
+                assert refilled.guard_tile.is_none()
+                state1.preview = .Some(move refilled)
+                // An identical list does not redraw or bump generation.
+                let gen_same = state1.generation
+                apply_windows(mut state1, bottom_target, [near_win.clone(), far_win.clone()], left_quarter)
+                assert state1.generation == gen_same
+                dismiss(mut state1)
+                std.hot.box_put(token, move state1)
+
+                // Left Dock: Near shifts under the pointer, so clicks on Near are briefly guarded while Far stays clickable.
+                let left_target = Target { application, icon: icons[1], screen }
+                let .Some(lg1) = layout(icons[1], f, area, 0.0, 1) else {
+                    assert false
+                    return
+                }
+                let lp1 = present(delegate, left_target, [far_win.clone()], lg1)
+                let left_num = Mac.window_number(lp1.panel)
+                let over_old = Point { x: lg1.frame.x + 8.0 + 40.0, y: lg1.frame.y + 8.0 + 80.0 }
+                let state2 = std.hot.box_take<App>(token)
+                state2.preview = .Some(move lp1)
+                apply_windows(mut state2, left_target, [near_win, far_win], over_old)
+                let near_btn = if state2.preview is .Some(pv) {
+                    assert Mac.window_number(pv.panel) == left_num
+                    assert tile_at(pv, over_old) == .Some(0)
+                    assert pv.guard_tile == .Some(0)
+                    pv.tiles[0].button
+                } else {
+                    assert false
+                    own
+                }
+                std.hot.box_put(token, move state2)
+                // Immediate click on the tile that just moved under the pointer is ignored.
+                Mac.click(near_btn, 0)
+                assert std.hot.with_box<App, bool>(token) { s => s.preview.is_some() }
+                // Moving the pointer to Far clears the guard and allows clicking immediately.
+                let far_btn = std.hot.with_box_mut<App, Obj>(token) { s =>
+                    let .Some(pv) = std.mem.take(mut s.preview) else { return own }
+                    let far_pt = center(tile_screen_rect(pv, 1))
+                    highlight(mut pv, mut s.highlight, far_pt)
+                    assert pv.guard_tile.is_none()
+                    let btn = pv.tiles[1].button
+                    s.preview = .Some(move pv)
+                    btn
+                }
+                Mac.click(far_btn, 0)
+                assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
+                std.hot.with_box_mut<App, ()>(token) { s => end_jump(mut s, .Replaced) }
+
                 std.sys.Stdio.eprintln("AppKit panel positioning, scrolling grid and click routing passed")
             }
         }

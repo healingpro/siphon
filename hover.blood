@@ -24,7 +24,46 @@ priv fn update(mut hover: Hover, pid: i32, displayed: i32, time: f64, dwell: u64
     decision
 }
 
+// An incomplete AX window lookup waiting to ask the app again.
+@derive(Copy)
+priv struct Pending {
+    application: Obj
+    icon: Rect
+    screen: Obj
+    pause: f64
+    until: f64
+}
+
+priv fn clear_pending(mut state: App) needs { Mac } {
+    let .Some(pending) = state.pending else { return }
+    Mac.release(pending.application)
+    Mac.release(pending.screen)
+    state.pending = .None
+}
+
+priv fn start_pending(mut state: App, target: Target, started: f64) needs { Mac } {
+    clear_pending(mut state)
+    let ended = now()
+    let until = started + 2.5
+    if ended + 0.2 >= until { return }
+    state.pending = .Some(Pending {
+        application: Mac.retain(target.application)
+        icon: target.icon
+        screen: Mac.retain(target.screen)
+        pause: ended + 0.2
+        until
+    })
+}
+
+priv fn refresh_pending(mut state: App, target: Target) needs { Mac } {
+    let .Some(pending) = state.pending else { return }
+    let screen = Mac.retain(target.screen)
+    Mac.release(pending.screen)
+    state.pending = .Some(Pending { icon: target.icon, screen, ..pending })
+}
+
 priv fn dismiss(mut state: App) needs { Mac } {
+    clear_pending(mut state)
     state.generation += 1
     Mac.cancel_all(state.worker)
     stop_reveal(state.reveal)
@@ -38,6 +77,7 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
     let .Some(preview) = state.preview else { return }
     let index = Mac.get_tag(button).to_u64()
     if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
+    if preview.guard_tile == .Some(index) && now() < preview.guard_until { return }
     let app = Mac.retain(preview.application)
     let tile = preview.tiles[index]
     let id = tile.id
@@ -52,21 +92,131 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
     Mac.release(app)
 }
 
-priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, objc.BlockSys } {
-    end_jump(mut state, .Replaced)
-    let windows = list_windows(target.application, state.recent, show_minimized(), current_space_only())
-    let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
-                                 magnification(), windows.len()) else { return }
-    state.preview = .Some(present(state.delegate, target, windows, geometry))
-    state.reveal = start_reveal(target)
+priv fn start_captures(state: App) needs { Mac, Private, objc.BlockSys } {
     if !Mac.recording() { return }
     let token = key(state.delegate)
     let .Some(preview) = state.preview else { return }
     for i in 0..preview.tiles.len() {
         let tile = preview.tiles[i]
-        if !tile.here { capture_distant(state.worker, token, state.generation, i, tile.id) }
+        if !tile.here && !tile.captured { capture_distant(state.worker, token, state.generation, i, tile.id) }
     }
-    if preview.tiles.any({ tile => tile.here }) { capture(token, state.generation) }
+    if preview.tiles.any({ tile => tile.here && !tile.captured }) { capture(token, state.generation) }
+}
+
+priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys } {
+    let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
+                                 magnification(), windows.len()) else { return }
+    state.preview = .Some(present(state.delegate, target, windows, geometry))
+    state.reveal = start_reveal(target)
+    start_captures(state)
+}
+
+priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: Point) needs { Mac, Private, objc.BlockSys } {
+    if state.preview.is_none() {
+        open_preview(mut state, target, windows)
+        return
+    }
+    if windows.is_empty() {
+        dismiss(mut state)
+        return
+    }
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    if same_windows(preview.tiles, windows) {
+        state.preview = .Some(move preview)
+        return
+    }
+    let before = tile_at(preview, p)
+    let screen_frame = Mac.frame(target.screen)
+    let visible_frame = Mac.visible_frame(target.screen)
+    let zoom = magnification()
+    let geometry: Option<Layout> = if before is .Some(i) {
+        let pinned = tile_screen_rect(preview, i)
+        let kept = preview.tiles[i]
+        let matched: Option<u64> = .None
+        for j in 0..windows.len() {
+            if same_tile_window(kept, windows[j]) {
+                matched = .Some(j)
+                break
+            }
+        }
+        if matched is .Some(j) {
+            anchored_layout(target.icon, screen_frame, visible_frame, zoom, windows.len(), pinned, j)
+        } else {
+            layout(target.icon, screen_frame, visible_frame, zoom, windows.len())
+        }
+    } else {
+        layout(target.icon, screen_frame, visible_frame, zoom, windows.len())
+    }
+    let .Some(g) = geometry else {
+        state.preview = .Some(move preview)
+        dismiss(mut state)
+        return
+    }
+    let matches_before: Vec<bool> = if before is .Some(i) {
+        [same_tile_window(preview.tiles[i], window) for window in windows]
+    } else { [] }
+    state.generation += 1
+    Mac.cancel_all(state.worker)
+    let updated = update_panel(state.delegate, move preview, windows, g)
+    let after = tile_at(updated, p)
+    if after is .Some(j) {
+        let kept = j < matches_before.len() && matches_before[j]
+        if !kept {
+            updated.guard_tile = .Some(j)
+            updated.guard_until = now() + 0.4
+        }
+    }
+    state.highlight = .None
+    if inside(p, Mac.frame(updated.panel)) {
+        highlight(mut updated, mut state.highlight, p)
+    }
+    state.preview = .Some(move updated)
+    start_captures(state)
+}
+
+priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, objc.BlockSys } {
+    end_jump(mut state, .Replaced)
+    clear_pending(mut state)
+    let started = now()
+    let listed = read_windows(target.application, state.recent, show_minimized(), current_space_only(), 0.2)
+    if !listed.complete {
+        start_pending(mut state, target, started)
+    }
+    open_preview(mut state, target, listed.windows)
+}
+
+priv fn continue_preview(mut state: App, p: Point, live_mouse: bool) needs { Mac, Private, objc.BlockSys } {
+    let .Some(pending) = state.pending else { return }
+    if Mac.terminated(pending.application) {
+        clear_pending(mut state)
+        return
+    }
+    let time = now()
+    if time >= pending.until {
+        clear_pending(mut state)
+        return
+    }
+    if time < pending.pause { return }
+    let listed = read_windows(pending.application, state.recent, show_minimized(), current_space_only(), 0.1)
+    let ended = now()
+    if !listed.complete {
+        if ended + 0.2 >= pending.until { clear_pending(mut state) }
+        else { state.pending = .Some(Pending { pause: ended + 0.2, ..pending }) }
+        return
+    }
+    let application = Mac.retain(pending.application)
+    let screen = Mac.retain(pending.screen)
+    defer Mac.release(screen)
+    defer Mac.release(application)
+    let target = Target { application, icon: pending.icon, screen }
+    clear_pending(mut state)
+    let current_p = if live_mouse { mouse() } else { p }
+    // The AX read can block briefly, so don't pop open a panel if the pointer left.
+    if state.preview.is_none() && live_mouse {
+        if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 { return }
+        if current_p != p && !inside(current_p, target.icon) { return }
+    }
+    apply_windows(mut state, target, listed.windows, current_p)
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, objc.BlockSys } {
@@ -77,10 +227,13 @@ priv fn tick(mut state: App) needs { Mac, Private, objc.BlockSys } {
 }
 
 priv fn tick_at(mut state: App, p: Point, time: f64, probe: Point -> Option<Target>) needs { Mac, Private, objc.BlockSys } {
+    let live_mouse = p == mouse()
     let displayed: i32 = 0
     let gap = EMPTY
-    if state.preview is .Some(preview) {
+    if state.preview.is_some() {
+        let .Some(preview) = std.mem.take(mut state.preview) else { return }
         if Mac.terminated(preview.application) {
+            state.preview = .Some(move preview)
             dismiss(mut state)
             state.hover = Hover {}
             return
@@ -89,31 +242,54 @@ priv fn tick_at(mut state: App, p: Point, time: f64, probe: Point -> Option<Targ
         if inside(p, Mac.frame(preview.panel)) {
             state.hover.candidate = displayed
             state.hover.probe = -1.0
-            highlight(preview, mut state.highlight, p)
+            highlight(mut preview, mut state.highlight, p)
+            state.preview = .Some(move preview)
+            continue_preview(mut state, p, live_mouse)
             return
         }
         gap = preview.gap
         if state.highlight.is_some() {
-            highlight(preview, mut state.highlight, p)
+            highlight(mut preview, mut state.highlight, p)
         }
+        state.preview = .Some(move preview)
     }
     if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 {
         if displayed != 0 { dismiss(mut state) }
+        clear_pending(mut state)
         state.hover = Hover {}
         return
     }
-    let idle = state.hover.candidate == displayed || state.hover.attempted
+    let pending_due = if state.pending is .Some(pending) {
+        if Mac.terminated(pending.application) {
+            clear_pending(mut state)
+            false
+        } else {
+            time >= pending.pause || time >= pending.until
+        }
+    } else { false }
+    let idle = (state.hover.candidate == displayed || state.hover.attempted) && !pending_due
     if idle && p == state.hover.last && time - state.hover.probe < 0.5 { return }
     state.hover.last = p
     state.hover.probe = time
     let target = probe(p)
     if target.is_none() && inside(p, gap) {
         state.hover.candidate = displayed
+        continue_preview(mut state, p, live_mouse)
         return
     }
     let pid = if target is .Some(t) { Mac.pid(t.application) } else { 0 }
     match update(mut state.hover, pid, displayed, time, delay(true), delay(false)) {
-        .Wait => {}
+        .Wait => {
+            if state.pending is .Some(pending) {
+                let pending_pid = Mac.pid(pending.application)
+                if pid != pending_pid {
+                    if displayed == 0 { clear_pending(mut state) }
+                } else {
+                    if target is .Some(t) { refresh_pending(mut state, t) }
+                    continue_preview(mut state, p, live_mouse)
+                }
+            }
+        }
         .Hide => dismiss(mut state)
         .Show => {
             dismiss(mut state)

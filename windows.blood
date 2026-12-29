@@ -14,46 +14,69 @@ priv fn show_minimized() -> bool needs { Mac } {
     !Mac.kind(value, Mac.class_named(c"NSNumber")) || Mac.boolean(value)
 }
 
-priv fn ax_flag(element: Obj, name: str) -> bool needs { Mac } {
-    let .Some(value) = ax(element, name) else { return false }
+priv fn ax_flag_read(element: Obj, name: str, mut busy: bool) -> bool needs { Mac } {
+    let .Some(value) = ax_read(element, name, mut busy) else { return false }
     Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.boolean(value)
 }
 
 // None means the app isn't answering. Each further question would also wait for
 // the timeout. NSRunningApplication can report a stale value, so ask AX.
 priv fn hidden_state(owner: Obj) -> Option<bool> needs { Mac } {
-    let raw: u64 = 0
-    let error = Mac.attribute(owner, ns("AXHidden"), mut raw)
-    if error == -25204 { return .None } // kAXErrorCannotComplete
-    if error != 0 || raw == 0 { return .Some(false) }
-    .Some(Mac.boolean(Mac.later(Obj { raw })))
+    let busy = false
+    let value = ax_flag_read(owner, "AXHidden", mut busy)
+    if busy { return .None }
+    .Some(value)
 }
 
 // A sheet or popover can hold focus, so fall back to the window behind it.
-priv fn focused_window(owner: Obj) -> Option<Obj> needs { Mac } {
+priv fn read_focused_window(owner: Obj, timeout: f32, mut busy: bool) -> Option<Obj> needs { Mac } {
     let names = ["AXFocusedWindow", "AXMainWindow"]
     for name in names {
-        let .Some(window) = ax(owner, name) else { continue }
-        if attr_is(window, "AXRole", "AXWindow") { return .Some(window) }
+        let .Some(window) = ax_read(owner, name, mut busy) else {
+            if busy { return .None }
+            continue
+        }
+        let _ = Mac.timeout(window, timeout)
+        if ax_is(window, "AXRole", "AXWindow", mut busy) { return .Some(window) }
+        if busy { return .None }
     }
     .None
 }
 
+priv fn focused_window(owner: Obj) -> Option<Obj> needs { Mac } {
+    let busy = false
+    read_focused_window(owner, 0.1, mut busy)
+}
+
 // Titles of the unselected tabs in a native tab bar. None means no tab bar.
-priv fn background_tabs(window: Obj) -> Option<Vec<Obj>> needs { Mac } {
-    let .Some(children) = ax(window, "AXChildren") else { return .None }
+priv fn background_tabs(window: Obj, timeout: f32, mut busy: bool) -> Option<Vec<Obj>> needs { Mac } {
+    let .Some(children) = ax_read(window, "AXChildren", mut busy) else { return .None }
     for i in 0..Mac.count(children) {
         let child = Mac.at(children, i)
-        if !attr_is(child, "AXRole", "AXTabGroup") { continue }
+        let _ = Mac.timeout(child, timeout)
+        if !ax_is(child, "AXRole", "AXTabGroup", mut busy) {
+            if busy { return .None }
+            continue
+        }
         // Panes inside a window have the same role. Only a tab bar is this short.
-        if bounds(child).h > 60.0 { continue }
+        let frame = ax_bounds(child, mut busy)
+        if busy { return .None }
+        if frame.h > 60.0 { continue }
         let titles: Vec<Obj> = []
-        if ax(child, "AXTabs") is .Some(tabs) {
+        if ax_read(child, "AXTabs", mut busy) is .Some(tabs) {
             for j in 0..Mac.count(tabs) {
                 let tab = Mac.at(tabs, j)
-                if !ax_flag(tab, "AXValue") { titles.push(ax(tab, "AXTitle") ?? ns("")) }
+                let _ = Mac.timeout(tab, timeout)
+                let selected = ax_flag_read(tab, "AXValue", mut busy)
+                if busy { return .None }
+                if !selected {
+                    let title = ax_read(tab, "AXTitle", mut busy) ?? ns("")
+                    if busy { return .None }
+                    titles.push(title)
+                }
             }
         }
+        if busy { return .None }
         return .Some(titles)
     }
     .None
@@ -62,11 +85,13 @@ priv fn background_tabs(window: Obj) -> Option<Vec<Obj>> needs { Mac } {
 // AX lists one window per tab group until the group is minimized, then lists
 // every tab. A background tab has no tab bar of its own, shares the selected
 // tab's frame and is named in its tab bar. Keep anything that doesn't match.
-priv fn group_tabs(windows: Vec<Window>) -> Vec<Window> needs { Mac } {
+priv fn group_tabs(windows: Vec<Window>, timeout: f32, mut busy: bool) -> Vec<Window> needs { Mac } {
+    if busy { return [] }
     let tabs: Vec<Option<Vec<Obj>>> = []
     for window in windows {
         let minimized: Option<Obj> = if window.status == .Minimized { window.element } else { .None }
-        tabs.push(if minimized is .Some(element) { background_tabs(element) } else { .Some([]) })
+        tabs.push(if minimized is .Some(element) { background_tabs(element, timeout, mut busy) } else { .Some([]) })
+        if busy { return [] }
     }
     let kept: Vec<Window> = []
     for i in 0..windows.len() {
@@ -118,33 +143,48 @@ priv fn remember(mut recent: Vec<Focus>, element: Obj) needs { Mac, Private } {
     if recent.len() > 128 { Mac.release((recent.pop() ?? kept).element) }
 }
 
+priv struct WindowList {
+    windows: Vec<Window>
+    complete: bool
+}
+
 // Windows never seen focused come last. Those on this Space keep their AX order.
-priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private } {
+priv fn read_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool, timeout: f32) -> WindowList needs { Mac, Private } {
     let found: Vec<Window> = []
     let pid = Mac.pid(application)
     let owner = Mac.later(Mac.ax_app(pid))
-    let _ = Mac.timeout(owner, 0.2)
-    let answer = hidden_state(owner)
-    let hidden = answer ?? false
-    let focused: Option<Obj> = if answer.is_some() && Mac.active(application) { focused_window(owner) } else { .None }
+    let _ = Mac.timeout(owner, timeout)
+    let busy = false
+    let hidden = ax_flag_read(owner, "AXHidden", mut busy)
+    let focused: Option<Obj> = if !busy && Mac.active(application) { read_focused_window(owner, timeout, mut busy) } else { .None }
     let server = server()
     let spaces: Vec<Space> = if server is .Some(s) { all_spaces(s) } else { [] }
-    let listed: Option<Obj> = if answer.is_some() { ax(owner, "AXWindows") } else { .None }
-    if listed is .Some(windows) {
+    let listed: Option<Obj> = if !busy { ax_read(owner, "AXWindows", mut busy) } else { .None }
+    if !busy && listed is .Some(windows) {
         for i in 0..Mac.count(windows) {
             let element = Mac.at(windows, i)
-            if !attr_is(element, "AXRole", "AXWindow") { continue }
-            let frame = bounds(element)
+            let _ = Mac.timeout(element, timeout)
+            if !ax_is(element, "AXRole", "AXWindow", mut busy) {
+                if busy { break }
+                continue
+            }
+            let frame = ax_bounds(element, mut busy)
+            if busy { break }
             if frame.w <= 0.0 || frame.h <= 0.0 { continue }
-            let status: Status = if ax_flag(element, "AXMinimized") { .Minimized } else if hidden { .Hidden } else { .Open }
+            let is_min = ax_flag_read(element, "AXMinimized", mut busy)
+            if busy { break }
+            let status: Status = if is_min { .Minimized } else if hidden { .Hidden } else { .Open }
             if status == .Minimized && !minimized { continue }
             let active = if focused is .Some(window) { Mac.equal(window, element) } else { false }
-            let id = window_id(element)
+            let id = read_window_id(element, mut busy)
+            if busy { break }
+            let title = ax_read(element, "AXTitle", mut busy) ?? ns("")
+            if busy { break }
             let spot = if server is .Some(s) && id != 0 { locate(s, spaces, id) ?? NOWHERE } else { NOWHERE }
-            found.push(Window { element: .Some(element), id, title: ax(element, "AXTitle") ?? ns(""), frame, status, active, spot })
+            found.push(Window { element: .Some(element), id, title, frame, status, active, spot })
         }
     }
-    let result = group_tabs(found)
+    let result: Vec<Window> = if busy { [] } else { group_tabs(found, timeout, mut busy) }
     if server is .Some(s) && !here_only {
         for window in distant_windows(s, spaces, pid, hidden) {
             if result.find_index({ known => known.id == window.id }).is_none() { result.push(window.clone()) }
@@ -156,7 +196,11 @@ priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here
         for i in 0..result.len() { result[i].spot = NOWHERE }
     }
     result.sort_by_key { window => position(recent, window.element, window.id) }
-    result
+    WindowList { windows: move result, complete: !busy }
+}
+
+priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private } {
+    read_windows(application, recent, minimized, here_only, 0.2).windows
 }
 
 // Follows keyboard focus in the frontmost app. Only one app is watched at a time.
@@ -180,9 +224,12 @@ priv fn note_focus(mut state: App) needs { Mac, Private } {
     if state.watch.pid == 0 { return }
     let owner = Mac.later(Mac.ax_app(state.watch.pid))
     let _ = Mac.timeout(owner, 0.08)
-    state.watch.missed = hidden_state(owner).is_none()
-    if state.watch.missed { return }
-    if focused_window(owner) is .Some(window) { remember(mut state.recent, window) }
+    let busy = false
+    let _ = ax_flag_read(owner, "AXHidden", mut busy)
+    let focused: Option<Obj> = if !busy { read_focused_window(owner, 0.08, mut busy) } else { .None }
+    state.watch.missed = busy
+    if busy { return }
+    if focused is .Some(window) { remember(mut state.recent, window) }
 }
 
 priv fn unfollow(mut state: App) needs { Mac } {
