@@ -44,7 +44,7 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
     let element: Option<Obj> = if tile.element is .Some(value) { .Some(Mac.retain(value)) } else { .None }
     dismiss(mut state)
     state.hover = Hover {}
-    end_jump(mut state)
+    end_jump(mut state, .Replaced)
     // Restoring a minimized window already switches to its Space.
     if !tile.here && !tile.minimized { start_jump(mut state, app, id) }
     else if element is .Some(value) { raise_window(app, value) }
@@ -53,7 +53,7 @@ priv fn focus(mut state: App, button: Obj) needs { Mac } {
 }
 
 priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, objc.BlockSys } {
-    end_jump(mut state)
+    end_jump(mut state, .Replaced)
     let windows = list_windows(target.application, state.recent, show_minimized(), current_space_only())
     let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
                                  magnification(), windows.len()) else { return }

@@ -204,7 +204,15 @@ priv struct Jump {
     // The app in front when the window was clicked.
     from: i32
     step: Step = .Resign, retry: f64 = 0.0, settled: f64 = 0.0
+    // Don't ask the app anything before this time.
+    pause: f64 = 0.0
+    // The last lookup found the window on no Space.
+    lost: bool = false
 }
+
+// Why the last jump stopped.
+@derive(Copy, Eq, Show)
+priv enum JumpEnd { Arrived, Replaced, Quit, MovedOn, Closed, Expired, Refused }
 
 @derive(Copy, Eq, Show)
 priv enum Step { Resign, Key, Raise }
@@ -251,14 +259,31 @@ priv fn make_key(pid: i32, id: u32) -> bool needs { Mac, Private } {
 }
 
 priv fn start_jump(mut state: App, application: Obj, id: u32) needs { Mac } {
-    end_jump(mut state)
+    end_jump(mut state, .Replaced)
     let _ = Mac.unhide(application)
     state.jump = .Some(Jump { application: Mac.retain(application), id, until: now() + 2.5, from: front_pid() })
 }
 
-priv fn end_jump(mut state: App) needs { Mac } {
-    if state.jump is .Some(jump) { Mac.release(jump.application) }
+priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
+    let .Some(jump) = state.jump else { return }
+    Mac.release(jump.application)
     state.jump = .None
+    state.jump_end = why
+}
+
+// The user clicked or switched to another app. While Spaces change, macOS can
+// bring another app forward by itself, so don't count that.
+priv fn moved_on(jump: Jump) -> bool needs { Mac } {
+    let front = front_pid()
+    let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from
+    switched || Mac.buttons(Mac.class_named(c"NSEvent")) != 0
+}
+
+// The window can't be reached, so settle for its app unless another took over.
+priv fn give_up(mut state: App, jump: Jump, why: JumpEnd) needs { Mac } {
+    let front = front_pid()
+    if front == jump.from || front == 0 { let _ = Mac.activate_app(jump.application, 0) }
+    end_jump(mut state, why)
 }
 
 priv fn front_pid() -> i32 needs { Mac } {
@@ -276,35 +301,51 @@ priv fn find_window(id: u32) -> Option<Spot> needs { Mac, Private } {
 // Spaces, so check that the window arrived and ask again if it didn't.
 priv fn continue_jump(mut state: App) needs { Mac, Private } {
     let .Some(jump) = state.jump else { return }
-    let pid = Mac.pid(jump.application)
-    let front = front_pid()
-    // Stop once the user clicks or switches to another app. While Spaces change,
-    // macOS can bring another app forward by itself, so don't count that.
-    let switched = jump.step != .Raise && front != 0 && front != pid && front != jump.from
-    let moved_on = Mac.buttons(Mac.class_named(c"NSEvent")) != 0 || switched
-    let time = now()
-    if Mac.terminated(jump.application) || moved_on || time >= jump.until {
-        end_jump(mut state)
+    if Mac.terminated(jump.application) {
+        end_jump(mut state, .Quit)
         return
     }
+    if moved_on(jump) {
+        end_jump(mut state, .MovedOn)
+        return
+    }
+    if now() >= jump.until {
+        give_up(mut state, jump, .Expired)
+        return
+    }
+    if now() < jump.pause { return }
+    let .Some(place) = find_window(jump.id) else {
+        // One failed lookup doesn't mean the window closed.
+        if jump.lost { give_up(mut state, jump, .Closed) }
+        else { state.jump = .Some(Jump { lost: true, pause: now() + 0.2, ..jump }) }
+        return
+    }
+    jump = Jump { lost: false, ..jump }
+    state.jump = .Some(jump)
+    let pid = Mac.pid(jump.application)
     let owner = Mac.later(Mac.ax_app(pid))
-    let _ = Mac.timeout(owner, 0.2)
+    let _ = Mac.timeout(owner, 0.1)
     let hidden = hidden_state(owner)
-    let place = find_window(jump.id)
-    if hidden.is_none() || place.is_none() {
-        // The app isn't responding or the window is gone, so bring up the app.
-        let _ = Mac.activate_app(jump.application, 0)
-        end_jump(mut state)
+    if hidden.is_none() {
+        // The app is busy. Each question blocks siphon too, so space them out.
+        state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
         return
     }
     if hidden == .Some(true) { return }
     let focused = focused_window(owner)
+    // These answers can be slow, so check again before acting on them.
+    if moved_on(jump) {
+        end_jump(mut state, .MovedOn)
+        return
+    }
+    let front = front_pid()
+    let time = now()
     let current: u32 = if focused is .Some(window) { window_id(window) } else { 0 }
     let ready = current == jump.id
-    if ready && jump.step == .Raise && (place ?? NOWHERE).here {
+    if ready && jump.step == .Raise && place.here {
         // Another app can take focus just after the Space appears.
         if front == pid && jump.settled != 0.0 {
-            if time >= jump.settled { end_jump(mut state) }
+            if time >= jump.settled { end_jump(mut state, .Arrived) }
             return
         }
         if front != pid && focused is .Some(window) { raise_window(jump.application, window) }
@@ -321,8 +362,7 @@ priv fn continue_jump(mut state: App) needs { Mac, Private } {
     } else {
         if front == pid { change_key(pid, jump.id, true) }
         if !make_key(pid, jump.id) {
-            let _ = Mac.activate_app(jump.application, 0)
-            end_jump(mut state)
+            give_up(mut state, jump, .Refused)
             return
         }
         state.jump = .Some(Jump { step: .Resign, retry: time + 0.6, ..jump })

@@ -161,7 +161,11 @@ priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here
 
 // Follows keyboard focus in the frontmost app. Only one app is watched at a time.
 @derive(Copy)
-priv struct Watch { pid: i32 = 0, observer: u64 = 0 }
+priv struct Watch {
+    pid: i32 = 0, observer: u64 = 0
+    // The app didn't answer when its focus changed.
+    missed: bool = false
+}
 
 @c_fn("siphon_focus_changed")
 pub fn focus_changed(_observer: u64, _element: u64, _name: u64, context: u64) {
@@ -176,6 +180,8 @@ priv fn note_focus(mut state: App) needs { Mac, Private } {
     if state.watch.pid == 0 { return }
     let owner = Mac.later(Mac.ax_app(state.watch.pid))
     let _ = Mac.timeout(owner, 0.08)
+    state.watch.missed = hidden_state(owner).is_none()
+    if state.watch.missed { return }
     if focused_window(owner) is .Some(window) { remember(mut state.recent, window) }
 }
 
@@ -190,7 +196,10 @@ priv fn unfollow(mut state: App) needs { Mac } {
 priv fn follow(mut state: App) needs { Mac, Private } {
     let .Some(front) = Mac.frontmost(workspace()) else { return }
     let pid = Mac.pid(front)
-    if state.trusted && pid == state.watch.pid { return }
+    if state.trusted && pid == state.watch.pid {
+        if state.watch.missed { note_focus(mut state) }
+        return
+    }
     unfollow(mut state)
     if !state.trusted || Mac.equal(front, Mac.current(Mac.class_named(c"NSRunningApplication"))) { return }
     let observer: u64 = 0

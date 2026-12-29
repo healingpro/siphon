@@ -29,6 +29,7 @@ priv struct App {
     worker: Obj
     recent: Vec<Focus> = []
     jump: Option<Jump> = .None
+    jump_end: JumpEnd = .Arrived
     watch: Watch = Watch {}
     preview: Option<Preview> = .None
     highlight: Option<u64> = .None
@@ -58,7 +59,7 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
     } else if selector == Mac.sel(c"applicationWillTerminate:") {
         dismiss(mut state)
-        end_jump(mut state)
+        end_jump(mut state, .Replaced)
         unfollow(mut state)
     } else if selector == Mac.sel(c"showSettings:") {
         show_settings(mut state)
