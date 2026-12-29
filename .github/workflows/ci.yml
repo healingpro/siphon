@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [windows, dock-bottom, dock-left, dock-right]
+        check: [repeat-1, repeat-2, repeat-3, repeat-4] # Temporary
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -48,7 +48,6 @@ jobs:
 
       # Without a second desktop, the Space tests skip themselves.
       - name: Add a second desktop
-        if: matrix.check == 'windows'
         run: |
           open -a "Mission Control"
           sleep 3
@@ -64,6 +63,16 @@ jobs:
           return "Desktops: " & total
           APPLESCRIPT
           sleep 2
+
+      # Temporary: find out how often a click between desktops fails.
+      - name: Repeat the Space clicks
+        run: |
+          failed=0
+          for i in 1 2 3 4 5 6; do
+            echo "== round $i"
+            make test-spaces 2>&1 | tee -a repeat.log || { failed=1; screencapture -x "round-$i.png"; }
+          done
+          exit $failed
 
       - name: Test windows, settings and Spaces
         if: matrix.check == 'windows'

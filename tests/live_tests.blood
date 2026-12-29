@@ -200,7 +200,7 @@ priv fn pump_events(seconds: f64) needs { Mac } {
 }
 
 // Click a preview the way a user does, then wait for its window to arrive.
-priv fn click_through(token: u64, target: Target, title: str) -> bool needs { Mac, Private, objc.BlockSys } {
+priv fn click_through(token: u64, target: Target, title: str) -> bool needs { std.sys.Stdio, Mac, Private, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         show_preview(mut state, target)
@@ -212,21 +212,32 @@ priv fn click_through(token: u64, target: Target, title: str) -> bool needs { Ma
         }
         .None
     }
-    let .Some(found) = button else { return false }
+    let .Some(found) = button else {
+        std.sys.Stdio.eprintln("No preview of $title")
+        return false
+    }
     let id = std.hot.with_box<App, u32>(token) { state =>
         let .Some(preview) = state.preview else { return 0 }
         preview.tiles[Mac.get_tag(found).to_u64()].id
     }
+    let pid = Mac.pid(target.application)
+    let trace: Vec<str> = ["Click on $title (window $id of $pid, front ${front_pid()}) didn't arrive:"]
+    let start = now()
     Mac.click(found, 0)
-    let owner = Mac.later(Mac.ax_app(Mac.pid(target.application)))
+    let owner = Mac.later(Mac.ax_app(pid))
     for _ in 0..60 {
         pump(0.05)
         std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
-        let moving = std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }
-        if moving { continue }
+        let step = std.hot.with_box<App, str>(token) { state =>
+            if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
         let focused = if focused_window(owner) is .Some(window) { window_id(window) } else { 0 }
-        if (find_window(id) ?? NOWHERE).here && focused == id && Mac.active(target.application) { return true }
+        let here = (find_window(id) ?? NOWHERE).here
+        if step == "done" && here && focused == id && Mac.active(target.application) { return true }
+        let line = "  $step focused=$focused here=$here front=${front_pid()} hidden=${std.text.show(hidden_state(owner))}"
+        trace.push("${((now() - start) * 1000.0).round()} ms $line")
     }
+    for line in trace { std.sys.Stdio.eprintln(line) }
     false
 }
 
@@ -400,11 +411,12 @@ test "live Dock previews switch Spaces" {
         }
         let _ = Mac.activate_app(home, 0)
         pump(0.5)
+        for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
+        std.sys.Stdio.eprintln("Clicks arrived: ${std.text.show(arrived)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
         assert arrived == [true, true, true, true]
         assert tracked == [true, true, true, true]
         if Mac.recording() { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
-        for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
         assert failed.is_empty()
         std.sys.Stdio.eprintln("Full-screen, minimized and hidden windows were reached across Spaces")
     } }
