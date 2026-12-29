@@ -1,4 +1,4 @@
-# Siphon roadmap
+# siphon roadmap
 
 See `AGENTS.md` for the app description, working rules and scope.
 
@@ -23,11 +23,11 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 ## Phase 1: Settings and app lifecycle
 
-**Goal:** a place to configure Siphon, used by every later phase.
+**Goal:** a place to configure siphon, used by every later phase.
 
 - [ ] **Settings window:** native, with searchable categories.
 - [ ] **Launch at login:** user can turn it on or off.
-- [ ] **Hide menu bar icon:** launching Siphon again reopens settings.
+- [ ] **Hide menu bar icon:** launching siphon again reopens settings.
 
 **Done when:** settings survive a relaunch, and settings stay reachable with the menu bar icon hidden.
 
@@ -139,7 +139,7 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 ## Phase 10: Automation
 
-**Goal:** script Siphon from outside.
+**Goal:** script siphon from outside.
 
 - [ ] **AppleScript control:** open and control previews and the window switcher.
 
