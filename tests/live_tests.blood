@@ -176,7 +176,11 @@ test "live Dock crossings" {
             return
         }
         assert Mac.window_number(held.panel) == second
-        move_pointer(center(screen), 1.1)
+        // A wide grid can cover screen center. The top margin stays clear
+        // on every Dock edge, even when the panel fills the visible area.
+        let panel_frame = Mac.frame(held.panel)
+        move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 1.1)
+        assert !inside(mouse(), panel_frame) && !inside(mouse(), held.gap)
         assert live_panel(token).is_none()
         assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
         if auto_hide { assert !inside(center(bounds(first)), screen) }

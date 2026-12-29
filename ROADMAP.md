@@ -79,7 +79,7 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 - [x] **Thumbnail size:** adjustable.
 - [x] **Aspect ratios:** previews keep each window's natural proportions.
-- [ ] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
+- [x] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
 - [x] **Background styles:** frosted and transparent options.
 - [x] **Titles:** adjustable visibility, size and truncation.
 - [x] **App header:** app name and icon can be shown or hidden.
@@ -87,7 +87,7 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **CI task:** alongside the Liquid Glass work, add a second job to `.github/workflows/ci.yml` that runs the same checks on `macos-26`. Keep the `macos-15` job.
 
-**Verification:** the macOS 15 and 26 CI jobs are configured. The app built with the macOS 26.5 and 27.3 SDKs. The native Clear style, Settings preview and Dock panels passed local checks on macOS 27.4. Both CI runs are pending, including verification on macOS 26 itself.
+**Verification:** CI confirmed that Liquid Glass is available on macOS 26 and hidden on macOS 15. Panel appearance, live capture and relaunch checks passed on both versions. Phase 5 remains open until the full Dock matrix passes.
 
 **Done when:** each setting applies correctly on every Dock edge and survives a relaunch, and both CI jobs pass.
 
