@@ -1,6 +1,10 @@
+<!--
+Use a conventional commit title in plain language, such as "fix(web): new threads no longer spike CPU".
+-->
+
 ## Summary
 
-<!-- Show the change with a small diagram, tree or diff. -->
+<!-- Show the change with a diagram, tree or diff-sketch. -->
 
 ## Evidence
 
