@@ -29,7 +29,7 @@ Package {
             "setMinimumFrameInterval:", "setQueueDepth:", "initWithFilter:configuration:delegate:",
             "addStreamOutput:type:sampleHandlerQueue:error:", "removeStreamOutput:type:error:",
             "updateConfiguration:completionHandler:", "startCaptureWithCompletionHandler:", "stopCaptureWithCompletionHandler:",
-            "siphon_sample", "siphon_stopped", "CMSampleBufferGetSampleAttachmentsArray",
+            "siphon_sample", "siphon_test_sample", "siphon_stopped", "CMSampleBufferGetSampleAttachmentsArray",
             "CMSampleBufferGetImageBuffer", "VTCreateCGImageFromCVPixelBuffer", "setCountLimit:",
             "removeAllObjects", "setIgnoresMouseEvents:", "ignoresMouseEvents", "keyWindow",
             "TIFFRepresentation", "imageRepWithData:", "colorAtX:y:", "redComponent", "center",

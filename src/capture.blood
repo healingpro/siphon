@@ -223,26 +223,34 @@ priv fn receive(mut state: App, stream: Obj, image: Obj) needs { Mac } {
     state.preview = .Some(move preview)
 }
 
-// SCStream delivers on the main dispatch queue. Convert only complete
-// frames, and never retain the sample buffer past the callback.
+// A static window may have no updates after the first frame. ScreenCaptureKit
+// identifies image-bearing samples as Started (4) or Complete (0).
+priv fn image_status(status: i64) -> bool { status == 0 || status == 4 }
+
+priv fn sample_status(buffer: u64) -> Option<i64> needs { Mac, std.Unsafe } {
+    let .Some(info) = Mac.attachments(buffer, false) else { return .None }
+    let address = symbol(c"SCStreamFrameInfoStatus")
+    if address == 0 || Mac.count(info) == 0 { return .None }
+    let status = std.ffi.Ptr.from_raw<u64>(address).read()
+    let .Some(value) = Mac.get(Mac.at(info, 0), Obj { raw: status }) else { return .None }
+    .Some(Mac.integer(value))
+}
+
+// SCStream delivers on the main dispatch queue. Never retain the sample
+// buffer past the callback.
 @c_fn("siphon_sample")
 pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     provide { Mac, std.Unsafe, objc.BlockSys } {
         if kind != 0 || buffer == 0 { return }
         let pool = Mac.pool()
         defer Mac.drain(pool)
-        let .Some(info) = Mac.attachments(buffer, false) else { return }
-        let address = symbol(c"SCStreamFrameInfoStatus")
-        if address == 0 || Mac.count(info) == 0 { return }
-        let status = std.ffi.Ptr.from_raw<u64>(address).read()
-        let .Some(value) = Mac.get(Mac.at(info, 0), Obj { raw: status }) else { return }
-        let frame_status = Mac.integer(value)
+        let .Some(frame_status) = sample_status(buffer) else { return }
         if frame_status == 2 { // Blank
             let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => unavailable(mut state, stream, false) }
         } else if frame_status == 5 { // Stopped
             report_failure(key(delegate), stream)
         }
-        if frame_status != 0 { return }
+        if !image_status(frame_status) { return }
         let pixels = Mac.pixels(buffer)
         if pixels == 0 { return }
         let raw: u64 = 0
@@ -254,11 +262,14 @@ pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     }
 }
 
-priv fn thumbnail_scale(w: f64, h: f64, quality: i64) -> f64 {
-    quality.to_f64() * std.f64.min(216.0 / w, 128.0 / h)
+priv fn thumbnail_scale(w: f64, h: f64, quality: i64, native: f64) -> f64 {
+    let fit = quality.to_f64() * std.f64.min(216.0 / w, 128.0 / h)
+    std.f64.min(native, fit)
 }
 
-priv fn stream_config(frame: Rect, scale: f64) -> Obj needs { Mac } {
+priv fn stream_config(frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac } {
+    let native = std.f64.max(1.0, Mac.pixel_scale(filter).to_f64())
+    let scale = if full { native } else { thumbnail_scale(frame.w, frame.h, quality(), native) }
     let config = create(c"SCStreamConfiguration")
     Mac.fit(config, true)
     Mac.width(config, std.num.max(2, (frame.w * scale).round().to_u64()))
@@ -274,12 +285,9 @@ priv fn stream_config(frame: Rect, scale: f64) -> Obj needs { Mac } {
 priv fn resize_stream(stream: Obj, window: Obj, full: bool) needs { Mac } {
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
-    let scale = if full {
-        let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
-        defer Mac.release(filter)
-        std.f64.max(1.0, Mac.pixel_scale(filter).to_f64())
-    } else { thumbnail_scale(frame.w, frame.h, quality()) }
-    let config = stream_config(frame, scale)
+    let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
+    defer Mac.release(filter)
+    let config = stream_config(frame, filter, full)
     Mac.configure(stream, config, 0)
     Mac.release(config)
 }
@@ -290,7 +298,7 @@ priv fn start_stream(delegate: Obj, group: Obj, window: Obj) -> Option<Obj> need
     if frame.w <= 0.0 || frame.h <= 0.0 || queue == 0 { return .None }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
-    let config = stream_config(frame, thumbnail_scale(frame.w, frame.h, quality()))
+    let config = stream_config(frame, filter, false)
     defer Mac.release(config)
     let .Some(stream) = Mac.init_stream(Mac.alloc(Mac.class_named(c"SCStream")), filter, config, delegate) else { return .None }
     if !Mac.add_output(stream, delegate, 0, queue, 0) {
@@ -408,7 +416,7 @@ priv fn distant_thumbnail(raw: u64, quality: i64) -> u64 needs { Mac } {
     let w = Mac.pixel_width(raw).to_f64()
     let h = Mac.pixel_height(raw).to_f64()
     if w == 0.0 || h == 0.0 { return 0 }
-    let scale = thumbnail_scale(w, h, quality)
+    let scale = thumbnail_scale(w, h, quality, 1.0)
     if scale >= 1.0 { return Mac.cf_retain(raw) }
     let width = std.num.max(1, (w * scale).round().to_u64())
     let height = std.num.max(1, (h * scale).round().to_u64())

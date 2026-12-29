@@ -128,6 +128,10 @@ pub fn reopen(delegate: Obj, _sel: u64, _app: Obj, _visible: bool) -> bool {
 }
 
 priv fn new_delegate() -> Obj needs { Mac } {
+    delegate_with_output(Mac.sample_handler())
+}
+
+priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> ()>) -> Obj needs { Mac } {
     register_grid()
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
@@ -140,7 +144,7 @@ priv fn new_delegate() -> Obj needs { Mac } {
         let _ = Mac.method(cls, Mac.sel(name), Mac.handler().raw(), c"v@:@")
     }
     let _ = Mac.method(cls, Mac.sel(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.reopen().raw(), c"B@:@B")
-    let _ = Mac.method(cls, Mac.sel(c"stream:didOutputSampleBuffer:ofType:"), Mac.sample_handler().raw(), c"v@:@^{opaqueCMSampleBuffer=}q")
+    let _ = Mac.method(cls, Mac.sel(c"stream:didOutputSampleBuffer:ofType:"), output.raw(), c"v@:@^{opaqueCMSampleBuffer=}q")
     let _ = Mac.method(cls, Mac.sel(c"stream:didStopWithError:"), Mac.stop_handler().raw(), c"v@:@@")
     Mac.register(cls)
     let delegate = Mac.new(cls)

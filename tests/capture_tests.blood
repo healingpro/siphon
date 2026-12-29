@@ -1,11 +1,39 @@
 namespace siphon
 
+test "screen capture accepts initial and updated frames only" {
+    assert image_status(4) && image_status(0)
+    assert !image_status(1) && !image_status(2) && !image_status(3) && !image_status(5)
+}
+
+test "thumbnail capture stays within the window's native pixel size" {
+    assert thumbnail_scale(320.0, 228.0, 2, 1.0) == 1.0
+    assert thumbnail_scale(320.0, 228.0, 2, 2.0) == 256.0 / 228.0
+    assert thumbnail_scale(640.0, 250.0, 2, 1.0) == 432.0 / 640.0
+    assert thumbnail_scale(100.0, 60.0, 3, 2.0) == 2.0
+}
+
 priv extern service Bitmap {
     @objc("backingScaleFactor") fn backing_scale(obj: Obj) -> f64
     @objc("TIFFRepresentation") fn tiff(obj: Obj) -> Obj
     @objc("imageRepWithData:") fn decode(obj: Obj, data: Obj) -> Obj
     @objc("colorAtX:y:") fn pixel(obj: Obj, x: i64, y: i64) -> Obj
     @objc("redComponent") fn red(obj: Obj) -> f64
+    @c_symbol("siphon_test_sample") fn test_output() -> std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> ()>
+}
+
+// Keep the first delivery available for timeout diagnostics without retaining
+// the sample or recording any captured content.
+@c_fn("siphon_test_sample")
+pub fn test_sample(delegate: Obj, cmd: u64, stream: Obj, buffer: u64, kind: i64) {
+    provide { Mac, std.Unsafe } {
+        let key = Mac.sel(c"siphonFirstSample")
+        if kind == 0 && buffer != 0 && Mac.associated(stream, key).is_none() {
+            let status = sample_status(buffer) ?? -1
+            Mac.associate(stream, key, ns("$status"), 1)
+            Mac.associate(stream, Mac.sel(c"siphonFirstPixels"), flag(Mac.pixels(buffer) != 0), 1)
+        }
+    }
+    sample(delegate, cmd, stream, buffer, kind)
 }
 
 // Paint the content itself so the test samples a known color regardless
@@ -46,6 +74,12 @@ priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, 
                 Mac.associated(stream, Mac.sel(c"siphonStarted")).is_some()
             } else { false }
             std.sys.Stdio.eprintln("Window ${tile.id} source=${tile.source.is_some()} stream=${tile.stream.is_some()} started=$started captured=${tile.captured} waiting=${tile.first_frame_deadline > 0.0}")
+            if tile.stream is .Some(stream) {
+                if Mac.associated(stream, Mac.sel(c"siphonFirstSample")) is .Some(info) {
+                    let pixels = Mac.associated(stream, Mac.sel(c"siphonFirstPixels")) ?? flag(false)
+                    std.sys.Stdio.eprintln("First sample status=${Mac.integer(info)} pixels=${Mac.boolean(pixels)}")
+                } else { std.sys.Stdio.eprintln("No screen samples delivered") }
+            }
             if tile.captured && Mac.get_image(tile.image) is .Some(img) {
                 let size = Mac.image_size(img)
                 std.sys.Stdio.eprintln("Frame ${size.x} x ${size.y}, center red=${center_red(img)}")
@@ -74,7 +108,7 @@ test "AppKit capture follows window identity and releases streams" {
         }
         for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
         defer Mac.remove_key(defaults(), ns("keepAliveSeconds"))
-        let delegate = new_delegate()
+        let delegate = delegate_with_output(Bitmap.test_output())
         defer Mac.release(delegate)
         let token = key(delegate)
         let screen = Mac.at(screens(), 0)
