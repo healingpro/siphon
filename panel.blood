@@ -181,7 +181,11 @@ priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
         let picture = if saved.is_some() { saved } else { icon }
         tiles.push(move tile(delegate, grid, windows[i], picture, saved.is_some(), i, geometry))
     }
-    (glass, scroll, grid, move tiles)
+    // A visual effect view used directly as the panel's content cuts a
+    // rectangular hole in the shadow around its transparent corners.
+    let content = view(c"NSView", rect(0.0, 0.0, w, h))
+    Mac.add(content, glass)
+    (content, scroll, grid, move tiles)
 }
 
 priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: Layout) -> Preview needs { Mac } {
@@ -196,8 +200,8 @@ priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: L
     Mac.background(panel, Mac.clear(Mac.class_named(c"NSColor")).raw)
     Mac.shadow(panel, true)
     let empty: Vec<Tile> = []
-    let (glass, scroll, _grid, tiles) = build_content(delegate, application, windows, geometry, empty)
-    Mac.content(panel, glass)
+    let (content, scroll, _grid, tiles) = build_content(delegate, application, windows, geometry, empty)
+    Mac.content(panel, content)
     Mac.show(panel)
     Preview { panel, scroll, application, gap: geometry.gap, tiles }
 }
@@ -212,9 +216,9 @@ priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
 priv fn update_panel(delegate: Obj, move preview: Preview, windows: Vec<Window>,
                      geometry: Layout, scroll_y: f64) -> Preview needs { Mac } {
     // Build the new views first so preserved thumbnails are retained before replacing the old content view.
-    let (glass, scroll, grid, tiles) = build_content(delegate, preview.application, windows, geometry, preview.tiles)
+    let (content, scroll, grid, tiles) = build_content(delegate, preview.application, windows, geometry, preview.tiles)
     Mac.set_window_frame(preview.panel, move geometry.frame, false)
-    Mac.content(preview.panel, glass)
+    Mac.content(preview.panel, content)
     if scroll_y > 0.0 { Mac.scroll_point(grid, move Point { x: 0.0, y: scroll_y }) }
     Mac.invalidate_shadow(preview.panel)
     release_tiles(preview.tiles)
