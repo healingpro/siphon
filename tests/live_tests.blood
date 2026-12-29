@@ -153,10 +153,7 @@ test "live Dock crossings" {
         // Magnification follows the real pointer as it re-enters. Aim for
         // the second item's resting position along the Dock's axis.
         let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
-        let switching = now()
         move_pointer(point, 0.2)
-        let switched_hover = std.hot.with_box<App, Hover>(token) { s => s.hover }
-        std.sys.Stdio.eprintln("Switch at $switching end=${now()} candidate=${switched_hover.candidate} probe=${switched_hover.probe} last=${std.text.show(switched_hover.last)} mouse=${std.text.show(mouse())}")
         let .Some(switched) = live_panel(token) else {
             assert false
             return
@@ -182,32 +179,8 @@ test "live Dock crossings" {
         // A wide grid can cover screen center. The top margin stays clear
         // on every Dock edge, even when the panel fills the visible area.
         let panel_frame = Mac.frame(held.panel)
-        let posted = now()
-        let deadline = posted + 1.1
-        let sampled = posted
-        let outside_ms: f64 = -1.0
-        let longest = 0.0
-        let gap_start = posted
-        move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 0.0)
-        // Sample independently of the hover timer, keeping the original deadline.
-        while sampled < deadline {
-            pump(std.f64.min(0.02, deadline - sampled))
-            let t = now()
-            if t - sampled > longest { longest = t - sampled; gap_start = sampled }
-            sampled = t
-            let p = mouse()
-            if outside_ms < 0.0 && !inside(p, panel_frame) && !inside(p, held.gap) {
-                outside_ms = ((t - posted) * 1000.0).round()
-            }
-        }
-        let pointer = mouse()
-        let h = std.hot.with_box<App, Hover>(token) { state => state.hover }
-        // Dismissal starts when the timer observes the exit, after the event was posted.
-        let since = ((h.since - posted) * 1000.0).round()
-        let probe = if h.probe < 0.0 { -1.0 } else { ((h.probe - posted) * 1000.0).round() }
-        std.sys.Stdio.eprintln("Exit at $posted (ms from post): outside=$outside_ms longest_gap=${(longest * 1000.0).round()} at=${((gap_start - posted) * 1000.0).round()} end=${((sampled - posted) * 1000.0).round()}")
-        std.sys.Stdio.eprintln("Hover: candidate=${h.candidate} since=$since probe=$probe last=${std.text.show(h.last)} mouse=${std.text.show(pointer)}")
-        assert !inside(pointer, panel_frame) && !inside(pointer, held.gap)
+        move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 1.1)
+        assert !inside(mouse(), panel_frame) && !inside(mouse(), held.gap)
         assert live_panel(token).is_none()
         assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
         if auto_hide { assert !inside(center(bounds(first)), screen) }
@@ -578,8 +551,7 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
         move_pointer(away_cg, 0.05)
         send_signal(pid, SIGSTOP)
         defer send_signal(pid, SIGCONT)
-        let opening = step_icon(token, target, icon_pt)
-        let with_panel = 0.0
+        let slowest = step_icon(token, target, icon_pt)
         let initial = live_panel(token)
         let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
         if initial is .Some(p) {
@@ -588,14 +560,14 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
         let stop_until = now() + 3.1
         while now() < stop_until {
             pump(0.05)
-            with_panel = std.f64.max(with_panel, step_live(token))
+            slowest = std.f64.max(slowest, step_live(token))
         }
         send_signal(pid, SIGCONT)
         // Once the retry limit expires, recovering later must not keep retrying on its own.
         let quiet_until = now() + 0.7
         while now() < quiet_until {
             pump(0.05)
-            with_panel = std.f64.max(with_panel, step_live(token))
+            slowest = std.f64.max(slowest, step_live(token))
         }
         let after_a = live_panel(token)
         let stopped_a = if after_a is .Some(p) { p.tiles.len() == 1 && Mac.window_number(p.panel) == panel_id } else { false }
@@ -604,21 +576,19 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
         reset_hover(token)
         move_pointer(away_cg, 0.05)
         send_signal(pid, SIGSTOP)
-        let without_panel = step_icon(token, target, icon_pt)
+        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
         let stop_until_b = now() + 3.1
         while now() < stop_until_b {
             pump(0.05)
-            without_panel = std.f64.max(without_panel, step_icon(token, target, icon_pt))
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
         }
         send_signal(pid, SIGCONT)
         let quiet_until_b = now() + 0.7
         while now() < quiet_until_b {
             pump(0.05)
-            without_panel = std.f64.max(without_panel, step_icon(token, target, icon_pt))
+            slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
         }
         let stopped_b = live_panel(token).is_none()
-        let slowest = std.f64.max(opening, std.f64.max(with_panel, without_panel))
-        std.sys.Stdio.eprintln("Frozen steps (ms): open=${(opening * 1000.0).round()} with_panel=${(with_panel * 1000.0).round()} no_panel=${(without_panel * 1000.0).round()}")
         std.sys.Stdio.eprintln("Frozen hover throughout: panel_stopped=$stopped_a empty_stopped=$stopped_b slowest=${(slowest * 1000.0).round()} ms")
         if !stopped_a || !stopped_b || slowest > 0.4 {
             failed.push("frozen hover that never recovers")

@@ -175,13 +175,27 @@ priv fn unavailable(mut state: App, stream: Obj, ended: bool) needs { Mac, objc.
     state.preview = .Some(move preview)
 }
 
-// Start and failure callbacks may run on a framework queue. Retain the
-// stream until the main queue has compared its identity with the live set.
-priv fn report_failure(token: u64, stream: Obj) needs { Mac, objc.BlockSys } {
+@derive(Copy)
+priv enum StreamUpdate { Frame(u64), Blank, Stopped }
+
+// Transfer ownership of the CGImage to the main queue. Keep the stream's
+// identity alive until receive/unavailable has checked the current tiles.
+priv fn deliver(token: u64, stream: Obj, update: StreamUpdate) needs { Mac, objc.BlockSys } {
     let kept = Mac.retain(stream)
     let task = Mac.task() {
         defer Mac.release(kept)
-        let _ = std.hot.try_with_box_mut<App, ()>(token) { state => unavailable(mut state, kept, true) }
+        defer { if update is .Frame(raw) { Mac.cf_release(raw) } }
+        let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
+            match update {
+                .Frame(raw) => {
+                    let image = frame_image(raw)
+                    defer Mac.release(image)
+                    receive(mut state, kept, image)
+                }
+                .Blank => unavailable(mut state, kept, false)
+                .Stopped => unavailable(mut state, kept, true)
+            }
+        }
     }
     Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
     objc.release(move task)
@@ -189,7 +203,7 @@ priv fn report_failure(token: u64, stream: Obj) needs { Mac, objc.BlockSys } {
 
 @c_fn("siphon_stopped")
 pub fn stopped(delegate: Obj, _cmd: u64, stream: Obj, _error: u64) {
-    provide { Mac, objc.BlockSys } { report_failure(key(delegate), stream) }
+    provide { Mac, objc.BlockSys } { deliver(key(delegate), stream, .Stopped) }
 }
 
 priv fn frame_image(raw: u64) -> Obj needs { Mac } {
@@ -243,48 +257,30 @@ priv fn sample_status(buffer: u64) -> Option<i64> needs { Mac, std.Unsafe } {
     .Some(Mac.integer(value))
 }
 
-// SCStream delivers on the main dispatch queue. Never retain the sample
-// buffer past the callback.
+// Each stream has a serial queue. Never touch AppKit or App state here.
 @c_fn("siphon_sample")
 pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     provide { Mac, std.Unsafe, objc.BlockSys } {
         if kind != 0 || buffer == 0 { return }
-        let began = now()
-        defer {
-            if now() - began > 0.015 { let _ = dbg("Sample at $began took ${((now() - began) * 1000.0).round()} ms") }
-        }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let .Some(frame_status) = sample_status(buffer) else { return }
-        if frame_status == 2 { // Blank
-            let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state => unavailable(mut state, stream, false) }
-        } else if frame_status == 5 { // Stopped
-            report_failure(key(delegate), stream)
-        }
+        if frame_status == 2 { deliver(key(delegate), stream, .Blank) }
+        else if frame_status == 5 { deliver(key(delegate), stream, .Stopped) }
         if !image_status(frame_status) { return }
         let pixels = Mac.pixels(buffer)
         if pixels == 0 { return }
         let raw: u64 = 0
         if Mac.make_image(pixels, 0, mut raw) != 0 || raw == 0 { return }
         defer Mac.cf_release(raw)
-        let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
-            // VideoToolbox can retain a stream buffer for the CGImage's lifetime.
-            // Detach cacheable thumbnails so old views cannot exhaust the queue.
-            let w = Mac.pixel_width(raw)
-            let h = Mac.pixel_height(raw)
-            let owned = if fits_cache(state.style.size, w.to_f64(), h.to_f64()) {
-                let copying = now()
-                defer {
-                    if now() - copying > 0.01 { let _ = dbg("Bitmap at $copying took ${((now() - copying) * 1000.0).round()} ms") }
-                }
-                copy_bitmap(raw, w, h)
-            } else { Mac.cf_retain(raw) }
-            if owned == 0 { return }
-            defer Mac.cf_release(owned)
-            let image = frame_image(owned)
-            defer Mac.release(image)
-            receive(mut state, stream, image)
-        }
+        // Detach every potentially cacheable thumbnail from the stream's
+        // buffer pool. Larger full-size peeks never enter the cache.
+        let w = Mac.pixel_width(raw)
+        let h = Mac.pixel_height(raw)
+        let owned = if fits_cache(thumbnail_size(MAX_THUMBNAIL), w.to_f64(), h.to_f64()) {
+            copy_bitmap(raw, w, h)
+        } else { Mac.cf_retain(raw) }
+        if owned != 0 { deliver(key(delegate), stream, .Frame(owned)) }
     }
 }
 
@@ -317,22 +313,21 @@ priv fn stream_config(size: ThumbnailSize, frame: Rect, filter: Obj, full: bool)
 
 // Reconfigure the existing stream so a peek needs no second capture session.
 priv fn resize_stream(size: ThumbnailSize, stream: Obj, window: Obj, full: bool) needs { Mac } {
-    let began = now()
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
     let config = stream_config(size, frame, filter, full)
-    let prepared = now()
     Mac.configure(stream, config, 0)
-    let _ = dbg("Resize at $began full=$full prepare=${((prepared - began) * 1000.0).round()} configure=${((now() - prepared) * 1000.0).round()} ms")
     Mac.release(config)
 }
 
 priv fn start_stream(state: App, window: Obj) -> Option<Obj> needs { Mac, objc.BlockSys } {
     let frame = Mac.frame(window)
-    let queue = symbol(c"_dispatch_main_q")
-    if frame.w <= 0.0 || frame.h <= 0.0 || queue == 0 { return .None }
+    if frame.w <= 0.0 || frame.h <= 0.0 { return .None }
+    let queue = Mac.serial_queue(c"siphon.frames", 0)
+    if queue == 0 { return .None }
+    defer Mac.release_queue(queue)
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
     let config = stream_config(state.style.size, frame, filter, false)

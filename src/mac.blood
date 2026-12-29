@@ -284,6 +284,8 @@ priv extern service Mac {
     @objc("startCaptureWithCompletionHandler:") fn start_stream(obj: Obj, block: objc.OnceBlock<fn(u64) -> ()>)
     @objc("updateConfiguration:completionHandler:") fn configure(obj: Obj, config: Obj, block: u64)
     @objc("stopCaptureWithCompletionHandler:") fn stop_stream(obj: Obj, block: objc.OnceBlock<fn(u64) -> ()>)
+    fn serial_queue(label: std.ffi.CStr, attributes: u64) -> u64 = "dispatch_queue_create"
+    fn release_queue(queue: u64) = "dispatch_release"
     fn group_create() -> Obj = "dispatch_group_create"
     fn group_enter(group: Obj) = "dispatch_group_enter"
     fn group_leave(group: Obj) = "dispatch_group_leave"

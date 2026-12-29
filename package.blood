@@ -46,6 +46,7 @@ Package {
             "convertPointFromScreen:", "count", "currentAppleEvent", "currentApplication", "currentEvent",
             "currentRunLoop", "dateWithTimeIntervalSinceNow:", "defaultManager", "documentVisibleRect",
             "dictionaryWithObject:forKey:", "displayNameAtPath:", "dlsym", "doubleValue",
+            "dispatch_queue_create", "dispatch_release", "isMainThread",
             "dispatch_group_create", "dispatch_group_enter", "dispatch_group_leave", "dispatch_group_wait",
             "enumCodeValue", "eventID", "frame", "frontmostApplication",
             "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:",
