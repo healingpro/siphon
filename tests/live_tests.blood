@@ -414,7 +414,7 @@ test "live Dock previews switch Spaces" {
         let steps: Vec<str> = ["siphon far", "siphon near", "siphon far", "siphon near"]
         // Temporary: repeat the basic clicks.
         let soak = std.sys.Env.var("SIPHON_PROBE") == .Some("soak")
-        if soak { for _ in 0..8 { for title in ["siphon far", "siphon near"] { steps.push(title) } } }
+        if soak { for _ in 0..8 { for title in ["siphon far", "siphon near"] { steps.push(title.clone()) } } }
         let arrived: Vec<bool> = []
         let tracked: Vec<bool> = []
         std.hot.with_box_mut<App, ()>(token) { state =>
