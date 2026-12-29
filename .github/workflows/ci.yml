@@ -19,3 +19,69 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build
+
+  # Runs on a real macOS 15 desktop. The runner image already allows
+  # Accessibility and Screen Recording.
+  graphical:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        # Unlike the default shell, this one fails when any command in a pipe fails.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+
+      - name: Open some apps
+        run: |
+          echo siphon > "$RUNNER_TEMP/siphon.txt"
+          open -a TextEdit "$RUNNER_TEMP/siphon.txt"
+          open -a Calculator
+          open .
+          sleep 5
+
+      # Without a second desktop, the Space tests skip themselves.
+      - name: Add a second desktop
+        run: |
+          open -a "Mission Control"
+          sleep 3
+          screencapture -x mission-control.png
+          osascript <<'APPLESCRIPT'
+          tell application "System Events" to tell process "Dock"
+            set spacesBar to group "Spaces Bar" of group 1 of group "Mission Control"
+            click button 1 of spacesBar
+            delay 1
+            set total to count of buttons of list 1 of spacesBar
+            key code 53
+          end tell
+          if total < 2 then error "Mission Control shows " & total & " desktop"
+          return "Desktops: " & total
+          APPLESCRIPT
+          sleep 2
+
+      - name: Graphical tests
+        run: |
+          make test 2>&1 | tee test.log
+
+      - name: Live tests
+        if: ${{ !cancelled() }}
+        run: |
+          make test-live 2>&1 | tee test-live.log
+
+      - name: Require every check to run
+        if: ${{ !cancelled() }}
+        run: |
+          if grep -E "(were|was) skipped" test.log test-live.log; then exit 1; fi
+
+      - name: Capture the screen
+        if: failure()
+        run: screencapture -x screen.png
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: graphical
+          path: |
+            *.png
+            *.log
