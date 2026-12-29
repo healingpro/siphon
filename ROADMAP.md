@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Hovering for 250 ms shows one snapshot per window. Clicking a preview focuses that window. Moving away dismisses the panel after 350 ms. Nothing in the checklists below is complete.
+**Current state.** Hovering for 250 ms shows one snapshot per window. Clicking a preview focuses that window. Moving away dismisses the panel after 350 ms. Phase 1 is complete.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -25,9 +25,9 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** a place to configure siphon, used by every later phase.
 
-- [ ] **Settings window:** native, with searchable categories.
-- [ ] **Launch at login:** user can turn it on or off.
-- [ ] **Hide menu bar icon:** launching siphon again reopens settings.
+- [x] **Settings window:** native, with searchable categories.
+- [x] **Launch at login:** user can turn it on or off.
+- [x] **Hide menu bar icon:** launching siphon again reopens settings.
 
 **Done when:** settings survive a relaunch, and settings stay reachable with the menu bar icon hidden.
 

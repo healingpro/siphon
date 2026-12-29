@@ -1,5 +1,7 @@
 APP = build/siphon.app
 CONTENTS = $(APP)/Contents
+TEST_FLAGS = -fobjc-arc -Wall -Wextra -Werror -framework ServiceManagement -framework AppKit \
+             -framework ApplicationServices -framework ScreenCaptureKit -framework CoreGraphics -framework Foundation
 
 .PHONY: app run test
 app: $(CONTENTS)/MacOS/siphon
@@ -18,5 +20,8 @@ test:
 	blood check
 	blood lint
 	mkdir -p build
-	clang -fobjc-arc -Wall -Wextra -Werror tests/Panel.m -framework AppKit -framework ApplicationServices -framework ScreenCaptureKit -framework CoreGraphics -framework Foundation -o build/panel-tests
+	clang $(TEST_FLAGS) tests/Panel.m native/Settings.m -o build/panel-tests
 	build/panel-tests
+	clang $(TEST_FLAGS) tests/Settings.m -o build/settings-tests
+	build/settings-tests
+	build/settings-tests --relaunch
