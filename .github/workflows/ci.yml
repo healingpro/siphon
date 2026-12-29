@@ -23,8 +23,13 @@ jobs:
   # Runs on a real macOS 15 desktop. The runner image already allows
   # Accessibility and Screen Recording.
   graphical:
+    name: graphical (${{ matrix.check }})
     runs-on: macos-15
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [windows, dock-bottom, dock-left, dock-right]
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -43,10 +48,10 @@ jobs:
 
       # Without a second desktop, the Space tests skip themselves.
       - name: Add a second desktop
+        if: matrix.check == 'windows'
         run: |
           open -a "Mission Control"
           sleep 3
-          screencapture -x mission-control.png
           osascript <<'APPLESCRIPT'
           tell application "System Events" to tell process "Dock"
             set spacesBar to group "Spaces Bar" of group 1 of group "Mission Control"
@@ -60,28 +65,87 @@ jobs:
           APPLESCRIPT
           sleep 2
 
-      - name: Graphical tests
+      - name: Test windows, settings and Spaces
+        if: matrix.check == 'windows'
         run: |
           make test 2>&1 | tee test.log
+          make test-spaces 2>&1 | tee spaces.log
+          if grep -E "(were|was) skipped" test.log spaces.log; then exit 1; fi
 
-      - name: Live tests
-        if: ${{ !cancelled() }}
+      - name: Test with tabs preferred and windows minimizing into their app icon
+        if: ${{ !cancelled() && matrix.check == 'windows' }}
         run: |
-          make test-live 2>&1 | tee test-live.log
+          defaults write -g AppleWindowTabbingMode always
+          defaults write com.apple.dock minimize-to-application -bool true
+          killall Dock
+          sleep 4
+          make test-windows 2>&1 | tee preferences.log
 
-      - name: Require every check to run
-        if: ${{ !cancelled() }}
+      # Stage Manager never minimizes windows, so that check skips itself.
+      - name: Test with Stage Manager
+        if: ${{ !cancelled() && matrix.check == 'windows' }}
         run: |
-          if grep -E "(were|was) skipped" test.log test-live.log; then exit 1; fi
+          defaults write com.apple.WindowManager GloballyEnabled -bool true
+          sleep 4
+          make test-windows test-dock 2>&1 | tee stage-manager.log
+          grep "Stage Manager is on" stage-manager.log
+
+      - name: Test the Dock with and without auto-hide and magnification
+        if: startsWith(matrix.check, 'dock-')
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          failed=0
+          defaults write com.apple.dock orientation "${CHECK#dock-}"
+          defaults write com.apple.dock largesize -float 128
+          for autohide in false true; do
+            for magnification in false true; do
+              echo "== auto-hide $autohide, magnification $magnification"
+              defaults write com.apple.dock autohide -bool $autohide
+              defaults write com.apple.dock magnification -bool $magnification
+              killall Dock
+              sleep 4
+              make test-dock 2>&1 | tee -a dock.log || {
+                failed=1
+                screencapture -x "dock-$autohide-$magnification.png"
+              }
+            done
+          done
+          exit $failed
+
+      # Temporary: does macOS 15 warn about captures when nothing is pre-approved?
+      - name: Probe the capture warning
+        if: ${{ always() && matrix.check == 'windows' }}
+        run: |
+          defaults write com.apple.WindowManager GloballyEnabled -bool false
+          cat > "$RUNNER_TEMP/w.swift" <<'SWIFT'
+          import Cocoa
+          for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as! [[String: Any]] {
+            let b = w[kCGWindowBounds as String] as! [String: Any]
+            print("WIN", w[kCGWindowOwnerName as String] ?? "", w[kCGWindowLayer as String]!, w[kCGWindowName as String] ?? "", b["Width"]!, b["Height"]!)
+          }
+          SWIFT
+          swiftc "$RUNNER_TEMP/w.swift" -o "$RUNNER_TEMP/w"
+          P="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+          defaults read "$P" || true
+          reset() { defaults delete "$P" || true; rm -f "$P"; killall cfprefsd replayd || true; sleep 2; }
+          echo "== before"; "$RUNNER_TEMP/w"
+          reset; make test-dock > /dev/null 2>&1 || true
+          echo "== after ScreenCaptureKit"; "$RUNNER_TEMP/w"; defaults read "$P" || true
+          screencapture -x probe-kit.png
+          killall UserNotificationCenter || true
+          reset; make test-spaces 2>&1 | grep -E "passed|Failed|Clicks|Full-screen" || true
+          echo "== after window server"; "$RUNNER_TEMP/w"; defaults read "$P" || true
+          screencapture -x probe-server.png
 
       - name: Capture the screen
         if: failure()
         run: screencapture -x screen.png
 
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
-          name: graphical
+          name: graphical-${{ matrix.check }}
           path: |
             *.png
             *.log

@@ -237,9 +237,25 @@ priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
     .None
 }
 
+priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Mac, Private } {
+    let none: Vec<Focus> = []
+    for window in list_windows(application, none, true, false) {
+        if Mac.equal(window.title, ns(title)) { return .Some(window.clone()) }
+    }
+    .None
+}
+
+priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private } {
+    if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
+        let _ = Mac.set_attribute(element, ns(name), flag(value))
+    }
+    // Full-screen and minimize animations take about a second.
+    pump(2.0)
+}
+
 // Run beside the next test, as a separate app with a window on two desktops.
 // It ends when the first window closes.
-@timeout(ms: 40000)
+@timeout(ms: 80000)
 test "live Space windows" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { return }
@@ -259,14 +275,14 @@ test "live Space windows" {
         pump_events(0.3)
         let id = number(Mac.window_number(far).to_u64())
         Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
-        for _ in 0..350 {
+        for _ in 0..700 {
             pump_events(0.1)
             if !Mac.visible(near) { break }
         }
     } }
 }
 
-@timeout(ms: 40000)
+@timeout(ms: 80000)
 test "live Dock previews switch Spaces" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, objc.BlockSys } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
@@ -340,6 +356,41 @@ test "live Dock previews switch Spaces" {
             let list = list_windows(application, recent, false, false)
             tracked.push(list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active)
         }
+        let failed: Vec<str> = []
+        // From a full-screen Space and back to it.
+        set_window(application, "siphon near", "AXFullScreen", true)
+        if titled_window(application, "siphon near") is .Some(window) {
+            if window.spot != (Spot { place: .FullScreen, here: true }) { failed.push("full-screen label") }
+        } else { failed.push("full-screen window") }
+        if !click_through(token, target, "siphon far") { failed.push("click from full screen") }
+        pump(0.4)
+        if !click_through(token, target, "siphon near") { failed.push("click to full screen") }
+        pump(0.4)
+        set_window(application, "siphon near", "AXFullScreen", false)
+        // Minimized on the other desktop.
+        if !click_through(token, target, "siphon far") { failed.push("click before minimizing") }
+        pump(0.4)
+        set_window(application, "siphon far", "AXMinimized", true)
+        if !click_through(token, target, "siphon near") { failed.push("click after minimizing") }
+        pump(0.4)
+        if titled_window(application, "siphon far") is .Some(window) {
+            if window.status != .Minimized || window.spot.here { failed.push("minimized status") }
+        } else { failed.push("minimized window") }
+        if !click_through(token, target, "siphon far") { failed.push("click a minimized window") }
+        pump(0.4)
+        // Hidden, with one window on each desktop.
+        let titles = ["siphon near", "siphon far"]
+        for title in titles {
+            let _ = Mac.set_attribute(Mac.later(Mac.ax_app(Mac.pid(application))), ns("AXHidden"), flag(true))
+            let _ = Mac.activate_app(home, 0)
+            pump(1.2)
+            if titled_window(application, title) is .Some(window) {
+                if window.status != .Hidden { failed.push("hidden status of $title") }
+            } else { failed.push("hidden $title") }
+            if !click_through(token, target, title) { failed.push("click hidden $title") }
+            pump(0.4)
+        }
+        if !click_through(token, target, "siphon near") { failed.push("click back") }
         for window in list_windows(application, none, false, true) {
             if !Mac.equal(window.title, ns("siphon near")) { continue }
             if window.element is .Some(element) && ax(element, "AXCloseButton") is .Some(close) {
@@ -352,5 +403,8 @@ test "live Dock previews switch Spaces" {
         assert tracked == [true, true, true, true]
         if Mac.recording() { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
+        for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
+        assert failed.is_empty()
+        std.sys.Stdio.eprintln("Full-screen, minimized and hidden windows were reached across Spaces")
     } }
 }
