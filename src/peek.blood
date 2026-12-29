@@ -8,7 +8,7 @@ priv fn close_peek(mut state: App) needs { Mac } {
     if state.preview is .Some(p) {
         let tile = p.tiles[peek.index]
         if tile.stream is .Some(stream) && tile.source is .Some(source) {
-            resize_stream(stream, source, false)
+            resize_stream(state.style.size, stream, source, false)
         }
     }
     Mac.hide(peek.panel, 0)
@@ -43,7 +43,7 @@ priv fn update_peek(mut state: App, time: f64) needs { Mac } {
     Mac.content(panel, image)
     Mac.show(panel)
     if tile.stream is .Some(stream) && tile.source is .Some(source) {
-        resize_stream(stream, source, true)
+        resize_stream(state.style.size, stream, source, true)
     }
     state.peek = .Some(Peek { panel, image, index })
 }

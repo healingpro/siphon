@@ -140,6 +140,10 @@ priv fn park(mut state: App) needs { Mac, objc.BlockSys } {
 
 priv fn fallback(state: App, mut tile: Tile, application: Obj) needs { Mac } {
     if tile.id != 0 { Mac.remove_key(state.cache, cache_key(application, tile.id)) }
+    if tile.captured {
+        Mac.set_frame(tile.image, move tile.area)
+        Mac.scaling(tile.image, 0)
+    }
     tile.captured = false
     tile.first_frame_deadline = 0.0
     if Mac.icon(application) is .Some(icon) { Mac.image(tile.image, icon) }
@@ -196,7 +200,7 @@ priv fn frame_image(raw: u64) -> Obj needs { Mac } {
 // thumbnails, even after dismissal. Keep the cache bounded to tile sizes.
 priv fn cache_frame(state: App, application: Obj, id: u32, image: Obj) needs { Mac } {
     let size = Mac.image_size(image)
-    if id != 0 && size.x <= 216.0 * 3.0 && size.y <= 128.0 * 3.0 {
+    if id != 0 && size.x <= state.style.size.w * 3.0 && size.y <= state.style.size.h * 3.0 {
         Mac.save(state.cache, image, cache_key(application, id))
     }
 }
@@ -214,8 +218,7 @@ priv fn receive(mut state: App, stream: Obj, image: Obj) needs { Mac } {
     }
     for tile in mut preview.tiles {
         if tile.stream != .Some(stream) { continue }
-        Mac.image(tile.image, image)
-        tile.captured = true
+        show_thumbnail(mut tile, image)
         tile.first_frame_deadline = 0.0
         cache_frame(state, preview.application, tile.id, image)
         break
@@ -262,8 +265,8 @@ pub fn sample(delegate: Obj, _cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     }
 }
 
-priv fn thumbnail_scale(w: f64, h: f64, quality: i64, native: f64) -> f64 {
-    let fit = quality.to_f64() * std.f64.min(216.0 / w, 128.0 / h)
+priv fn thumbnail_scale(size: ThumbnailSize, w: f64, h: f64, quality: i64, native: f64) -> f64 {
+    let fit = quality.to_f64() * std.f64.min(size.w / w, size.h / h)
     std.f64.min(native, fit)
 }
 
@@ -275,9 +278,9 @@ priv fn stream_dimension(points: f64, scale: f64, native: f64) -> u64 {
     std.num.max(2, pixels.round().to_u64())
 }
 
-priv fn stream_config(frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac } {
+priv fn stream_config(size: ThumbnailSize, frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac } {
     let native = std.f64.max(1.0, Mac.pixel_scale(filter).to_f64())
-    let scale = if full { native } else { thumbnail_scale(frame.w, frame.h, quality(), native) }
+    let scale = if full { native } else { thumbnail_scale(size, frame.w, frame.h, quality(), native) }
     let config = create(c"SCStreamConfiguration")
     Mac.fit(config, true)
     Mac.width(config, stream_dimension(frame.w, scale, native))
@@ -290,24 +293,26 @@ priv fn stream_config(frame: Rect, filter: Obj, full: bool) -> Obj needs { Mac }
 }
 
 // Reconfigure the existing stream so a peek needs no second capture session.
-priv fn resize_stream(stream: Obj, window: Obj, full: bool) needs { Mac } {
+priv fn resize_stream(size: ThumbnailSize, stream: Obj, window: Obj, full: bool) needs { Mac } {
     let frame = Mac.frame(window)
     if frame.w <= 0.0 || frame.h <= 0.0 { return }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
-    let config = stream_config(frame, filter, full)
+    let config = stream_config(size, frame, filter, full)
     Mac.configure(stream, config, 0)
     Mac.release(config)
 }
 
-priv fn start_stream(delegate: Obj, group: Obj, window: Obj) -> Option<Obj> needs { Mac, objc.BlockSys } {
+priv fn start_stream(state: App, window: Obj) -> Option<Obj> needs { Mac, objc.BlockSys } {
     let frame = Mac.frame(window)
     let queue = symbol(c"_dispatch_main_q")
     if frame.w <= 0.0 || frame.h <= 0.0 || queue == 0 { return .None }
     let filter = Mac.init_filter(Mac.alloc(Mac.class_named(c"SCContentFilter")), window)
     defer Mac.release(filter)
-    let config = stream_config(frame, filter, false)
+    let config = stream_config(state.style.size, frame, filter, false)
     defer Mac.release(config)
+    let delegate = state.delegate
+    let group = state.captures
     let .Some(stream) = Mac.init_stream(Mac.alloc(Mac.class_named(c"SCStream")), filter, config, delegate) else { return .None }
     if !Mac.add_output(stream, delegate, 0, queue, 0) {
         Mac.release(stream)
@@ -361,7 +366,7 @@ priv fn sync_streams(state: App, mut preview: Preview, time: f64, discovered: bo
             tile.first_frame_deadline = time + 2.5
         }
         let .Some(window) = tile.source else { continue }
-        tile.stream = start_stream(state.delegate, state.captures, window)
+        tile.stream = start_stream(state, window)
         if tile.stream.is_none() { fallback(state, mut tile, preview.application) }
         else if tile.first_frame_deadline == 0.0 { tile.first_frame_deadline = time + 2.5 }
     }
@@ -419,12 +424,12 @@ priv fn capture(token: u64, generation: u64) needs { Mac, objc.BlockSys } {
 
 // Window-server grabs can be several megabytes each. Downsample on the
 // worker before caching, keeping the original only for the hovered peek.
-priv fn distant_thumbnail(raw: u64, quality: i64) -> u64 needs { Mac } {
+priv fn distant_thumbnail(size: ThumbnailSize, raw: u64, quality: i64) -> u64 needs { Mac } {
     if raw == 0 { return 0 }
     let w = Mac.pixel_width(raw).to_f64()
     let h = Mac.pixel_height(raw).to_f64()
     if w == 0.0 || h == 0.0 { return 0 }
-    let scale = thumbnail_scale(w, h, quality, 1.0)
+    let scale = thumbnail_scale(size, w, h, quality, 1.0)
     if scale >= 1.0 { return Mac.cf_retain(raw) }
     let width = std.num.max(1, (w * scale).round().to_u64())
     let height = std.num.max(1, (h * scale).round().to_u64())
@@ -441,11 +446,14 @@ priv fn distant_thumbnail(raw: u64, quality: i64) -> u64 needs { Mac } {
 
 // ScreenCaptureKit may never answer for another Space. Keep at most one
 // window-server request outstanding per visible tile on a serial worker.
-priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id: u32, full: bool) needs { Mac, Private, objc.BlockSys } {
+priv fn capture_distant(state: App, index: u64, id: u32, full: bool) needs { Mac, Private, objc.BlockSys } {
+    let token = key(state.delegate)
+    let generation = state.generation
+    let size = state.style.size
     let scale = quality()
     let task = Mac.task() {
         let original = grab_image(id, full)
-        let raw = distant_thumbnail(original, scale)
+        let raw = distant_thumbnail(size, original, scale)
         let large = if full { original } else { 0 }
         if !full && original != 0 { Mac.cf_release(original) }
         let done = Mac.task() {
@@ -458,8 +466,7 @@ priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id
                     preview.tiles[index].pending_frame = false
                     if raw != 0 {
                         let image = frame_image(raw)
-                        Mac.image(preview.tiles[index].image, image)
-                        preview.tiles[index].captured = true
+                        show_thumbnail(mut preview.tiles[index], image)
                         preview.tiles[index].first_frame_deadline = 0.0
                         Mac.save(state.cache, image, cache_key(preview.application, id))
                         if large != 0 && state.peek is .Some(peek) && peek.index == index {
@@ -476,7 +483,7 @@ priv fn capture_distant(worker: Obj, token: u64, generation: u64, index: u64, id
         Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), done)
         objc.release(move done)
     }
-    Mac.enqueue(worker, task)
+    Mac.enqueue(state.worker, task)
     objc.release(move task)
 }
 
@@ -502,7 +509,7 @@ priv fn refresh_frames(mut state: App, time: f64) needs { Mac, Private, objc.Blo
             // Unlike streams, the fallback copies a full-size image even
             // when nothing changed. Cap polling to avoid saturating the worker.
             preview.tiles[i].next_frame = time + 1.0 / std.num.min(10, frame_rate()).to_f64()
-            capture_distant(state.worker, key(state.delegate), state.generation, i, tile.id, peek == .Some(i))
+            capture_distant(state, i, tile.id, peek == .Some(i))
         }
     }
     state.preview = .Some(move preview)
@@ -518,8 +525,7 @@ priv fn start_captures(mut state: App) needs { Mac, Private, objc.BlockSys } {
     for tile in mut preview.tiles {
         if tile.id == 0 { continue }
         if !tile.captured && Mac.get(state.cache, cache_key(preview.application, tile.id)) is .Some(image) {
-            Mac.image(tile.image, image)
-            tile.captured = true
+            show_thumbnail(mut tile, image)
         }
         for i in 0..state.warm.len() {
             let item = state.warm[i]

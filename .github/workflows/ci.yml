@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: anomalyco/blood/.github/actions/setup-blood@dev
@@ -19,6 +23,13 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build
+      - name: Guard against linking Liquid Glass on macOS 15
+        run: |
+          nm -u ./siphon > imports.txt
+          if grep -F 'NSGlassEffectView' imports.txt; then
+            echo "Look up NSGlassEffectView at runtime to support macOS 15."
+            exit 1
+          fi
 
   changes:
     runs-on: ubuntu-latest
@@ -53,17 +64,19 @@ jobs:
             echo "graphical=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Runs on a real macOS 15 desktop. The runner image already allows
-  # Accessibility and Screen Recording.
+  # Run the same desktop checks on both sides of the Liquid Glass availability guard.
   graphical:
     needs: changes
     if: needs.changes.outputs.graphical == 'true'
-    name: graphical (${{ matrix.check }})
-    runs-on: macos-15
+    name: graphical (${{ matrix.os }}, ${{ matrix.check }})
+    runs-on: ${{ matrix.os }}
+    env:
+      SIPHON_RUNNER: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-15, macos-26]
         check: [windows, dock-bottom, dock-left, dock-right]
     defaults:
       run:
@@ -155,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: graphical-${{ matrix.check }}
+          name: graphical-${{ matrix.os }}-${{ matrix.check }}
           path: |
             *.png
             *.log

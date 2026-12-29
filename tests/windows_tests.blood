@@ -324,7 +324,7 @@ test "AppKit previews mark active, minimized and hidden windows" {
                         status: statuses[i], active: i == 0, spot: Spot { place: places[i], here: true }
                     })
                 }
-                let .Some(g) = layout(icon, f, Mac.visible_frame(screen), 0.0, 4) else {
+                let .Some(g) = layout(icon, f, Mac.visible_frame(screen), 0.0, 4, Appearance {}) else {
                     assert false
                     return
                 }

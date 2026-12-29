@@ -5,6 +5,14 @@ Package {
     deps: [Dep { name: "objc", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
+            "lineBreakMode", "font", "pointSize", "accessibilityLabel",
+            "addItemWithTitle:", "iconForFile:", "initWithSize:", "lockFocus", "unlockFocus",
+            "colorWithSRGBRed:green:blue:alpha:", "initWithStartingColor:endingColor:",
+            "drawInRect:angle:", "bezierPathWithOvalInRect:", "setFill", "fill",
+            "objc_lookUpClass", "isOperatingSystemAtLeastVersion:", "accessibilityDisplayShouldReduceTransparency",
+            "accessibilityDisplayShouldIncreaseContrast", "setShadowOpacity:", "setShadowRadius:", "setMask:", "setColors:", "setStartPoint:",
+            "setEndPoint:", "addSublayer:", "setShadow:", "setShadowOffset:", "setShadowBlurRadius:",
+            "setShadowColor:", "setTintColor:", "selectItemAtIndex:", "indexOfSelectedItem", "removeFromSuperview",
             "@indirect", "AXIsProcessTrusted", "AXIsProcessTrustedWithOptions",
             "AXObserverAddNotification", "AXObserverCreate", "AXObserverGetRunLoopSource",
             "AXUIElementCopyAttributeValue", "AXUIElementCopyElementAtPosition",
@@ -72,7 +80,7 @@ Package {
             "setHeight:", "setHidden:", "setHidesOnDeactivate:", "setIgnoreShadowsSingleWindow:",
             "setImage:", "setImagePosition:", "setImageScaling:", "setInformativeText:",
             "setInitialFirstResponder:", "setInteger:forKey:", "setIntegerValue:", "setLength:",
-            "setLevel:", "setLineBreakMode:", "setMainMenu:", "setMasksToBounds:", "setMaterial:",
+            "setLevel:", "setLineBreakMode:", "setMainMenu:", "setMasksToBounds:", "setBlendingMode:", "setStyle:", "style", "setMaterial:",
             "nextEventMatchingMask:untilDate:inMode:dequeue:", "cancelAllOperations", "subviews", "addTabViewItem:", "setLabel:", "isHidden", "propertyList", "scrollPoint:", "scrollRectToVisible:", "setAutohidesScrollers:", "sendEvent:", "setMaxConcurrentOperationCount:", "setMaxValue:", "setMaximumNumberOfLines:", "setMenu:", "setMessageText:",
             "setMinValue:", "setNumberOfTickMarks:", "setObject:forKey:", "setOpaque:",
             "setPlaceholderString:", "setReleasedWhenClosed:", "setRepresentedObject:",

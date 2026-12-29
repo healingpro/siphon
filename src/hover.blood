@@ -90,7 +90,7 @@ priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
 
 priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys } {
     let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
-                                 magnification(), windows.len()) else { return }
+                                 magnification(), windows.len(), state.style) else { return }
     state.preview = .Some(present(state.delegate, target, windows, geometry))
     state.reveal = start_reveal(target)
     start_captures(mut state)
@@ -113,13 +113,13 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
     let screen_frame = Mac.frame(target.screen)
     let visible_frame = Mac.visible_frame(target.screen)
     let zoom = magnification()
-    let .Some(base_g) = layout(target.icon, screen_frame, visible_frame, zoom, windows.len()) else {
+    let .Some(g) = layout(target.icon, screen_frame, visible_frame, zoom, windows.len(), state.style) else {
         state.preview = .Some(move preview)
         dismiss(mut state)
         return
     }
-    let scroll_y = std.f64.min(old_scroll_y, max_scroll(base_g))
-    let geometry: Option<Layout> = if before is .Some(i) {
+    let scroll_y = std.f64.min(old_scroll_y, max_scroll(g))
+    if before is .Some(i) {
         let pinned = tile_screen_rect(preview, i)
         let kept = preview.tiles[i]
         let matched: Option<u64> = .None
@@ -130,18 +130,9 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
             }
         }
         if matched is .Some(j) {
-            scroll_y = target_scroll(base_g, j, pinned)
-            anchored_layout(target.icon, screen_frame, visible_frame, zoom, windows.len(), pinned, j, scroll_y)
-        } else {
-            .Some(move base_g)
+            scroll_y = target_scroll(g, j, pinned)
+            anchor(mut g, dock_bounds(target.icon, screen_frame, visible_frame, zoom), pinned, j, scroll_y)
         }
-    } else {
-        .Some(move base_g)
-    }
-    let .Some(g) = geometry else {
-        state.preview = .Some(move preview)
-        dismiss(mut state)
-        return
     }
     let matches_before: Vec<bool> = if before is .Some(i) {
         [unique_match(preview.tiles[i], window, preview.tiles, windows) for window in windows]

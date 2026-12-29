@@ -1,0 +1,102 @@
+namespace siphon
+
+priv fn clear_appearance() needs { Mac } {
+    for name in ["thumbnailPercent", "previewBackground", "showAppHeader", "showTitles", "titleSize", "titleTruncation"] {
+        Mac.remove_key(defaults(), ns(name))
+    }
+}
+
+priv fn sample_panel(s: Settings) -> Obj needs { Mac } {
+    let views = Mac.subviews(s.sample)
+    assert Mac.count(views) == 2
+    Mac.at(views, 1)
+}
+
+priv fn panel_contents(root: Obj, style: Appearance) -> Obj needs { Mac } {
+    if style.background == .Transparent { return root }
+    let effect = Mac.at(Mac.subviews(root), 0)
+    if style.background == .Glass && glass_class() is .Some(cls) {
+        assert Mac.kind(effect, cls)
+        assert Mac.read_glass_style(effect) == 1
+        let body = Mac.at(Mac.subviews(root), 1)
+        assert Mac.get_opacity(body) == 1.0
+        let alpha = Mac.get_opacity(effect)
+        if Mac.reduce_transparency(workspace()) || Mac.increase_contrast(workspace()) {
+            assert alpha == 1.0
+        } else { assert alpha > 0.0 && alpha < 1.0 }
+        return body
+    }
+    assert Mac.kind(effect, Mac.class_named(c"NSVisualEffectView"))
+    effect
+}
+
+priv fn check_panel_style(delegate: Obj, target: Target, style: Appearance) needs { Mac } {
+    let f = Mac.frame(target.screen)
+    let .Some(g) = layout(target.icon, f, Mac.visible_frame(target.screen), 128.0, 1, style) else { assert false; return }
+    let title = ns("First page of an unusually long window title — final draft.txt")
+    let window = Window { element: .None, id: 0, title, frame: EMPTY, status: .Open, active: false, spot: NOWHERE }
+    let preview = present(delegate, target, [move window], g)
+    defer close_preview(preview)
+    let tile = preview.tiles[0]
+    assert tile_screen_rect(preview, 0) == tile_rect(g, 0)
+    assert tile_at(preview, center(tile_rect(g, 0))) == .Some(0)
+    assert Mac.read_label(tile.button) == .Some(title)
+    let area = Mac.frame(tile.image)
+    assert area.w == style.size.w && area.h == style.size.h
+    let body = panel_contents(Mac.content_view(preview.panel), style)
+    let plate: u64 = if style.background == .Transparent { 1 } else { 0 }
+    assert Mac.count(Mac.subviews(body)) == (if style.header { 3 + plate } else { 1 })
+    let views = Mac.subviews(tile.container)
+    assert Mac.count(views) == (if style.titles { 3 + plate } else { 2 })
+    if style.titles {
+        let caption = Mac.at(views, 1 + plate)
+        assert Mac.point_size(Mac.get_font(caption)) == style.points.to_f64()
+        assert Mac.break_mode(caption) == (match style.truncate { .Start => 3, .End => 4, .Middle => 5 })
+        assert Mac.equal(Mac.value(caption), title)
+    }
+}
+
+test "AppKit panels apply appearance on every Dock edge" {
+    provide { std.sys.Host, Mac } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let screen = Mac.at(screens(), 0)
+        let f = Mac.frame(screen)
+        let application = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        let glass = glass_class().is_some()
+        if std.sys.Env.var("SIPHON_RUNNER") == .Some("macos-26") { assert glass }
+        if std.sys.Env.var("SIPHON_RUNNER") == .Some("macos-15") { assert !glass }
+        let icons = [rect(f.w / 2.0, 0.0, 48.0, 48.0), rect(0.0, f.h / 2.0, 48.0, 48.0),
+                     rect(f.w - 48.0, f.h / 2.0, 48.0, 48.0)]
+        let materials: Vec<Background> = [.Frosted, .Transparent, .Glass]
+        for icon in icons {
+            let target = Target { application, icon, screen }
+            for background in materials {
+                check_panel_style(delegate, target, Appearance { background, points: 10, truncate: .Start })
+                check_panel_style(delegate, target, Appearance { background, points: 18, truncate: .Middle, header: false })
+                check_panel_style(delegate, target, Appearance { background, titles: false })
+                check_panel_style(delegate, target, Appearance { background, titles: false, header: false })
+            }
+        }
+        std.sys.Stdio.eprintln("Appearance, title accessibility and hit testing passed on all edges. Liquid Glass available=$glass")
+    }
+}
+
+test "removing the header and captions reclaims space without shifting a scrolled target" {
+    let screen = rect(0.0, 0.0, 1440.0, 900.0)
+    let icon = rect(696.0, 0.0, 48.0, 48.0)
+    let minimal = Appearance { header: false, titles: false }
+    let one = grid_layout(screen.w, screen.h, 1, minimal)
+    assert one.frame.h == 160.0 && one.tile_h == 144.0
+    assert image_area(one.tile_w, one.tile_h, minimal) == rect(8.0, 8.0, 216.0, 128.0)
+    let .Some(g) = layout(icon, screen, screen, 0.0, 70, minimal) else { assert false; return }
+    let pinned = tile_rect_at(g, 24, 210.0)
+    let offset = target_scroll(g, 24 + g.columns, pinned)
+    assert offset == 210.0 + g.tile_h
+    assert tile_rect_at(g, 24 + g.columns, offset) == pinned
+    assert tile_rect_at(g, 69, max_scroll(g)).y == g.frame.y + 8.0
+}

@@ -17,13 +17,20 @@ siphon requests Accessibility first, then Screen Recording. An exclamation mark 
 
 ## Settings
 
-Click the menu bar icon and choose **Settings…**. Search by category (General, Timing, Windows, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+Click the menu bar icon and choose **Settings…**. Search by category (General, Timing, Windows, Appearance, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
 
 With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
 
 Under **Timing**, **Hover delay** controls how long you wait for the first preview (250 ms by default). **Dismissal delay** controls how long the panel stays open after you move away (350 ms by default). Both sliders run from 0 to 1,000 ms in 50 ms steps. Changes apply immediately and survive a relaunch.
 
 Under **Windows**, turn off **Show minimized windows** to leave them out of previews. Turn on **Only this Space** to leave out windows on other Spaces. Use **Excluded apps** to pick running apps that should never show previews. Choose a checked app again to allow it.
+
+Under **Appearance**, a sample window shows changes as you make them. It works without Screen Recording access. The next Dock preview uses the new settings.
+
+- **Thumbnail size** ranges from 75% to 150%. At 100% (the default), each window fits within 216 × 128 points and keeps its proportions.
+- **Background** offers Frosted (the default) and Transparent. On macOS 26 and later, Liquid Glass uses AppKit’s Clear style with a highlighted rim. Reduce Transparency and Increase Contrast disable the extra translucency and highlights.
+- **Show app header** displays the app name and icon above the grid.
+- **Show window titles** displays a caption below each thumbnail. Choose a **Title size** from 10 to 18 pt (12 pt by default). **Title truncation** puts the ellipsis at the end, middle or start of long titles. Choose Middle to keep both the filename and extension visible.
 
 Under **Capture**, choose how much work siphon does for live previews.
 
@@ -33,7 +40,7 @@ Under **Capture**, choose how much work siphon does for live previews.
 
 ## How it works
 
-The app and tests are written in Blood. Blood calls macOS frameworks directly through its foreign-function interface. Accessibility identifies Dock items and windows, AppKit draws a nonactivating panel, and ScreenCaptureKit streams windows on the current Space while their thumbnails are in view. Resting the pointer on a thumbnail for 100 ms opens a full-size preview. It ignores mouse clicks and closes when the pointer leaves the tile. Up to eight thumbnail streams can stay open briefly for reuse. A memory-only cache holds up to 32 recent thumbnails, keyed by process and window ID, so a preview can appear while its stream starts.
+The app and tests use Blood and call macOS frameworks directly through its foreign-function interface. Siphon checks the running macOS version before looking up `NSGlassEffectView` by name, so the macOS 15 SDK can build the app without a reference to the newer class. Accessibility identifies Dock items and windows, AppKit draws a nonactivating panel, and ScreenCaptureKit streams windows on the current Space while their thumbnails are in view. Resting the pointer on a thumbnail for 100 ms opens a full-size preview. It ignores mouse clicks and closes when the pointer leaves the tile. Up to eight thumbnail streams can stay open briefly for reuse. A memory-only cache holds up to 32 recent thumbnails, keyed by process and window ID, so a preview can appear while its stream starts.
 
 siphon tracks which window has focus in the frontmost app to sort previews. Windows it has not seen focused come last, in the order macOS lists them. Windows that macOS cannot capture, including some minimized or protected windows, retain an app icon and title.
 
@@ -49,7 +56,7 @@ Titles of windows on other Spaces need Screen Recording access. If you turn off 
 
 Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, live capture and stream cleanup, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. With Screen Recording enabled, play a video, watch its thumbnail update, then hover the thumbnail and check that the full-size preview leaves the active window alone. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
 
-CI runs Blood checks, lint, tests and a build on every pull request and push to `main`. It also runs graphical tests and pointer checks on macOS 15 when the app, tests or their configuration change. Documentation edits and file moves that leave the code unchanged skip the graphical jobs.
+CI runs Blood checks, lint, tests and a build on every pull request and push to `main`. Both macOS 15 and 26 run those checks. They also run graphical tests and pointer checks when the app, tests or their configuration change. Documentation edits and file moves that leave the code unchanged skip the graphical jobs.
 
 For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration.
 

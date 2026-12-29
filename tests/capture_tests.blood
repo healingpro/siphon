@@ -6,17 +6,17 @@ test "screen capture accepts initial and updated frames only" {
 }
 
 test "thumbnail capture stays within the window's native pixel size" {
-    assert thumbnail_scale(320.0, 228.0, 2, 1.0) == 1.0
-    assert thumbnail_scale(320.0, 228.0, 2, 2.0) == 256.0 / 228.0
-    assert thumbnail_scale(640.0, 250.0, 2, 1.0) == 432.0 / 640.0
-    assert thumbnail_scale(100.0, 60.0, 3, 2.0) == 2.0
+    assert thumbnail_scale(DEFAULT_SIZE, 320.0, 228.0, 2, 1.0) == 1.0
+    assert thumbnail_scale(DEFAULT_SIZE, 320.0, 228.0, 2, 2.0) == 256.0 / 228.0
+    assert thumbnail_scale(DEFAULT_SIZE, 640.0, 250.0, 2, 1.0) == 432.0 / 640.0
+    assert thumbnail_scale(DEFAULT_SIZE, 100.0, 60.0, 3, 2.0) == 2.0
 }
 
 test "scaled streams use even dimensions and native peeks keep every pixel" {
-    let wide = thumbnail_scale(640.0, 250.0, 2, 1.0)
+    let wide = thumbnail_scale(DEFAULT_SIZE, 640.0, 250.0, 2, 1.0)
     assert stream_dimension(640.0, wide, 1.0) == 432
     assert stream_dimension(250.0, wide, 1.0) == 168
-    let retina = thumbnail_scale(320.0, 228.0, 2, 2.0)
+    let retina = thumbnail_scale(DEFAULT_SIZE, 320.0, 228.0, 2, 2.0)
     assert stream_dimension(320.0, retina, 2.0) == 360
     assert stream_dimension(228.0, retina, 2.0) == 256
     assert stream_dimension(321.0, 1.0, 1.0) == 321
@@ -117,8 +117,10 @@ test "AppKit capture follows window identity and releases streams" {
             std.sys.Stdio.eprintln("Live frames were skipped without Screen Recording permission")
             return
         }
+        clear_appearance()
         for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
         defer Mac.remove_key(defaults(), ns("keepAliveSeconds"))
+        defer Mac.remove_key(defaults(), ns("thumbnailPercent"))
         let delegate = delegate_with_output(Bitmap.test_output())
         defer Mac.release(delegate)
         let token = key(delegate)
@@ -250,6 +252,7 @@ test "AppKit capture follows window identity and releases streams" {
             unavailable(mut state, live, false)
             if state.preview is .Some(blank) {
                 assert !blank.tiles[0].captured && blank.tiles[0].stream == .Some(live)
+                assert Mac.frame(blank.tiles[0].image) == image_area(232.0, 166.0, Appearance {})
             } else { assert false }
             receive(mut state, live, stale)
             if state.preview is .Some(resumed) { assert resumed.tiles[0].captured }
@@ -281,7 +284,7 @@ test "AppKit capture follows window identity and releases streams" {
 }
 
 // Reuse the two test windows so the cache and the streams have real identities.
-priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac, Private, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
+priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac, Private, Ax, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
     let windows: Vec<Window> = [capture_window(a), capture_window(b)]
     paint_fixture(a, true)
     std.hot.with_box_mut<App, ()>(token) { state =>
@@ -352,11 +355,36 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
     let .Some(image) = Mac.get_image(new_panel.tiles[0].image) else { assert false; return }
     assert Mac.image_size(image) == Point { x: 432.0, y: 168.0 }
     std.sys.Stdio.eprintln("Scrolled cache, off-screen stream cleanup and resize during keep-alive passed")
+    // Changing size must retire the old streams and cached frames. The grid,
+    // live captures and other-Space cache should all follow the same slider.
+    let delegate = std.hot.with_box<App, Obj>(token) { state => state.delegate }
+    let settings = make_settings(delegate)
+    defer Mac.close(settings.window)
+    std.hot.with_box_mut<App, ()>(token) { state => state.settings = .Some(settings.clone()) }
+    Mac.set_integer(settings.thumbnail.control, 75)
+    std.hot.with_box_mut<App, ()>(token) { state => dispatch(mut state, Mac.sel(c"changeAppearance:"), settings.thumbnail.control.raw) }
+    Mac.set_window_frame(b, move rect(420.0, 200.0, 240.0, 480.0), true)
+    pump(0.2)
+    resized[1] = capture_window(b)
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        assert state.preview.is_none() && state.warm.is_empty()
+        assert Mac.get(state.cache, cache_key(target.application, resized[0].id)).is_none()
+        open_preview(mut state, target, resized)
+    }
+    assert wait_colors(token, false, false)
+    let .Some(compact) = live_panel(token) else { assert false; return }
+    let .Some(wide) = Mac.get_image(compact.tiles[0].image) else { assert false; return }
+    let .Some(tall) = Mac.get_image(compact.tiles[1].image) else { assert false; return }
+    assert Mac.image_size(wide) == Point { x: 324.0, y: 126.0 }
+    assert Mac.image_size(tall) == Point { x: 96.0, y: 192.0 }
+    assert Mac.frame(compact.tiles[0].image) == fit_window(image_area(178.0, 134.0, Appearance {}), resized[0].frame)
+    assert Mac.frame(compact.tiles[1].image) == rect(65.0, 30.0, 48.0, 96.0)
+    std.sys.Stdio.eprintln("Thumbnail size, wide and portrait live captures passed")
     std.hot.with_box_mut<App, ()>(token) { state =>
         // Quit with active captures and another one still starting. The
         // callbacks must finish before the process can leave replayd behind.
-        let .Some(source) = new_panel.tiles[0].source else { assert false; return }
-        let .Some(starting) = start_stream(state.delegate, state.captures, source) else { assert false; return }
+        let .Some(source) = compact.tiles[0].source else { assert false; return }
+        let .Some(starting) = start_stream(state, source) else { assert false; return }
         stop(state.delegate, starting)
         assert Mac.group_wait(state.captures, 0) != 0
         assert shutdown_captures(mut state)
@@ -383,7 +411,8 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
         let tile = reopened.tiles[0]
         assert !tile.here && tile.captured && tile.pending_frame
         let .Some(cached) = Mac.get_image(tile.image) else { assert false; return }
-        assert Mac.image_size(cached).x == 432.0 && !bright(cached)
+        assert Mac.image_size(cached).x == 324.0 && !bright(cached)
+        assert Mac.frame(tile.image) == fit_window(image_area(178.0, 134.0, Appearance {}), tile.frame)
         let generation = state.generation
         revoke_capture(mut state)
         assert state.generation != generation && state.preview.is_none() && state.warm.is_empty()
