@@ -40,7 +40,7 @@ Package {
             "siphon_sample", "siphon_test_sample", "siphon_stopped", "CMSampleBufferGetSampleAttachmentsArray",
             "CMSampleBufferGetImageBuffer", "VTCreateCGImageFromCVPixelBuffer", "setCountLimit:",
             "removeAllObjects", "setIgnoresMouseEvents:", "ignoresMouseEvents", "keyWindow",
-            "TIFFRepresentation", "imageRepWithData:", "colorAtX:y:", "redComponent", "center",
+            "TIFFRepresentation", "imageRepWithData:", "colorAtX:y:", "redComponent", "flush", "center",
             "class_addMethod", "clearColor", "close", "colorWithAlphaComponent:",
             "containsObject:", "contentView", "controlAccentColor", "convertPoint:fromView:", "convertPoint:toView:",
             "convertPointFromScreen:", "count", "currentAppleEvent", "currentApplication", "currentEvent",

@@ -365,6 +365,7 @@ priv extern service Mac {
     @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
 
     // Test windows
+    @objc("flush") fn flush(obj: Obj)
     @objc("lineBreakMode") fn break_mode(obj: Obj) -> u64
     @objc("font") fn get_font(obj: Obj) -> Obj
     @objc("pointSize") fn point_size(obj: Obj) -> f64

@@ -32,16 +32,20 @@ priv extern service Bitmap {
     @c_symbol("siphon_test_sample") fn test_output() -> std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> ()>
 }
 
-// Keep the first delivery available for timeout diagnostics without retaining
-// the sample or recording any captured content.
+// Track startup and subsequent image deliveries without retaining samples.
 @c_fn("siphon_test_sample")
 pub fn test_sample(delegate: Obj, cmd: u64, stream: Obj, buffer: u64, kind: i64) {
     provide { Mac, std.Unsafe } {
         let key = Mac.sel(c"siphonFirstSample")
-        if kind == 0 && buffer != 0 && Mac.associated(stream, key).is_none() {
+        if kind == 0 && buffer != 0 {
             let status = sample_status(buffer) ?? -1
-            Mac.associate(stream, key, ns("$status"), 1)
-            Mac.associate(stream, Mac.sel(c"siphonFirstPixels"), flag(Mac.pixels(buffer) != 0), 1)
+            if Mac.associated(stream, key).is_none() {
+                Mac.associate(stream, key, ns("$status"), 1)
+                Mac.associate(stream, Mac.sel(c"siphonFirstPixels"), flag(Mac.pixels(buffer) != 0), 1)
+            }
+            if image_status(status) && Mac.pixels(buffer) != 0 {
+                Mac.associate(stream, Mac.sel(c"siphonLastFrame"), number((now() * 1000.0).to_u64()), 1)
+            }
         }
     }
     sample(delegate, cmd, stream, buffer, kind)
@@ -55,6 +59,8 @@ priv fn paint_fixture(window: Obj, white: bool) needs { Mac } {
     let colors = Mac.class_named(c"NSColor")
     let color = if white { Mac.white(colors) } else { Mac.black(colors) }
     Mac.background(Mac.layer(content), Mac.cg_color(color))
+    // The test pumps events manually. Commit the repaint before waiting for a frame.
+    Mac.flush(Mac.class_named(c"CATransaction"))
 }
 
 priv fn center_red(image: Obj) -> f64 needs { Mac, Bitmap } {
@@ -65,8 +71,9 @@ priv fn center_red(image: Obj) -> f64 needs { Mac, Bitmap } {
 
 priv fn bright(image: Obj) -> bool needs { Mac, Bitmap } { center_red(image) > 0.5 }
 
-priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, Bitmap, std.sys.Stdio } {
-    let until = now() + 5.0
+priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, Private, Bitmap, std.sys.Stdio } {
+    let start = now()
+    let until = start + 5.0
     while now() < until {
         let pool = Mac.pool()
         defer Mac.drain(pool)
@@ -90,6 +97,16 @@ priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, 
                     let pixels = Mac.associated(stream, Mac.sel(c"siphonFirstPixels")) ?? flag(false)
                     std.sys.Stdio.eprintln("First sample status=${Mac.integer(info)} pixels=${Mac.boolean(pixels)}")
                 } else { std.sys.Stdio.eprintln("No screen samples delivered") }
+                if Mac.associated(stream, Mac.sel(c"siphonLastFrame")) is .Some(last) {
+                    std.sys.Stdio.eprintln("Last image sample during wait=${Mac.unsigned(last) >= (start * 1000.0).to_u64()}")
+                }
+            }
+            let raw = grab_image(tile.id, true)
+            if raw != 0 {
+                defer Mac.cf_release(raw)
+                let direct = frame_image(raw)
+                defer Mac.release(direct)
+                std.sys.Stdio.eprintln("WindowServer center red=${center_red(direct)}")
             }
             if tile.captured && Mac.get_image(tile.image) is .Some(img) {
                 let size = Mac.image_size(img)
