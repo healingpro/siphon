@@ -125,18 +125,65 @@ priv fn capture_window(window: Obj) -> Window needs { Mac } {
              frame: bounds_of(window), status: .Open, active: false, spot: NOWHERE }
 }
 
+// Name what each run did with live frames. CI matches these lines with
+// tests/require-live.sh, so a check that never ran can't pass for coverage.
+priv fn live_passed(name: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Live coverage passed: $name")
+}
+
+priv fn live_skipped(name: str, reason: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Live coverage skipped: $name ($reason)")
+}
+
+// Set SIPHON_CAPTURE=off to run only the checks that work without live frames.
+priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
+    let mode = std.sys.Env.var("SIPHON_CAPTURE") ?? "on"
+    assert mode == "on" || mode == "off"
+    if mode == "off" { return .Some("SIPHON_CAPTURE=off requested a fallback-only run") }
+    if !Mac.recording() { return .Some("Screen Recording permission is missing") }
+    .None
+}
+
+// The previews siphon shows without Screen Recording access. With access, build
+// the same panel without starting a capture, as open_preview does when denied.
+priv fn check_icon_previews(token: u64, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys, std.sys.Stdio } {
+    let denied = !Mac.recording()
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        if denied { open_preview(mut state, target, windows) }
+        else {
+            let .Some(g) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
+                                  0.0, windows.len(), state.style) else { assert false; return }
+            state.preview = .Some(present(state.delegate, target, windows, g))
+        }
+        // Go past the first-frame deadline, when a missing frame would fall back.
+        refresh_frames(mut state, now())
+        refresh_frames(mut state, now() + 3.0)
+        let .Some(panel) = state.preview else { assert false; return }
+        assert Mac.visible(panel.panel) && !panel.capture_enabled && panel.tiles.len() == windows.len()
+        let icon = Mac.icon(target.application)
+        for i in 0..panel.tiles.len() {
+            let tile = panel.tiles[i]
+            assert !tile.captured && tile.stream.is_none() && tile.source.is_none() && !tile.pending_frame
+            assert Mac.get_image(tile.image).is_some() == icon.is_some()
+            assert Mac.frame(tile.image) == tile.area
+            assert Mac.read_label(tile.button) == .Some(windows[i].title)
+            assert Mac.get(state.cache, cache_key(target.application, tile.id)).is_none()
+        }
+        dismiss(mut state)
+        // Nothing to park, and no capture ever joined the shutdown group.
+        assert state.warm.is_empty() && Mac.group_wait(state.captures, 0) == 0
+    }
+    std.sys.Stdio.eprintln("Icon previews passed (${if denied { "Screen Recording denied" } else { "capture not started" }})")
+}
+
 @timeout(ms: 45000)
 test "AppKit capture follows window identity and releases streams" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Bitmap, objc.BlockSys } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 0)
         Mac.finish_launching(app())
-        if !Mac.recording() {
-            std.sys.Stdio.eprintln("Live frames were skipped without Screen Recording permission")
-            return
-        }
         clear_appearance()
         for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
         defer Mac.remove_key(defaults(), ns("keepAliveSeconds"))
@@ -164,6 +211,13 @@ test "AppKit capture follows window identity and releases streams" {
         pump_events(0.2)
         let windows: Vec<Window> = [capture_window(a), capture_window(b)]
         let reversed: Vec<Window> = [capture_window(b), capture_window(a)]
+        check_icon_previews(token, target, windows)
+        if frames_blocked() is .Some(reason) {
+            for name in ["window frames", "resized frames", "other-Space frames"] { live_skipped(name, reason) }
+            // This ends the process without running the cleanup above.
+            finish_test_captures(token)
+            std.test.skip(reason)
+        }
         std.hot.with_box_mut<App, ()>(token) { state => open_preview(mut state, target, windows) }
         assert wait_colors(token, true, false)
         std.sys.Stdio.eprintln("Two same-title windows produced distinct live images")
@@ -304,6 +358,7 @@ test "AppKit capture follows window identity and releases streams" {
             assert !reopened.tiles[1].captured
         }
         std.sys.Stdio.eprintln("Live updates, reordering, peek, warm reuse, expiration, cache and fallback passed")
+        live_passed("window frames")
         capture_changes(token, target, a, b)
     } }
 }
@@ -405,6 +460,7 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
     assert Mac.frame(compact.tiles[0].image) == fit_window(image_area(178.0, 134.0, Appearance {}), resized[0].frame)
     assert Mac.frame(compact.tiles[1].image) == rect(65.0, 30.0, 48.0, 96.0)
     std.sys.Stdio.eprintln("Thumbnail size, wide and portrait live captures passed")
+    live_passed("resized frames")
     std.hot.with_box_mut<App, ()>(token) { state =>
         // Quit with active captures and another one still starting. The
         // callbacks must finish before the process can leave replayd behind.
@@ -415,8 +471,14 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
         assert shutdown_captures(mut state)
         assert state.warm.is_empty() && state.preview.is_none()
     }
-    let .Some(s) = server() else { return }
-    let .Some(other) = other_desktop(s) else { return }
+    let .Some(s) = server() else {
+        live_skipped("other-Space frames", "macOS doesn't offer the Space lookup")
+        return
+    }
+    let .Some(other) = other_desktop(s) else {
+        live_skipped("other-Space frames", "there is only one desktop")
+        return
+    }
     let id = number(Mac.window_number(a).to_u64())
     Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
     pump(0.4)
@@ -448,4 +510,5 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
         Mac.get(state.cache, cache_key(target.application, resized[0].id)).is_none()
     }
     std.sys.Stdio.eprintln("Cross-Space cache reuse and permission-loss cleanup passed")
+    live_passed("other-Space frames")
 }

@@ -97,6 +97,10 @@ Package {
             "unregisterAndReturnError:", "unsignedLongLongValue", "visibleFrame", "whiteColor",
             "whitespaceAndNewlineCharacterSet", "window", "windowID", "windowLayer", "windowNumber",
             "windows",
+            "fileURLWithPath:", "configuration", "setCreatesNewApplicationInstance:",
+            "setActivates:", "setAddsToRecentItems:", "setArguments:",
+            "openApplicationAtURL:configuration:completionHandler:", "terminate", "forceTerminate",
+            "UTF8String", "greenComponent", "blueComponent",
         ]
         macos: Link {
             frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics",

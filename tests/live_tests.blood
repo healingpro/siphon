@@ -61,7 +61,7 @@ test "live Dock crossings" {
     provide { std.sys.Host, Mac, Pointer, objc.BlockSys } {
         let mode = std.sys.Env.var("SIPHON_LIVE") ?? "skip"
         assert mode == "skip" || mode == "default" || mode == "instant"
-        if mode == "skip" { return }
+        if mode == "skip" { std.test.skip("run make test-dock") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
@@ -144,11 +144,35 @@ test "live Dock crossings" {
             // Set only when the tap's callback has handled the pointer leaving.
             assert std.hot.with_box<Reveal, bool>(pin) { r => r.last.is_some() }
         }
-        let image = Mac.get_image(entered.tiles[0].image)
+        // An app icon or a still from another Space also fills a tile. Only a
+        // stream that delivered a frame proves live capture.
+        let frames = "Dock frames, $mode timing"
+        let blocked = frames_blocked()
+        let captured: Option<u64> = .None
+        let deadline = now() + 4.0
+        while blocked.is_none() && now() < deadline {
+            let .Some(p) = live_panel(token) else { break }
+            captured = p.tiles.find_index({ tile => tile.here && tile.stream.is_some() && tile.captured && tile.first_frame_deadline == 0.0 })
+            if captured.is_some() { break }
+            pump(0.05)
+        }
+        let .Some(settled) = live_panel(token) else {
+            assert false
+            return
+        }
+        if blocked is .Some(reason) { live_skipped(frames, reason) }
+        else if captured.is_some() { live_passed(frames) }
+        else if stage_manager() { live_skipped(frames, "Stage Manager is on") }
+        else if !settled.tiles.any({ tile => tile.here && tile.status == .Open }) { live_skipped(frames, "the app has no open window on this desktop") }
+        else {
+            std.sys.Stdio.eprintln("No live frame arrived for any of ${settled.tiles.len()} tiles")
+            assert false
+        }
+        let image = Mac.get_image(settled.tiles[captured ?? 0].image)
         assert image.is_some()
         if image is .Some(result) {
             let size = Mac.image_size(result)
-            std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, image ${size.x} × ${size.y}")
+            std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, captured=${captured.is_some()}, image ${size.x} × ${size.y}")
         }
         // Magnification follows the real pointer as it re-enters. Aim for
         // the second item's resting position along the Dock's axis.
@@ -347,7 +371,7 @@ priv fn set_window(application: Obj, title: str, name: str, value: bool) needs {
 @timeout(ms: 120000)
 test "live Space windows" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
-        if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { return }
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { std.test.skip("run make test-spaces") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 0)
@@ -408,7 +432,8 @@ priv fn reset_hover(token: u64) needs { Mac, objc.BlockSys } {
     }
 }
 
-priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, Bitmap, objc.BlockSys } {
+priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut failed: Vec<str>) needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, Bitmap, objc.BlockSys } {
+    let live = blocked.is_none()
     let pid = Mac.pid(target.application)
     let saved_hover = save_default(delay_key(true))
     let saved_dismiss = save_default(delay_key(false))
@@ -451,7 +476,7 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
         }
         // Wait for siphon far's distant thumbnail while the app is still frozen so we can verify identity after refill.
         let far_img_wait = now() + 3.0
-        while Mac.recording() && now() < far_img_wait {
+        while live && now() < far_img_wait {
             let ready = std.hot.with_box<App, bool>(token) { st =>
                 if st.preview is .Some(pv) && pv.tiles.len() == 1 { pv.tiles[0].captured } else { false }
             }
@@ -492,18 +517,20 @@ priv fn check_frozen_hover(token: u64, target: Target, mut failed: Vec<str>) nee
                 let .Some(preview) = state.preview else { return 0 }
                 preview.tiles.filter({ tile => tile.captured && (if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false }) }).len()
             }
-            if !Mac.recording() { break }
+            if !live { break }
         }
         // Inspect the two fixtures after asynchronous delivery as well.
         let images_distinct = std.hot.with_box<App, bool>(token) { st =>
-            if !Mac.recording() { return true }
+            if !live { return false }
             let .Some(pv) = st.preview else { return false }
             if pv.tiles.len() != 2 { return false }
             let .Some(near) = Mac.get_image(pv.tiles[0].image) else { return false }
             let .Some(far) = Mac.get_image(pv.tiles[1].image) else { return false }
             preserved && bright(near) && !bright(far)
         }
-        let images_ok = !Mac.recording() || images == 2 && images_distinct
+        let images_ok = !live || images == 2 && images_distinct
+        if blocked is .Some(reason) { live_skipped("frozen-app frames", reason) }
+        else if images_ok { live_passed("frozen-app frames") }
         std.sys.Stdio.eprintln("Frozen hover (both Spaces): before=$before_count far=$before_far after=$after_count ordered=$ordered same_panel=$same_panel same_tile=$same_tile images=$images preserved=$preserved distinct=$images_distinct slowest=${(slowest * 1000.0).round()} ms")
         if !before_far || after_count != 2 || !ordered || !same_panel || !same_tile || !images_ok || slowest > 0.4 {
             failed.push("frozen hover recovery across Spaces")
@@ -703,7 +730,7 @@ priv fn check_capture_windows(application: Obj, phase: str, mut failed: Vec<str>
 @timeout(ms: 120000)
 test "live Dock previews switch Spaces" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Pointer, Bitmap, objc.BlockSys } {
-        if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { return }
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("spaces") { std.test.skip("run make test-spaces") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
@@ -717,6 +744,7 @@ test "live Dock previews switch Spaces" {
         assert !all_spaces(s).is_empty()
         if other_desktop(s).is_none() {
             std.sys.Stdio.eprintln("Only one desktop, so switching was skipped")
+            for name in ["Space preview frames", "frozen-app frames"] { live_skipped(name, "there is only one desktop") }
             return
         }
         let fixture: Option<Obj> = .None
@@ -760,6 +788,7 @@ test "live Dock previews switch Spaces" {
         }
         // Before a capture arrives, every tile holds the 32-point app icon.
         // The first capture after login can take more than a second.
+        let blocked = frames_blocked()
         let pictures: u64 = 0
         let shown = now()
         while pictures < 2 && now() - shown < 10.0 {
@@ -768,16 +797,18 @@ test "live Dock previews switch Spaces" {
                 let .Some(preview) = state.preview else { return 0 }
                 preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
             }
-            if !Mac.recording() { break }
+            if blocked.is_some() { break }
         }
         let failed: Vec<str> = []
-        if Mac.recording() {
+        if blocked is .Some(reason) { live_skipped("Space preview frames", reason) }
+        else {
             // This is the first preview, so the frame cannot be a cached one.
             let streaming = std.hot.with_box<App, bool>(token) { state =>
                 let .Some(p) = state.preview else { return false }
                 p.tiles.any({ t => t.here && t.stream.is_some() && t.captured })
             }
             if !streaming { failed.push("live stream for the near window") }
+            if streaming && pictures == 2 { live_passed("Space preview frames") }
             check_capture_windows(application, "live", mut failed)
             reset_hover(token)
             if keep_alive() > 0 {
@@ -850,7 +881,7 @@ test "live Dock previews switch Spaces" {
         std.sys.Stdio.eprintln("Focus read while frozen: missed=$missed, found later=$found")
         if !missed || !found { failed.push("focus read after a freeze") }
         // Hovering an app that stops answering.
-        check_frozen_hover(token, target, mut failed)
+        check_frozen_hover(token, target, blocked, mut failed)
         // From a full-screen Space and back to it.
         set_window(application, "siphon near", "AXFullScreen", true)
         if titled_window(application, "siphon near") is .Some(window) {
@@ -897,7 +928,7 @@ test "live Dock previews switch Spaces" {
         std.sys.Stdio.eprintln("Clicks arrived: ${std.text.show(arrived)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
         assert arrived == [true, true, true, true]
         assert tracked == [true, true, true, true]
-        if Mac.recording() { assert pictures == 2 }
+        if blocked.is_none() { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
         assert failed.is_empty()
         std.sys.Stdio.eprintln("Full-screen, minimized and hidden windows were reached across Spaces")
