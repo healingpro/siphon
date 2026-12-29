@@ -1,0 +1,146 @@
+# Siphon roadmap
+
+See `AGENTS.md` for the app description, working rules and scope.
+
+**Current state.** Hovering for 250 ms shows one snapshot per window. Clicking a preview focuses that window. Moving away dismisses the panel after 350 ms. Nothing in the checklists below is complete.
+
+"Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
+
+## Phase overview
+
+| Phase | Focus | Depends on |
+|---|---|---|
+| 1 | Settings and app lifecycle | None |
+| 2 | Hover timing and panel position | 1 |
+| 3 | Window list | 1 |
+| 4 | Live capture and performance | 1, 3 |
+| 5 | Appearance | 1, 4 |
+| 6 | Preview actions | 3, 5 |
+| 7 | Dock icon actions | 1 |
+| 8 | Window switcher | 3, 4, 5 |
+| 9 | Media and folder widgets | 2, 5 |
+| 10 | Automation | 6, 8 |
+
+## Phase 1: Settings and app lifecycle
+
+**Goal:** a place to configure Siphon, used by every later phase.
+
+- [ ] **Settings window:** native, with searchable categories.
+- [ ] **Launch at login:** user can turn it on or off.
+- [ ] **Hide menu bar icon:** launching Siphon again reopens settings.
+
+**Done when:** settings survive a relaunch, and settings stay reachable with the menu bar icon hidden.
+
+## Phase 2: Hover timing and panel position
+
+**Goal:** the panel appears, stays and closes predictably.
+
+- [ ] **Hover delay:** adjustable.
+- [ ] **Dismissal delay:** adjustable.
+- [ ] **Instant app switching:** the initial delay is skipped when moving between apps.
+- [ ] **Auto-hide Dock support:** a hidden-by-default Dock stays visible during previews. Investigate first.
+- [ ] **Stable anchoring:** the panel does not jump during Dock magnification.
+
+**Done when:** the pointer can move from an icon into its panel with the Dock on the bottom, left and right.
+
+## Phase 3: Window list
+
+**Goal:** show the right windows, in the right order, with their status.
+
+- [ ] **Active window highlight:** the focused window is visibly marked.
+- [ ] **Minimized and hidden indicators:** these windows look distinct.
+- [ ] **Native tab grouping:** one preview per tabbed window.
+- [ ] **Space number:** each preview shows its Space. Investigate first.
+- [ ] **Excluded apps:** selected apps get no previews.
+- [ ] **Current Space filter:** option to show only windows on the current Space. Investigate first.
+- [ ] **Recent-use sorting:** most recently focused windows come first.
+- [ ] **Minimized window filter:** option to include or exclude minimized windows.
+
+**Done when:** filtering, sorting and indicators are correct with multiple windows, tabs and Spaces, and excluded apps never start capture.
+
+## Phase 4: Live capture and performance
+
+**Goal:** previews update continuously without wasting resources.
+
+- [ ] **Live thumbnails:** previews update while the panel is open, including video.
+- [ ] **Full-size peek:** hovering a thumbnail shows the window at full size without changing focus.
+- [ ] **Thumbnail cache:** captured images are reused for faster display.
+- [ ] **Capture quality:** adjustable.
+- [ ] **Frame rate:** adjustable for live previews.
+- [ ] **Stream keep-alive:** configurable time to retain streams for faster reopening.
+
+**Done when:** no frame appears under another window's title, streams stop after the keep-alive time, and unavailable images still fall back to app icon and title.
+
+## Phase 5: Appearance
+
+**Goal:** a native look that the user can adjust.
+
+- [ ] **Thumbnail size:** adjustable.
+- [ ] **Aspect ratios:** previews keep each window's natural proportions.
+- [ ] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
+- [ ] **Background styles:** frosted and transparent options.
+- [ ] **Titles:** adjustable visibility, size and truncation.
+- [ ] **App header:** app name and icon can be shown or hidden.
+- [ ] **Live settings preview:** appearance changes are visible while adjusting them.
+
+**CI task:** alongside the Liquid Glass work, add a second job to `.github/workflows/ci.yml` that runs the same checks on `macos-26`. Keep the `macos-15` job.
+
+**Done when:** each setting applies correctly on every Dock edge and survives a relaunch, and both CI jobs pass.
+
+## Phase 6: Preview actions
+
+**Goal:** act on windows directly from the panel.
+
+- [ ] **Window buttons:** close, minimize, maximize and full screen.
+- [ ] **Embedded controls:** buttons sit on the thumbnails.
+- [ ] **Middle-click:** closes a window without focusing it.
+- [ ] **Right-click menu:** offers preview actions.
+- [ ] **Drag-and-drop activation:** dragging a file over a preview brings its window forward.
+- [ ] **Bulk actions:** close all or minimize all windows of the previewed app.
+- [ ] **Swipe to minimize:** swipe a thumbnail toward the Dock.
+- [ ] **Swipe to maximize:** swipe a thumbnail away from the Dock.
+
+**Done when:** every action hits the intended window, even with identical titles, and closing a document still shows its normal save prompt.
+
+## Phase 7: Dock icon actions
+
+**Goal:** control apps by clicking their Dock icons. Investigate first how to intercept Dock clicks.
+
+- [ ] **Click to minimize:** clicking the active app's icon minimizes its windows.
+- [ ] **Click to hide:** alternative behavior that hides the active app.
+- [ ] **Quick quit:** Command-right-click quits, and adding Option force quits.
+- [ ] **Active app indicator:** the active app is marked on the Dock.
+
+**Done when:** the user can choose minimize, hide or standard macOS behavior (one at a time), and clicking an inactive app still activates it.
+
+## Phase 8: Window switcher
+
+**Goal:** switch between individual windows from the keyboard or trackpad.
+
+- [ ] **Option-Tab switcher:** cycles through windows across all apps.
+- [ ] **Command-Tab previews:** window previews above the native app switcher. Investigate first.
+- [ ] **Fuzzy search:** filter by app name or window title.
+- [ ] **Custom shortcuts:** activation and navigation keys can be remapped.
+- [ ] **Switcher position:** choose its monitor and position.
+- [ ] **Trackpad switching:** three- or four-finger swipes. Investigate first.
+
+**Done when:** canceling keeps the current focus, selecting activates the intended window, and turning the switcher off restores system shortcuts.
+
+## Phase 9: Media and folder widgets
+
+**Goal:** useful previews for media apps and Dock folders.
+
+- [ ] **Media player:** playback controls and artwork.
+- [ ] **Other media sources:** compatible apps are supported too. Investigate first.
+- [ ] **Folder previews:** hovering a Dock folder shows its contents.
+- [ ] **Folder navigation:** browse subfolders, sort files and show or hide hidden items.
+
+**Done when:** unavailable media or denied folder access leaves window previews working normally.
+
+## Phase 10: Automation
+
+**Goal:** script Siphon from outside.
+
+- [ ] **AppleScript control:** open and control previews and the window switcher.
+
+**Done when:** scripts can drive both, and no window arrangement commands are exposed.
