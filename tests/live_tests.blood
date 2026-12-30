@@ -31,7 +31,17 @@ priv fn live_icons(list: Obj) -> Vec<Obj> needs { Mac } {
             if !Mac.equal(url, bundle) { continue }
             let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
             let .Some(windows) = ax(owner, "AXWindows") else { continue }
-            if Mac.count(windows) > 0 { icons.push(item) }
+            // Finder can list its desktop alone in AXWindows. Only a real
+            // window with a usable frame can supply a preview for this test.
+            for k in 0..Mac.count(windows) {
+                let window = Mac.at(windows, k)
+                if !attr_is(window, "AXRole", "AXWindow") { continue }
+                let frame = bounds(window)
+                if frame.w <= 0.0 || frame.h <= 0.0 { continue }
+                icons.push(item)
+                break
+            }
+            break
         }
     }
     icons
