@@ -443,24 +443,15 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
         state.style = style
         show_preview(mut state, target)
     }
+    finish_scan(token, target)
     let until = now() + 10.0
     let captured = false
     let listed = false
-    let retry = now() + 1.0
     while !captured && now() < until {
         pump(0.1)
-        listed = false
         if live_panel(token) is .Some(preview) {
             listed = preview.tiles.any({ tile => Mac.equal(tile.title, title) })
             captured = preview.tiles.any({ tile => Mac.equal(tile.title, title) && tile.captured && tile.first_frame_deadline == 0.0 })
-        }
-        // No timer runs here to finish a slow scan, so start another one.
-        if !listed && now() >= retry {
-            std.hot.with_box_mut<App, ()>(token) { state =>
-                dismiss(mut state)
-                show_preview(mut state, target)
-            }
-            retry = now() + 1.0
         }
     }
     pump(0.2)
@@ -474,9 +465,9 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
     if !captured { fail Problem { what: "the test process couldn't capture the fixture, so missing pixels would prove nothing" } }
     let .Some((live, seen)) = shown else { fail Problem { what: "the test process couldn't read its own live preview" } }
     if seen == 0 { fail Problem { what: "the live preview showed no fixture pixels, so missing pixels would prove nothing" } }
-    let windows = list_windows(target.application, [], show_minimized(), current_space_only())
+    let windows = all_windows(target.application, show_minimized(), current_space_only())
     let .Some(g) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen), magnification(), windows.len(), style) else {
-        fail Problem { what: "the previews don't fit this screen" }
+        fail Problem { what: "no preview layout for ${windows.len()} windows on this screen" }
     }
     std.hot.with_box_mut<App, ()>(token) { state => state.preview = .Some(present(state.delegate, target, windows, g)) }
     pump(0.25)

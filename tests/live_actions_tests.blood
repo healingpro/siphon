@@ -51,7 +51,7 @@ test "live action windows" {
 priv struct LiveActions { token: u64, delegate: Obj, target: Target }
 
 priv fn twins(f: LiveActions) -> Vec<Window> needs { Mac, Private, Ax } {
-    list_windows(f.target.application, [], true, false).filter { window => Mac.equal(window.title, ns(TWIN)) }
+    all_windows(f.target.application, true, false).filter { window => Mac.equal(window.title, ns(TWIN)) }
 }
 
 priv fn twin(f: LiveActions, id: u32) -> Option<Window> needs { Mac, Private, Ax } {

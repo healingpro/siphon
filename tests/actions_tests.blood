@@ -77,9 +77,33 @@ priv fn show_actions(f: ActionFixture) needs { Mac, Private, Ax, objc.BlockSys }
         dismiss(mut state)
         show_preview(mut state, f.target)
     }
-    // A slow first scan leaves windows out. Let siphon finish it.
+    finish_scan(f.token, f.target)
+}
+
+// A stalled first scan can run out of time before it reads any window, and then no
+// panel opens. siphon's timer continues that scan. These tests have no timer.
+priv fn finish_scan(token: u64, target: Target) needs { Mac, Private, Ax, objc.BlockSys } {
     let until = now() + 3.0
-    while (std.hot.with_box<App, bool>(f.token) { state => state.pending.is_some() }) && now() < until { follow_up(f, 0.05) }
+    while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) && now() < until {
+        pump_events(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            continue_preview(mut state, center(target.icon), false) { _ => .Some(target) }
+        }
+    }
+}
+
+// List every window, however many scans that takes. Fail rather than return a partial
+// list, which would make open windows look closed.
+priv fn all_windows(application: Obj, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private, Ax } {
+    let scan = Scan {}
+    let until = now() + 5.0
+    let listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
+    while !listed.complete && now() < until {
+        listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
+    }
+    release_scan(move scan)
+    assert listed.complete
+    listed.windows
 }
 
 priv fn window_tile(f: ActionFixture, window: Obj) -> Option<Tile> needs { Mac } {

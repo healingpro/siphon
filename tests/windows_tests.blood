@@ -175,6 +175,22 @@ test "AppKit windows are grouped, sorted and filtered" {
         }
         assert std.hot.with_box<AxFault, f32>(mid_fault) { st => st.last_timeout } == 0.0
 
+        // Tests that need the whole list carry on after a stalled scan.
+        let list_fault = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), fail_nth: 2 })
+        defer std.hot.box_drop<AxFault>(list_fault)
+        provide { FaultAx(list_fault, false) } {
+            assert titled(all_windows(me, true, false), ["First", "Twin", "Plain"])
+        }
+        let show_fault = std.hot.box_new(AxFault { fail_attr: ns("AXWindows"), fail_nth: 1 })
+        defer std.hot.box_drop<AxFault>(show_fault)
+        provide { FaultAx(show_fault, false) } {
+            std.hot.with_box_mut<App, ()>(app_token) { st => show_preview(mut st, me_target) }
+            assert live_panel(app_token).is_none()
+            finish_scan(app_token, me_target)
+            assert live_panel(app_token) is .Some(shown) && shown.tiles.len() == 3
+        }
+        std.hot.with_box_mut<App, ()>(app_token) { st => dismiss(mut st); st.hover = Hover {} }
+
         let slow_fault = std.hot.box_new(AxFault { fail_attr: ns(""), step_s: 0.05 })
         defer std.hot.box_drop<AxFault>(slow_fault)
         provide { FaultAx(slow_fault, false) } {

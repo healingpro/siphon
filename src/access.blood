@@ -123,6 +123,19 @@ priv fn dock_list(pid: i32) -> Option<Obj> needs { Mac } {
 @derive(Copy)
 priv struct Target { application: Obj, icon: Rect, screen: Obj }
 
+// The element at a point measured from the top left. A Dock icon's image stands for the icon.
+priv fn element_at(owner: Obj, p: Point) -> Option<Obj> needs { Mac } {
+    let raw: u64 = 0
+    if Mac.ax_hit(owner, p.x.to_f32(), p.y.to_f32(), mut raw) != 0 || raw == 0 { return .None }
+    let item = Mac.later(Obj { raw })
+    for _ in 0..2 {
+        if !attr_is(item, "AXRole", "AXImage") { break }
+        let .Some(parent) = ax(item, "AXParent") else { return .None }
+        item = parent
+    }
+    .Some(item)
+}
+
 priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
     let displays = screens()
     for i in 0..Mac.count(displays) {
@@ -131,14 +144,7 @@ priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
         if !inside(p, f) { continue }
         if p.y > f.y + 180.0 && p.x > f.x + 180.0 && p.x < f.x + f.w - 180.0 { return .None }
         let top = screen_top()
-        let raw: u64 = 0
-        if Mac.ax_hit(system, p.x.to_f32(), (top - p.y).to_f32(), mut raw) != 0 || raw == 0 { return .None }
-        let item = Mac.later(Obj { raw })
-        for _ in 0..2 {
-            if !attr_is(item, "AXRole", "AXImage") { break }
-            let .Some(parent) = ax(item, "AXParent") else { return .None }
-            item = parent
-        }
+        let .Some(item) = element_at(system, Point { x: p.x, y: top - p.y }) else { return .None }
         if !attr_is(item, "AXSubrole", "AXApplicationDockItem") { return .None }
         let .Some(url) = ax(item, "AXURL") else { return .None }
         if !Mac.kind(url, Mac.class_named(c"NSURL")) { return .None }

@@ -101,13 +101,7 @@ priv fn over_dock(pid: i32, list: Obj, p: Point) -> bool needs { Mac } {
     if inside(p, bounds(list)) { return true }
     let owner = Mac.later(Mac.ax_app(pid))
     let _ = Mac.timeout(owner, 0.08)
-    let raw: u64 = 0
-    if Mac.ax_hit(owner, p.x.to_f32(), p.y.to_f32(), mut raw) != 0 || raw == 0 { return false }
-    let item = Mac.later(Obj { raw })
-    if attr_is(item, "AXRole", "AXImage") {
-        let .Some(parent) = ax(item, "AXParent") else { return false }
-        item = parent
-    }
+    let .Some(item) = element_at(owner, p) else { return false }
     attr_is(item, "AXRole", "AXDockItem") && inside(p, bounds(item))
 }
 
