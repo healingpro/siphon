@@ -2,7 +2,7 @@ Package {
     name: "siphon"
     version: "0.1.0"
     entry: "siphon.main"
-    deps: [Dep { name: "objc", allow_ffi: true }]
+    deps: [Dep { name: "objc", allow_ffi: true }, Dep { name: "fuzzy", source: .Blood }]
     ffi: Ffi {
         symbols: [
             "lineBreakMode", "font", "pointSize", "accessibilityLabel",
@@ -21,9 +21,11 @@ Package {
             "AXUIElementSetMessagingTimeout", "AXValueCreate", "AXValueGetValue", "CFAutorelease",
             "CFMachPortCreateRunLoopSource", "CFMachPortInvalidate", "CFMachPortIsValid",
             "CFRelease", "CFRetain", "CFRunLoopAddSource", "CFRunLoopGetMain",
-            "CFRunLoopRemoveSource", "CGColor", "CGEventCreateMouseEvent", "CGEventGetLocation",
+            "CFRunLoopRemoveSource", "CGColor", "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventCreateMouseEvent", "CGEventGetLocation",
             "CGEventGetFlags", "CGEventCreateCopy", "CGEventGetIntegerValueField", "CGEventTapPostEvent",
-            "siphon_dock_click", "CGEventPost", "CGEventPostToPid", "CGEventSetType", "CGEventTapCreateForPid",
+            "siphon_switch_key", "CGEventTapCreate", "siphon_dock_click", "CGEventPost", "CGEventPostToPid", "CGEventSetType", "CGEventTapCreateForPid",
+            "CGEventCreate", "CGEventCreateData", "CGEventCreateFromData", "CGEventSetTimestamp",
+            "mutableCopy", "appendData:", "mach_absolute_time",
             "CGEventTapEnable", "CGPreflightPostEventAccess", "CGPreflightScreenCaptureAccess",
             "CGRequestScreenCaptureAccess", "URLForApplicationWithBundleIdentifier:",
             "URLWithString:", "_Block_copy", "activate", "activateWithOptions:",
@@ -55,7 +57,7 @@ Package {
             "initWithCGImage:size:", "initWithContentRect:styleMask:backing:defer:",
             "initWithDesktopIndependentWindow:", "initWithFrame:", "initWithFrame:pullsDown:",
             "integerValue", "invalidate", "invalidateShadow", "isActive", "isEnabled", "isEqual:",
-            "isHiddenOrHasHiddenAncestor", "isKindOfClass:", "isTerminated", "isVisible",
+            "isVoiceOverEnabled", "wrappingLabelWithString:", "sizeThatFits:", "isHiddenOrHasHiddenAncestor", "isKindOfClass:", "isTerminated", "isVisible",
             "labelWithString:", "layer", "length", "localizedDescription", "localizedName",
             "localizedStandardContainsString:", "mainAppService", "mainQueue",
             "makeKeyAndOrderFront:", "menu", "mouseLocation", "new", "notificationCenter",
@@ -94,7 +96,7 @@ Package {
             "standardUserDefaults", "state", "status", "statusItemWithLength:",
             "stringArrayForKey:", "stringByTrimmingCharactersInSet:", "stringValue",
             "stringWithUTF8String:", "systemFontOfSize:", "systemFontOfSize:weight:",
-            "systemStatusBar", "systemUptime", "tag", "timestamp", "title", "type", "unhide",
+            "systemStatusBar", "systemUptime", "tag", "eventWithCGEvent:", "charactersIgnoringModifiers", "UTF8String", "keyCode", "modifierFlags", "timestamp", "title", "type", "unhide",
             "unregisterAndReturnError:", "unsignedLongLongValue", "visibleFrame", "whiteColor",
             "whitespaceAndNewlineCharacterSet", "window", "windowID", "windowLayer", "windowNumber",
             "windows",

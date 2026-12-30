@@ -27,11 +27,20 @@ siphon requests Accessibility first, then Screen Recording. An exclamation mark 
 
 ## Settings
 
-Click the menu bar icon and choose **Settings…**. Search by category (General, Appearance, Dock, Timing, Windows, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+Click the menu bar icon and choose **Settings…**. Search by category (General, Appearance, Dock, Timing, Window switcher, Windows, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
 
 Under **Dock → Active app Dock click**, choose **macOS default**, **Hide app**, or **Minimize windows**. Clicking an inactive app still activates it. Minimize skips full-screen windows. Excluded apps keep their usual Dock behavior.
 
 Two more options in **Dock** are off by default. **Active app indicator** adds a small accent-colored bar to the front app’s Dock icon. **Quick quit** lets you Command-right-click a running app’s Dock icon to quit. Command-Option-right-click force quits and can discard unsaved work.
+
+Under **Window switcher**, keyboard switching, Command-Tab previews and trackpad switching are independent and off by default.
+
+- **Keyboard switcher** cycles through individual windows across apps. Hold Option and press Tab to advance or Shift-Tab to go back. Type part of an app name or window title while holding Option. For example, `txed` matches TextEdit. Delete erases a character. Release Option to focus the selection, or press Escape to cancel. An empty result keeps focus where it was. The list follows your window filters and skips apps that don’t respond in time.
+- **Activation shortcut** pairs Option or Control with Tab or Space. Choose horizontal arrows, vertical arrows or Tab and Shift-Tab for navigation. The activation shortcut also cycles while held. Choose the main display, the display under the pointer or a numbered display, then choose top, center or bottom placement.
+- **Command-Tab previews** shows windows above the native macOS switcher. macOS handles selection. If the selected app’s name is ambiguous, siphon hides the previews.
+- **Trackpad switching** lets you choose three or four fingers. Set **Swipe direction** to Horizontal (right for next, left for previous) or Vertical (up for next, down for previous). Move together to open the picker. Keep swiping to browse, or reverse to go back. Lift to switch. To cancel, return to the original window and lift, or press Escape. **Swipe sensitivity** ranges from 0.5× to 2.0× in 0.1× steps. Higher values require less movement. The default is horizontal at 1.0×. This feature relies on private macOS input APIs and leaves system gestures enabled.
+
+Settings warns when the selected swipe may also switch Spaces or full-screen apps, navigate pages, open Mission Control or App Exposé, drag items or scroll with VoiceOver. Use the buttons below the warning to review **Trackpad → More Gestures** and **Accessibility → Pointer Control → Trackpad Options**. The warning updates when you return. The warning combines saved built-in and external trackpad settings, so it can include a disconnected device. Missing or unfamiliar preferences can limit detection. App-specific gestures and third-party remappings are outside this check.
 
 With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
 
@@ -75,6 +84,8 @@ Run `make test` in a graphical macOS session to check Blood logic, panel placeme
 On pull requests and pushes to `main`, CI runs Blood checks, lint and tests on macOS 15 and 26. It builds and signs the app, checks Liquid Glass compatibility, opens Settings and tests Dock previews with Screen Recording denied. Documentation-only changes skip the macOS jobs.
 
 The **Graphical regression** workflow runs nightly at 08:17 UTC, on tag pushes and from the Actions tab. It exercises both macOS versions with AppKit, Spaces, Stage Manager and all three Dock edges, including every combination of auto-hide and magnification. Before publishing a release, push the tag and confirm the workflow passed for that commit.
+
+Run `make test-switcher` for live Command-Tab previews and `make test-touch` for simulated three- and four-finger contacts. These checks post input to the active desktop. See the [graphical testing guide](tests/README.md#option-tab).
 
 For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration. `make test-actions` runs only the preview action checks: it opens four windows with the same title across two desktops, then closes, minimizes, restores, maximizes and full-screens them using middle-clicks, swipes and the thumbnail controls. It doesn't cover dragging files, so check that by hand.
 

@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 6 are complete. Phase 7 is underway.
+**Current state.** Phases 1 through 6 are complete. Phases 7 and 8 are underway.
 
 The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
@@ -127,12 +127,20 @@ The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions
 
 **Goal:** switch between individual windows from the keyboard or trackpad.
 
-- [ ] **Option-Tab switcher:** cycles through windows across all apps.
-- [ ] **Command-Tab previews:** window previews above the native app switcher. Investigate first.
-- [ ] **Fuzzy search:** filter by app name or window title.
-- [ ] **Custom shortcuts:** activation and navigation keys can be remapped.
-- [ ] **Switcher position:** choose its monitor and position.
-- [ ] **Trackpad switching:** three- or four-finger swipes. Investigate first.
+- [x] **Option-Tab switcher:** cycles through windows across all apps.
+- [x] **Command-Tab previews:** window previews above the native app switcher.
+- [x] **Fuzzy search:** filter by app name or window title.
+- [x] **Custom shortcuts:** activation and navigation keys can be remapped.
+- [x] **Switcher position:** choose its monitor and position.
+- [x] **Trackpad switching:** three- or four-finger swipes with adjustable direction and sensitivity.
+
+**Local verification.** On macOS 27.4, the [keyboard test](tests/switcher_tests.blood) verified cancellation, selection between same-titled windows, fuzzy search, deleting a character, releasing with no matches and delivery of Option-Tab after disabling the switcher. It remapped activation to Option-Space and navigation to vertical arrows and checked top placement on the pointer’s display. A separate check switched to another app on a second desktop and back to its first desktop window, verifying the focused window ID and Space both times. Negative display origins were tested in geometry tests.
+
+**Command-Tab.** The Dock exposed a frame and one selected button through `AXProcessSwitcherList`. The button had a title but no PID or app URL. Previews require a unique app name. `make test-switcher` verified two different selected apps, placement above the native switcher and unchanged focus after Escape.
+
+**Trackpad.** The [contact simulator](tests/switch_swipe_tests.blood) posted individual three- and four-finger contacts through the session event tap. Both counts activated the intended window on both axes. The live picker kept focus unchanged while cycling and reversing across same-titled windows. The test also checked a resting contact, returning to the original selection and Escape. It rejected mismatched counts, off-axis movement, short swipes, replaced fingers and unrelated lifts. Activation and repeat thresholds were tested at all 16 sensitivity settings. The recognizer reads private digitizer fields because AppKit did not consistently expose movement in the simulation.
+
+**Pending.** The macOS 15 and 26 graphical matrix has not run on this change. Physical trackpad behavior alongside system gestures and placement on a second physical monitor remain unverified.
 
 **Done when:** canceling keeps the current focus, selecting activates the intended window, and turning the switcher off restores system shortcuts.
 

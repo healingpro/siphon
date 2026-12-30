@@ -50,6 +50,7 @@ priv fn refresh_pending(mut state: App, target: Target) needs { Mac } {
 }
 
 priv fn dismiss(mut state: App) needs { Mac, objc.BlockSys } {
+    state.native_preview = false
     clear_pending(mut state)
     park(mut state)
     state.generation += 1
@@ -301,6 +302,7 @@ priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     expire(mut state, now())
     track_drag(mut state.drag, drag_board(), Mac.buttons(Mac.class_named(c"NSEvent")) != 0, now())
     if !state.trusted { return }
+    if drive_switcher(mut state) || native_switcher(mut state) { return }
     continue_jump(mut state)
     let system = state.system
     tick_at(mut state, mouse(), now(), true) { p => dock_target(system, p) }

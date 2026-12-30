@@ -214,19 +214,24 @@ priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
     (content, scroll, grid, move tiles)
 }
 
-priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: Layout) -> Preview needs { Mac } {
-    let application = Mac.retain(target.application)
-    let screen = Mac.retain(target.screen)
-    let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move geometry.frame, 128, 2, false)
+priv fn floating_panel(frame: Rect) -> Obj needs { Mac } {
+    let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move frame, 128, 2, false)
     Mac.release_on_close(panel, false)
     Mac.animation(panel, 2)
     Mac.level(panel, 25)
     Mac.behavior(panel, 257)
     Mac.hides(panel, false)
-    Mac.inactive_tooltips(panel, true)
     Mac.opaque(panel, false)
     Mac.background(panel, Mac.clear(Mac.class_named(c"NSColor")).raw)
     Mac.shadow(panel, true)
+    panel
+}
+
+priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: Layout) -> Preview needs { Mac } {
+    let application = Mac.retain(target.application)
+    let screen = Mac.retain(target.screen)
+    let panel = floating_panel(geometry.frame)
+    Mac.inactive_tooltips(panel, true)
     let empty: Vec<Tile> = []
     let (content, scroll, _grid, tiles) = build_content(delegate, application, windows, geometry, empty)
     Mac.content(panel, content)

@@ -2,7 +2,7 @@ APP = build/siphon.app
 CONTENTS = $(APP)/Contents
 BINARY = $(CONTENTS)/MacOS/siphon
 BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
-APP_INPUTS := package.blood workspace.blood $(BLOOD_SOURCES) native/Info.plist
+APP_INPUTS := package.blood package.lock workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
 .PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-actions test-windows
@@ -29,6 +29,8 @@ test-unit:
 
 test-gui:
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit Option-Tab'
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit gesture warnings'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit capture'
 	$(MAKE) test-windows
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit actions'
@@ -63,3 +65,11 @@ test-actions:
 		SIPHON_ACTION_OBSERVER="$$active" SIPHON_LIVE=action-windows $(GUI_TEST) --slot live-windows -k 'live action windows' & fixture=$$!; \
 		SIPHON_LIVE=actions $(GUI_TEST) -k 'live preview actions'; result=$$?; \
 		rm -f "$$active"; wait "$$fixture" || exit 1; exit $$result
+
+.PHONY: test-switcher
+test-switcher:
+	SIPHON_NATIVE=first $(GUI_TEST) -k 'live Command-Tab'
+
+.PHONY: test-touch
+test-touch:
+	SIPHON_TOUCH=first $(GUI_TEST) -k 'live simulated trackpad'

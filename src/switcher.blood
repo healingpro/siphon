@@ -1,0 +1,347 @@
+namespace siphon
+
+@derive(Eq, Show)
+priv enum SwitchCommand { Swipe(i64), Next, Previous, Accept, Cancel, Type(str), Delete }
+
+priv struct SwitchKeys {
+    config: SwitchConfig = SwitchConfig {}
+    swipe: SwitchSwipe = SwitchSwipe {}
+    active: bool = false
+    consumed: Set<i64> = Set.new()
+    commands: Vec<SwitchCommand> = []
+}
+
+// Pair consumed downs with their ups, even if Option was released first.
+// Leave Command-Tab and Control-Tab entirely to macOS.
+priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64) -> bool {
+    if kind == 11 {
+        return keys.consumed.remove(code)
+    }
+    if kind != 12 && !keys.swipe.origin.is_empty() {
+        let escape = keys.swipe.open && kind == 10 && code == 53
+        cancel_swipe(mut keys)
+        if escape {
+            let _ = keys.consumed.insert(code)
+            return true
+        }
+    }
+    if !keys.config.keyboard { return false }
+    let modifier = switch_modifier(keys.config)
+    let trigger = switch_trigger(keys.config)
+    let chord = flags & 0x1c0000 == modifier
+    if kind == 12 && flags & modifier == 0 {
+        if keys.active { keys.commands.push(.Accept) }
+        keys.active = false
+        return false
+    }
+    if kind == 10 && chord && keys.active && code != trigger {
+        let nav = keys.config.navigation
+        let back: i64 = if nav == 0 { 123 } else if nav == 1 { 126 } else { 48 }
+        let forward: i64 = if nav == 0 { 124 } else if nav == 1 { 125 } else { 48 }
+        if code == back || code == forward {
+            let _ = keys.consumed.insert(code)
+            keys.commands.push(if code == back && (back != forward || flags & 0x20000 != 0) { .Previous } else { .Next })
+            return true
+        }
+    }
+    if kind == 10 && code == trigger && chord {
+        keys.active = true
+        let _ = keys.consumed.insert(code)
+        keys.commands.push(if flags & 0x20000 == 0 { .Next } else { .Previous })
+        return true
+    }
+    if keys.active && (kind != 12 || !chord) {
+        keys.active = false
+        keys.commands.push(.Cancel)
+        if kind == 10 && code == 53 {
+            let _ = keys.consumed.insert(code)
+            return true
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Keyboard { config: SwitchConfig, port: u64, source: u64, context: u64 }
+
+priv fn string_value(value: Obj) -> str needs { Mac } {
+    let .Some(bytes) = Mac.utf8(value) else { return "" }
+    bytes.to_str() ?? ""
+}
+
+// Only interpret text inside an active switch. Ignore Option's accent and
+// symbol substitutions while respecting the user's current keyboard layout.
+priv fn search_key(mut keys: SwitchKeys, code: i64, event: u64) -> bool needs { Mac } {
+    if code == 51 { keys.commands.push(.Delete) }
+    else {
+        let .Some(keypress) = Mac.native_event(Mac.class_named(c"NSEvent"), event) else { return false }
+        let .Some(chars) = Mac.base_chars(keypress) else { return false }
+        let text = string_value(chars)
+        if text.is_empty() { return false }
+        for c in text.chars() {
+            if c < 32 || c == 127 || c >= 0xf700 && c <= 0xf8ff { return false }
+        }
+        keys.commands.push(.Type(move text))
+    }
+    let _ = keys.consumed.insert(code)
+    true
+}
+
+@c_fn("siphon_switch_key")
+pub fn switch_key(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
+    provide { std.Unsafe } { provide { Mac, GestureInput } {
+        let handled = std.hot.try_with_box_mut<SwitchKeys, bool>(context) { keys =>
+            if kind >= 0xfffffffe {
+                keys = SwitchKeys { config: keys.config, commands: [.Cancel] }
+                return false
+            }
+            if kind == 29 {
+                if keys.config.fingers > 0 { switch_gesture(mut keys, event) }
+                return false
+            }
+            let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
+            let flags = Mac.input_flags(event)
+            let modifier = switch_modifier(keys.config)
+            let trigger = switch_trigger(keys.config)
+            if kind == 10 && keys.active && flags & 0x1c0000 == modifier && code != trigger && code != 53
+               && search_key(mut keys, code, event) { return true }
+            switch_key_event(mut keys, kind, code, flags)
+        }
+        if handled ?? false { 0 } else { event }
+    } }
+}
+
+priv fn stop_keyboard(mut state: App) needs { Mac } {
+    close_switcher(mut state)
+    let .Some(tap) = std.mem.take(mut state.keyboard) else { return }
+    Mac.enable_tap(tap.port, false)
+    listen(tap.source, false)
+    Mac.invalidate(tap.port)
+    Mac.cf_release(tap.source)
+    Mac.cf_release(tap.port)
+    std.hot.box_drop<SwitchKeys>(tap.context)
+}
+
+priv fn refresh_keyboard(mut state: App) needs { Mac } {
+    let config = switch_config()
+    let enabled = state.trusted && (config.keyboard || config.fingers > 0)
+    if enabled && state.keyboard is .Some(tap) && tap.config == config && Mac.port_valid(tap.port) {
+        Mac.enable_tap(tap.port, true)
+        return
+    }
+    stop_keyboard(mut state)
+    if !enabled { return }
+    let context = std.hot.box_new(SwitchKeys { config })
+    // Session tap for key down/up, flags changed and mouse downs (cancel).
+    let mask: u64 = 0x2001c0a
+    if config.fingers > 0 { mask |= 0x20000000 }
+    let port = Mac.session_tap(1, 0, 0, mask, Mac.switch_handler(), context)
+    if port != 0 {
+        let source = Mac.source(0, port, 0)
+        if source != 0 {
+            state.keyboard = .Some(Keyboard { config, port, source, context })
+            listen(source, true)
+            Mac.enable_tap(port, true)
+            return
+        }
+        Mac.invalidate(port)
+        Mac.cf_release(port)
+    }
+    std.hot.box_drop<SwitchKeys>(context)
+}
+
+priv struct Candidate { application: Obj, window: Window, rank: u64 }
+priv struct Switcher {
+    panel: Obj, choices: Vec<Candidate>, index: u64, front: i32
+    trackpad: bool = false, cancel: bool = false
+    lines: Vec<str>, matches: Vec<u64>, query: str = ""
+}
+
+priv fn search_windows(lines: Vec<str>, query: str) -> Vec<u64> {
+    if query.trim().is_empty() { return [i for i in 0..lines.len()] }
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    let ranked = matcher.rank_lines(query, lines, 0, .Fuzzy)
+    [hit.index for hit in ranked]
+}
+
+priv fn update_selection(mut session: Switcher, command: SwitchCommand) {
+    if command is .Swipe(steps) {
+        let current = session.choices[0].rank == 0
+        session.index = swipe_index(session.choices.len(), current, steps)
+        session.cancel = steps == 0 || (current && session.index == 0)
+        return
+    }
+    if command == .Next || command == .Previous {
+        if !session.matches.is_empty() {
+            session.index = switch_index(session.matches.len(), .Some(session.index), command == .Previous)
+        }
+        return
+    }
+    if command is .Type(text) { session.query.push(text) }
+    else if command == .Delete && !session.query.is_empty() {
+        let end = session.query.floor_char_boundary(session.query.len() - 1)
+        session.query = session.query[0..end].clone()
+    } else { return }
+    session.matches = search_windows(session.lines, session.query)
+    session.index = 0
+}
+
+priv fn close_switcher(mut state: App) needs { Mac } {
+    let .Some(session) = std.mem.take(mut state.switcher) else { return }
+    Mac.hide(session.panel, 0)
+    Mac.release(session.panel)
+    for choice in session.choices {
+        Mac.release(choice.application)
+        Mac.release(choice.window.title)
+        if choice.window.element is .Some(element) { Mac.release(element) }
+    }
+}
+
+priv fn switch_choices(apps: Obj, recent: Vec<Focus>, front: i32) -> Vec<Candidate> needs { Mac, Private, Ax } {
+    let choices: Vec<Candidate> = []
+    let minimized = show_minimized()
+    let here = current_space_only()
+    for i in 0..Mac.count(apps) {
+        let application = Mac.at(apps, i)
+        if Mac.get_policy(application) != 0 || Mac.terminated(application) || is_excluded(application) { continue }
+        let scan = Scan { first_response_timeout: 0.025 }
+        defer release_scan(move scan)
+        let listed = scan_windows(mut scan, application, recent, minimized, here, 0.08)
+        if !listed.complete { continue }
+        for window in listed.windows {
+            if window.id == 0 { continue }
+            let current = front == Mac.pid(application) && window.active
+            let rank = if current { 0 } else { 1 + position(recent, window.element, window.id) }
+            let _ = Mac.retain(window.title)
+            if window.element is .Some(element) { let _ = Mac.retain(element) }
+            choices.push(Candidate { application: Mac.retain(application), window: window.clone(), rank })
+        }
+    }
+    choices.sort_by_key { choice => choice.rank }
+    choices
+}
+
+priv fn switch_index(count: u64, current: Option<u64>, backwards: bool) -> u64 {
+    if backwards { return ((current ?? 0) + count - 1) % count }
+    if current is .Some(index) { return (index + 1) % count }
+    0
+}
+
+priv fn swipe_index(count: u64, current: bool, steps: i64) -> u64 {
+    let n = count.to_i64()
+    let offset = if !current && steps > 0 { steps - 1 } else { steps }
+    ((offset % n + n) % n).to_u64()
+}
+
+priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Private, Ax, objc.BlockSys } {
+    dismiss(mut state)
+    state.hover = Hover {}
+    end_jump(mut state, .Replaced)
+    let front = front_pid()
+    let choices = switch_choices(Mac.running(workspace()), state.recent, front)
+    if choices.is_empty() { return }
+    let current: Option<u64> = if choices[0].rank == 0 { .Some(0) } else { .None }
+    let index = switch_index(choices.len(), current, command == .Previous)
+    let trackpad = command is .Swipe(_)
+    let frame = switch_frame(switch_area(), integer_setting("switchPosition", 0, 0, 2), if trackpad { SWIPE_HEIGHT } else { 96.0 })
+    let panel = floating_panel(frame)
+    Mac.ignore_mouse(panel, true)
+    let lines: Vec<str> = []
+    for choice in choices {
+        let name = Mac.name(choice.application) ?? ns("")
+        lines.push("${string_value(name)} ${string_value(choice.window.title)}")
+    }
+    let matches = search_windows(lines, "")
+    let session = Switcher { panel, choices: move choices, index, front, lines, matches, trackpad }
+    if trackpad { update_selection(mut session, command) }
+    state.switcher = .Some(move session)
+}
+
+priv fn display_switch(session: Switcher) needs { Mac } {
+    if session.trackpad {
+        display_swipe(session)
+        return
+    }
+    let root = view(c"NSView", rect(0.0, 0.0, 420.0, 96.0))
+    let body = panel_body(root, .Frosted, false)
+    if session.matches.is_empty() {
+        Mac.add(body, label(ns("No matching windows"), rect(22.0, 48.0, 376.0, 24.0), 17.0))
+        Mac.add(body, label(ns(session.query), rect(22.0, 20.0, 376.0, 20.0), 13.0))
+        Mac.content(session.panel, root)
+        Mac.show(session.panel)
+        return
+    }
+    let choice = session.choices[session.matches[session.index]]
+    if Mac.icon(choice.application) is .Some(icon) {
+        let image = view(c"NSImageView", rect(16.0, 20.0, 56.0, 56.0))
+        Mac.image(image, icon)
+        Mac.add(body, image)
+    }
+    let name = Mac.name(choice.application) ?? ns("Window")
+    Mac.add(body, label(name, rect(86.0, 60.0, 225.0, 20.0), 13.0))
+    let count = ns("${session.index + 1} / ${session.matches.len()}")
+    Mac.add(body, label(count, rect(324.0, 60.0, 80.0, 20.0), 12.0))
+    let title = if Mac.length(choice.window.title) == 0 { name } else { choice.window.title }
+    Mac.add(body, label(title, rect(86.0, 33.0, 315.0, 24.0), 17.0))
+    let help = if session.query.is_empty() { "Type to search     ⇧ Tab  Back     Esc  Cancel" } else { "Search: ${session.query}" }
+    let hint = label(ns(help), rect(86.0, 12.0, 315.0, 16.0), 11.0)
+    Mac.color(hint, Mac.secondary(Mac.class_named(c"NSColor")))
+    Mac.add(body, hint)
+    Mac.content(session.panel, root)
+    Mac.show(session.panel)
+}
+
+priv fn accept_switch(mut state: App) needs { Mac, Private, Ax } {
+    let .Some(session) = state.switcher else { return }
+    if session.cancel || session.matches.is_empty() { return }
+    let choice = session.choices[session.matches[session.index]]
+    let application = choice.application
+    let window = choice.window
+    if front_pid() != session.front || Mac.terminated(application) || is_excluded(application) { return }
+    // An app may focus another window while the user holds the gesture.
+    if session.trackpad && session.choices[0].rank == 0 {
+        let owner = Mac.later(Mac.ax_app(session.front))
+        let .Some(focused) = focused_window(owner) else { return }
+        if window_id(focused) != session.choices[0].window.id || front_pid() != session.front { return }
+    }
+    if !window.spot.here && window.status != .Minimized {
+        if find_window(window.id).is_some() { start_jump(mut state, application, window.id) }
+    } else if window.element is .Some(element) && window_id(element) == window.id {
+        raise_window(application, element, false)
+    }
+}
+
+priv fn drive_switcher(mut state: App) -> bool needs { Mac, Private, Ax, objc.BlockSys } {
+    let .Some(tap) = state.keyboard else { return false }
+    let commands = std.hot.with_box_mut<SwitchKeys, Vec<SwitchCommand>>(tap.context) { keys =>
+        expire_swipe(mut keys, now())
+        std.mem.take(mut keys.commands)
+    }
+    if state.switcher is .Some(session) && session.front != front_pid() {
+        close_switcher(mut state)
+        std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys =>
+            keys.active = false
+            if keys.swipe.open { keys.swipe = SwitchSwipe { blocked: true, time: now() } }
+        }
+        return true
+    }
+    if commands.is_empty() {
+        // A disabled tap or a secure input transition can swallow modifier-up.
+        if state.switcher is .Some(session) && !session.trackpad && Mac.modifiers(Mac.class_named(c"NSEvent")) & switch_modifier(tap.config) == 0 {
+            close_switcher(mut state)
+            std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys => keys.active = false }
+        }
+        return state.switcher.is_some()
+    }
+    for command in commands {
+        if command == .Cancel || command == .Accept {
+            if command == .Accept { accept_switch(mut state) }
+            close_switcher(mut state)
+        } else if std.mem.take(mut state.switcher) is .Some(session) {
+            update_selection(mut session, command)
+            state.switcher = .Some(move session)
+        } else if command == .Next || command == .Previous || command is .Swipe(_) { begin_switch(mut state, command) }
+    }
+    if state.switcher is .Some(session) { display_switch(session) }
+    true
+}

@@ -1,0 +1,336 @@
+namespace siphon
+
+test "Option-Tab pairs keys and cancels without accepting on release" {
+    let keys = SwitchKeys { config: SwitchConfig { keyboard: true } }
+    let other: Vec<u64> = [0, 0x100000, 0xc0000, 0x180000]
+    for flags in other {
+        assert !switch_key_event(mut keys, 10, 48, flags)
+        assert !switch_key_event(mut keys, 11, 48, flags)
+    }
+    assert keys.commands.is_empty()
+    assert switch_key_event(mut keys, 10, 48, 0x80000)
+    assert switch_key_event(mut keys, 11, 48, 0x80000)
+    assert switch_key_event(mut keys, 10, 48, 0xa0000)
+    assert switch_key_event(mut keys, 10, 53, 0x80000)
+    assert !switch_key_event(mut keys, 12, 58, 0)
+    assert switch_key_event(mut keys, 11, 48, 0)
+    assert switch_key_event(mut keys, 11, 53, 0)
+    assert keys.commands == [.Next, .Previous, .Cancel]
+    assert switch_key_event(mut keys, 10, 48, 0x80000)
+    assert !switch_key_event(mut keys, 12, 58, 0)
+    assert keys.commands[3] == .Next && keys.commands[4] == .Accept
+}
+
+test "Option-Tab wraps with or without a listed front window" {
+    assert switch_index(3, .None, false) == 0
+    assert switch_index(3, .None, true) == 2
+    assert switch_index(3, .Some(0), true) == 2
+    assert switch_index(3, .Some(2), false) == 0
+    assert switch_index(1, .Some(0), false) == 0
+}
+
+test "Option-Tab fuzzy search ranks app and title matches without losing twins" {
+    let lines: Vec<str> = ["TextEdit Quarterly Budget", "Safari Résumé", "TextEdit Quarterly Budget"]
+    assert search_windows(lines, "") == [0, 1, 2]
+    assert search_windows(lines, "txed") == [0, 2]
+    assert search_windows(lines, "Qrt bdgt") == [0, 2]
+    assert search_windows(lines, "RÉM") == [1]
+    assert search_windows(lines, "zzzz").is_empty()
+}
+
+priv extern service KeyFixture {
+    fn event(source: u64, code: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent"
+    fn flags(event: u64, flags: u64) = "CGEventSetFlags"
+}
+
+priv fn post_switch_key(code: u16, down: bool, flags: u64) needs { Mac, Pointer, KeyFixture } {
+    let event = KeyFixture.event(0, code, down)
+    assert event != 0
+    defer Mac.cf_release(event)
+    KeyFixture.flags(event, flags)
+    Pointer.post_input(0, event)
+}
+
+priv fn expect_switch_command(token: u64, command: SwitchCommand) needs { Mac, Private, Ax, objc.BlockSys } {
+    let until = now() + 1.0
+    while now() < until {
+        pump_events(0.02)
+        let received = std.hot.with_box_mut<App, bool>(token) { state =>
+            let .Some(tap) = state.keyboard else { return false }
+            if (std.hot.with_box<SwitchKeys, bool>(tap.context) { keys => keys.commands.contains(command) }) {
+                return drive_switcher(mut state)
+            }
+            false
+        }
+        if received { return }
+    }
+    assert false
+}
+
+test "AppKit Option-Tab preserves focus on cancel and raises the selected twin" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, KeyFixture, Pointer } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        assert Mac.trusted() && Mac.can_post()
+        let _ = Mac.policy(app(), 0)
+        Mac.finish_launching(app())
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        let a = test_window("Twin", 60.0, false)
+        let b = test_window("Twin", 420.0, false)
+        defer { Mac.close(a); Mac.close(b); Mac.release(a); Mac.release(b) }
+        Mac.show(b)
+        let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        bring_front(me)
+        Mac.front(a, 0)
+        pump_events(0.1)
+        assert Mac.active(me) && Mac.key_window(app()) == .Some(a)
+        let listed = read_windows(me, [], true, false, 0.5)
+        assert listed.complete && listed.windows.len() == 2
+        let names: Vec<str> = ["switchActivation", "switchNavigation", "switchPosition", "switchDisplay", "switchFingers"]
+        let previous = [save_default(ns(name)) for name in names]
+        defer {
+            for i in 0..names.len() {
+                let setting = ns(names[i])
+                restore_default(setting, previous[i])
+                if previous[i] is .Some(old) { assert Mac.equal(Mac.get(defaults(), setting) ?? me, old) }
+                else { assert Mac.get(defaults(), setting).is_none() }
+            }
+        }
+        for name in names { Mac.remove_key(defaults(), ns(name)) }
+        let pref = ns("optionTab")
+        let saved = save_default(pref)
+        defer {
+            restore_default(pref, saved)
+            if saved is .Some(value) { assert Mac.equal(Mac.get(defaults(), pref) ?? me, value) }
+            else { assert Mac.get(defaults(), pref).is_none() }
+        }
+        Mac.save_integer(defaults(), 1, pref)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            state.trusted = true
+            for w in listed.windows {
+                if w.id.to_i64() == Mac.window_number(b) { remember(mut state.recent, w.element ?? me) }
+            }
+            refresh_keyboard(mut state)
+            assert state.keyboard.is_some()
+        }
+        defer std.hot.with_box_mut<App, ()>(token) { state => stop_keyboard(mut state) }
+        for cancel in [true, false] {
+            assert Mac.active(me) && Mac.key_window(app()) == .Some(a)
+            post_switch_key(58, true, 0x80000)
+            let held = true
+            defer { if held { post_switch_key(58, false, 0) } }
+            post_switch_key(48, true, 0x80000)
+            post_switch_key(48, false, 0x80000)
+            expect_switch_command(token, .Next)
+            pump_events(0.05)
+            assert std.hot.with_box<App, bool>(token) { state =>
+                let .Some(session) = state.switcher else { return false }
+                Mac.visible(session.panel) && Mac.ignores_mouse(session.panel) &&
+                session.choices[session.matches[session.index]].window.id.to_i64() == Mac.window_number(b)
+            }
+            assert Mac.key_window(app()) == .Some(a)
+            if cancel {
+                post_switch_key(53, true, 0x80000)
+                post_switch_key(53, false, 0x80000)
+                expect_switch_command(token, .Cancel)
+            }
+            post_switch_key(58, false, 0)
+            held = false
+            if !cancel { expect_switch_command(token, .Accept) }
+            pump_events(0.1)
+            assert std.hot.with_box<App, bool>(token) { state => state.switcher.is_none() }
+            assert Mac.key_window(app()) == .Some(if cancel { a } else { b })
+        }
+        // Start on the other twin, narrow to a unique title, erase a
+        // no-match suffix, then accept the filtered window.
+        let letters: Vec<u16> = [6, 12, 38, 7, 12]
+        let typed: Vec<str> = []
+        for code in letters {
+            let event = KeyFixture.event(0, code, true)
+            assert event != 0
+            defer Mac.cf_release(event)
+            let keypress = Mac.native_event(Mac.class_named(c"NSEvent"), event) ?? me
+            let text = string_value(Mac.base_chars(keypress) ?? ns(""))
+            assert !text.is_empty()
+            typed.push(text.clone())
+        }
+        let prefix = typed.slice(0, 4)
+        let query = std.text.join(prefix, "")
+        Mac.title(a, ns(std.text.join(prefix, " · ")))
+        Mac.front(b, 0)
+        pump_events(0.1)
+        assert Mac.key_window(app()) == .Some(b)
+        post_switch_key(58, true, 0x80000)
+        let searching = true
+        defer { if searching { post_switch_key(58, false, 0) } }
+        post_switch_key(48, true, 0x80000)
+        post_switch_key(48, false, 0x80000)
+        expect_switch_command(token, .Next)
+        for i in 0..letters.len() {
+            post_switch_key(letters[i], true, 0x80000)
+            post_switch_key(letters[i], false, 0x80000)
+            expect_switch_command(token, .Type(typed[i].clone()))
+        }
+        assert std.hot.with_box<App, bool>(token) { state =>
+            let .Some(session) = state.switcher else { return false }
+            session.query == std.text.join(typed, "") && session.matches.is_empty()
+        }
+        post_switch_key(58, false, 0)
+        searching = false
+        expect_switch_command(token, .Accept)
+        pump_events(0.1)
+        assert Mac.key_window(app()) == .Some(b)
+        post_switch_key(58, true, 0x80000)
+        searching = true
+        post_switch_key(48, true, 0x80000)
+        post_switch_key(48, false, 0x80000)
+        expect_switch_command(token, .Next)
+        for code in letters {
+            post_switch_key(code, true, 0x80000)
+            post_switch_key(code, false, 0x80000)
+        }
+        post_switch_key(51, true, 0x80000)
+        post_switch_key(51, false, 0x80000)
+        expect_switch_command(token, .Delete)
+        assert std.hot.with_box<App, bool>(token) { state =>
+            let .Some(session) = state.switcher else { return false }
+            session.query == query && session.matches.len() == 1 &&
+            session.choices[session.matches[0]].window.id.to_i64() == Mac.window_number(a)
+        }
+        post_switch_key(58, false, 0)
+        searching = false
+        expect_switch_command(token, .Accept)
+        pump_events(0.1)
+        assert Mac.key_window(app()) == .Some(a)
+        let settings = make_settings(delegate)
+        std.hot.with_box_mut<App, ()>(token) { state => state.settings = .Some(settings.clone()) }
+        for row in [settings.activation, settings.navigation, settings.monitor, settings.placement, settings.fingers] {
+            Mac.select(row.control, 1)
+            handle(delegate, Mac.sel(c"changeSwitcher:"), row.control.raw)
+        }
+        refresh_switch_settings(settings)
+        assert Mac.selected(settings.activation.control) == 1 && Mac.selected(settings.navigation.control) == 1
+        assert Mac.selected(settings.monitor.control) == 1 && Mac.selected(settings.placement.control) == 1
+        assert switch_config().fingers == 3
+        post_switch_key(58, true, 0x80000)
+        searching = true
+        post_switch_key(49, true, 0x80000)
+        post_switch_key(49, false, 0x80000)
+        expect_switch_command(token, .Next)
+        post_switch_key(126, true, 0x80000)
+        post_switch_key(126, false, 0x80000)
+        expect_switch_command(token, .Previous)
+        assert std.hot.with_box<App, bool>(token) { state =>
+            let .Some(session) = state.switcher else { return false }
+            session.index == 0 && Mac.frame(session.panel) == switch_frame(switch_area(), 1, 96.0)
+        }
+        post_switch_key(53, true, 0x80000)
+        post_switch_key(53, false, 0x80000)
+        post_switch_key(58, false, 0)
+        searching = false
+        expect_switch_command(token, .Cancel)
+        Mac.save_integer(defaults(), 0, pref)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            refresh_keyboard(mut state)
+            assert state.keyboard is .Some(tap) && !tap.config.keyboard && tap.config.fingers == 3
+        }
+        Mac.save_integer(defaults(), 0, ns("switchFingers"))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            refresh_keyboard(mut state)
+            assert state.keyboard.is_none()
+        }
+        assert Mac.active(me)
+        post_switch_key(58, true, 0x80000)
+        post_switch_key(48, true, 0x80000)
+        post_switch_key(48, false, 0x80000)
+        post_switch_key(58, false, 0)
+        let until = Mac.date(Mac.class_named(c"NSDate"), 1.0)
+        let event = Mac.next_event(app(), 0x400, until, ns("kCFRunLoopDefaultMode"), true)
+        assert event is .Some(keypress) && Mac.key_code(keypress) == 48 && Mac.modifiers(keypress) & 0x80000 != 0
+        live_passed("keyboard switcher")
+    } }
+}
+
+test "Option-Tab custom binding moves both directions and passes the old shortcut" {
+    let keys = SwitchKeys { config: SwitchConfig { keyboard: true, activation: 3, navigation: 1 } }
+    assert !switch_key_event(mut keys, 10, 48, 0x80000)
+    assert !switch_key_event(mut keys, 10, 48, 0x100000)
+    assert switch_key_event(mut keys, 10, 49, 0x40000)
+    assert switch_key_event(mut keys, 10, 126, 0x40000)
+    assert switch_key_event(mut keys, 10, 125, 0x40000)
+    assert !switch_key_event(mut keys, 12, 59, 0)
+    assert keys.commands == [.Next, .Previous, .Next, .Accept]
+    assert switch_key_event(mut keys, 11, 126, 0)
+    assert !switch_key_event(mut keys, 11, 126, 0)
+}
+
+test "Option-Tab positions on displays with negative origins" {
+    let area = rect(-1440.0, -100.0, 1440.0, 900.0)
+    assert switch_frame(area, 0, 96.0) == rect(-930.0, 302.0, 420.0, 96.0)
+    assert switch_frame(area, 1, 96.0).y == 672.0
+    assert switch_frame(area, 2, 96.0).y == -68.0
+}
+
+test "live Command-Tab previews follow the selected app and dismiss on Escape" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, KeyFixture, Pointer } {
+        if std.sys.Env.var("SIPHON_NATIVE") != .Some("first") { std.test.skip("run make test-switcher") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        assert Mac.trusted() && Mac.can_post()
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        defer finish_test_captures(token)
+        let pref = ns("commandTab")
+        let saved = save_default(pref)
+        defer {
+            restore_default(pref, saved)
+            if saved is .Some(value) { assert Mac.equal(Mac.get(defaults(), pref) ?? delegate, value) }
+            else { assert Mac.get(defaults(), pref).is_none() }
+        }
+        Mac.save_integer(defaults(), 1, pref)
+        let front = front_pid()
+        let seen: Vec<i32> = []
+        post_switch_key(55, true, 0x100000)
+        let held = true
+        defer {
+            if held {
+                post_switch_key(53, true, 0x100000)
+                post_switch_key(53, false, 0x100000)
+                post_switch_key(55, false, 0)
+            }
+        }
+        for _ in 0..12 {
+            post_switch_key(48, true, 0x100000)
+            post_switch_key(48, false, 0x100000)
+            pump_events(0.32)
+            let .Some(hit) = native_target() else { continue }
+            let pid = Mac.pid(hit.application)
+            std.hot.with_box_mut<App, ()>(token) { state =>
+                state.trusted = true
+                let _ = native_switcher(mut state)
+            }
+            let .Some(preview) = live_panel(token) else { continue }
+            assert Mac.pid(preview.application) == pid && Mac.visible(preview.panel)
+            assert Mac.ignores_mouse(preview.panel) && Mac.frame(preview.panel).y > hit.icon.y + hit.icon.h
+            assert !preview.tiles.is_empty()
+            if !seen.contains(pid) { seen.push(pid) }
+            if seen.len() == 2 { break }
+        }
+        post_switch_key(53, true, 0x100000)
+        post_switch_key(53, false, 0x100000)
+        post_switch_key(55, false, 0)
+        held = false
+        pump_events(0.2)
+        std.sys.Stdio.eprintln("Matched native panels: ${seen.len()}, front before=$front after=${front_pid()}")
+        assert seen.len() == 2 && front_pid() == front
+        std.hot.with_box_mut<App, ()>(token) { state => assert !native_switcher(mut state) }
+        assert live_panel(token).is_none()
+        live_passed("Command-Tab previews")
+    } }
+}
