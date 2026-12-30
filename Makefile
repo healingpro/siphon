@@ -6,7 +6,7 @@ BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
 APP_INPUTS := package.blood workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
-.PHONY: app run test test-app test-denied test-live test-dock test-spaces test-windows
+.PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-windows
 app: $(BINARY)
 
 # macOS Make 3.81 rounds timestamps to seconds. Catch edits in the same second.
@@ -23,16 +23,20 @@ $(BINARY): $(APP_INPUTS)
 run: app
 	open $(APP)
 
-test:
+test-unit:
 	blood test
 	blood check
 	blood lint
+
+test-gui:
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit capture'
 	$(MAKE) test-windows
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit previews'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit integration'
 	SIPHON_GUI=relaunch $(GUI_TEST) -k 'AppKit integration'
+
+test: test-unit test-gui
 
 test-windows:
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit windows are'
