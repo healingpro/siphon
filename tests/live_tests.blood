@@ -403,10 +403,11 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     let found = current.tiles[i].button
     if !(std.hot.with_box<App, bool>(token) { state => pick(state, found) == .Some(i) }) { return false }
     let owner = Mac.later(Mac.ax_app(pid))
-    let trace: Vec<str> = ["Click on $title (window $id of $pid, front ${front_pid()}) didn't arrive:"]
+    let trace: Vec<str> = []
     let start = now()
     let thaw = 0.0
     let slowest = 0.0
+    let worst = ""
     Mac.click(found, 0)
     let jumped = std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }
     if freeze == .AtClick {
@@ -421,11 +422,19 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
             send_signal(pid, SIGCONT)
             thaw = -1.0
         }
+        let before = std.hot.with_box<App, str>(token) { state =>
+            if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
+        let previous = front_pid()
         let began = now()
         std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
-        slowest = std.f64.max(slowest, now() - began)
+        let elapsed = now() - began
         let step = std.hot.with_box<App, str>(token) { state =>
             if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
+        if elapsed > slowest {
+            slowest = elapsed
+            worst = "from=$before to=$step previousFront=$previous nextFront=${front_pid()}"
         }
         if step == "done" && ended == "" {
             ended = std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }
@@ -448,9 +457,11 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     }
     if thaw > 0.0 { send_signal(pid, SIGCONT) }
     if freeze != .Never { std.sys.Stdio.eprintln("Frozen click on $title: arrived=$arrived switched=$jumped froze=${thaw != 0.0} ended=$ended slowest=${(slowest * 1000.0).round()} ms") }
-    if freeze != .Never && (thaw == 0.0 || !jumped) { return false }
-    if slowest > 0.4 { trace.push("  siphon stopped for ${(slowest * 1000.0).round()} ms") }
-    if arrived && slowest <= 0.4 { return true }
+    let exercised = freeze == .Never || thaw != 0.0 && jumped
+    if arrived && slowest <= 0.4 && exercised { return true }
+    let status = "pid=$pid window=$id jumped=$jumped exercised=$exercised arrived=$arrived ended=$ended"
+    let timing = "continueJumpMs=${(slowest * 1000.0).round()} limitMs=400 $worst"
+    transition("click-failed", start, start + 4.0, "$status $timing")
     for line in trace { std.sys.Stdio.eprintln(line) }
     false
 }
@@ -922,7 +933,7 @@ test "live Dock previews switch Spaces" {
         while now() < active_until && !(Mac.active(home) && !Mac.active(application)) { pump(0.05) }
         assert Mac.active(home) && !Mac.active(application)
         let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
-        let arrived: Vec<bool> = []
+        let click_checks: Vec<bool> = []
         let tracked: Vec<bool> = []
         std.hot.with_box_mut<App, ()>(token) { state =>
             state.trusted = true
@@ -965,7 +976,7 @@ test "live Dock previews switch Spaces" {
         let watching = Mac.timer(Mac.class_named(c"NSTimer"), 0.1, delegate, Mac.sel(c"refresh:"), 0, true)
         defer Mac.invalidate_timer(watching)
         for title in steps {
-            arrived.push(click_through(token, target, title))
+            click_checks.push(click_through(token, target, title))
             let right = false
             let newest: u32 = 0
             let list: Vec<Window> = []
@@ -1071,8 +1082,8 @@ test "live Dock previews switch Spaces" {
         let _ = Mac.activate_app(home, 0)
         pump(0.5)
         for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
-        std.sys.Stdio.eprintln("Clicks arrived: ${std.text.show(arrived)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
-        assert arrived == [true, true, true, true]
+        std.sys.Stdio.eprintln("Click checks passed: ${std.text.show(click_checks)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
+        assert click_checks == [true, true, true, true]
         assert tracked == [true, true, true, true]
         if blocked.is_none() { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")
