@@ -716,6 +716,18 @@ priv fn check_frozen_current_space(h: FrozenHover, mut failed: Vec<str>)
     }
 }
 
+priv struct HoverPeak { seconds: f64 = 0.0, phase: str = "", pending: bool = false }
+
+priv fn hover_pending(token: u64) -> bool {
+    std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }
+}
+
+priv fn record_hover(mut peak: HoverPeak, token: u64, phase: str, seconds: f64) {
+    if seconds > peak.seconds {
+        peak = HoverPeak { seconds, phase: phase.clone(), pending: hover_pending(token) }
+    }
+}
+
 priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, objc.BlockSys } {
     let token = h.token
@@ -724,7 +736,9 @@ priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     let icon_pt = center(target.icon)
     freeze_at_icon(h, false)
     defer send_signal(pid, SIGCONT)
-    let slowest = step_icon(token, target, icon_pt)
+    let peak = HoverPeak {}
+    record_hover(mut peak, token, "panel-open", step_icon(token, target, icon_pt))
+    let started_a = hover_pending(token)
     let initial = live_panel(token)
     let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
     if initial is .Some(p) {
@@ -733,31 +747,39 @@ priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     let stop_until = now() + 3.1
     while now() < stop_until {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_live(token))
+        record_hover(mut peak, token, "panel-retry", step_live(token))
     }
+    let expired_a = !hover_pending(token)
     send_signal(pid, SIGCONT)
     let quiet_until = now() + 0.7
     while now() < quiet_until {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_live(token))
+        record_hover(mut peak, token, "panel-thawed", step_live(token))
     }
     let after_a = live_panel(token)
-    let stopped_a = if after_a is .Some(p) { p.tiles.len() == 1 && Mac.window_number(p.panel) == panel_id } else { false }
+    let stopped_a = if after_a is .Some(p) && p.tiles.len() == 1 {
+        started_a && expired_a && panel_id != 0 && Mac.window_number(p.panel) == panel_id
+            && Mac.equal(p.tiles[0].title, ns("siphon far"))
+    } else { false }
 
     freeze_at_icon(h, true)
-    slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+    record_hover(mut peak, token, "empty-open", step_icon(token, target, icon_pt))
+    let started_b = hover_pending(token) && live_panel(token).is_none()
     let stop_until_b = now() + 3.1
     while now() < stop_until_b {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        record_hover(mut peak, token, "empty-retry", step_icon(token, target, icon_pt))
     }
+    let expired_b = !hover_pending(token)
     send_signal(pid, SIGCONT)
     let quiet_until_b = now() + 0.7
     while now() < quiet_until_b {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        record_hover(mut peak, token, "empty-thawed", step_icon(token, target, icon_pt))
     }
-    let stopped_b = live_panel(token).is_none()
+    let stopped_b = started_b && expired_b && live_panel(token).is_none()
+    let slowest = peak.seconds
+    std.sys.Stdio.eprintln("Frozen hover peak phase=${peak.phase} pending=${peak.pending} panel_started=$started_a panel_expired=$expired_a empty_started=$started_b empty_expired=$expired_b")
     std.sys.Stdio.eprintln("Frozen hover throughout: panel_stopped=$stopped_a empty_stopped=$stopped_b slowest=${(slowest * 1000.0).round()} ms")
     if !stopped_a || !stopped_b || slowest > 0.4 {
         failed.push("frozen hover that never recovers")
