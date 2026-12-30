@@ -58,7 +58,7 @@ priv fn check_panel_style(delegate: Obj, target: Target, style: Appearance) need
 
 test "AppKit panels apply appearance on every Dock edge" {
     provide { std.sys.Host, Mac } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)

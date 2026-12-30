@@ -108,7 +108,7 @@ priv layer FaultAx(token: u64, synthetic: bool): Ax needs { Mac, Private, TestVa
 @timeout(ms: 20000)
 test "AppKit windows are grouped, sorted and filtered" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, LiveAx, objc.BlockSys } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
@@ -287,7 +287,7 @@ test "AppKit windows are grouped, sorted and filtered" {
 
 test "AppKit previews resume slow window reads across tick budgets" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
@@ -322,7 +322,7 @@ test "AppKit previews resume slow window reads across tick budgets" {
 
 test "AppKit previews mark active, minimized and hidden windows" {
     provide { std.sys.Host } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         provide { std.Unsafe } {
             provide { Mac, Private } {
                 let pool = Mac.pool()
@@ -372,7 +372,7 @@ priv extern service Mover {
 @timeout(ms: 20000)
 test "AppKit windows on another Space are listed and filtered" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
@@ -389,7 +389,7 @@ test "AppKit windows on another Space are listed and filtered" {
             if away.is_none() && !space.current && space.place != .FullScreen { away = .Some(space) }
         }
         let .Some(other) = away else {
-            std.sys.Stdio.eprintln("Only one desktop, so Space checks were skipped")
+            std.test.skip("Space checks need a second desktop")
             return
         }
         let near = test_window("Near", 60.0, false)

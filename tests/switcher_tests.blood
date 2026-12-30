@@ -86,7 +86,7 @@ priv fn focus_switch_fixture(me: Obj, window: Obj) needs { Mac, Private, std.sys
 
 test "AppKit Option-Tab preserves focus on cancel and raises the selected twin" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, KeyFixture, Pointer } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         assert Mac.trusted() && Mac.can_post()
