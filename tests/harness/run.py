@@ -186,9 +186,6 @@ def execute(command, log, fixtures, recorder):
 
 
 def suite(mode, directory, report, state, stack, work):
-    first, one = fixture(stack, work, 1)
-    second, two = fixture(stack, work, 2)
-    os.environ["SIPHON_FIXTURES"] = first + "," + second
     folder = work / "Stack"
     (folder / "Siphon fixture").mkdir(parents=True)
     recorder = None
@@ -211,10 +208,19 @@ def suite(mode, directory, report, state, stack, work):
         report(f"passed {label} {MARKERS.get(name, [])}")
 
     if mode != "matrix":
-        for name in ("unit", "build", "gui", "app", "switcher", "touch", "spaces", "actions"):
-            run(name)
-        report("excluded test-denied (requires distinct app grants), physical input and real media")
-        run("click", SIPHON_CLICK_FIXTURE=second if int(native("front")) == one.pid else first)
+        # Restarting Dock just after minimization can leave the clicked app
+        # running with an icon but no AX windows. Retire it before the matrix.
+        with contextlib.ExitStack() as initial:
+            first, one = fixture(initial, work, 1)
+            second, two = fixture(initial, work, 2)
+            for name in ("unit", "build", "gui", "app", "switcher", "touch", "spaces", "actions"):
+                run(name)
+            report("excluded test-denied (requires distinct app grants), physical input and real media")
+            run("click", SIPHON_CLICK_FIXTURE=second if int(native("front")) == one.pid else first)
+
+    first, one = fixture(stack, work, 3)
+    second, two = fixture(stack, work, 4)
+    os.environ["SIPHON_FIXTURES"] = first + "," + second
     matrix(state, folder, run)
 
 

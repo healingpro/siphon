@@ -1,11 +1,12 @@
 """Use real CFPreferences in a unique domain. Never restart the user's Dock."""
+import contextlib
 import os
 from pathlib import Path
 import signal
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 import run
@@ -52,6 +53,31 @@ class Harness(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "locked"):
                 run.execute(["sleep", "30"], self.folder / "log", (), None)
         self.assertEqual(calls, ["session", "release"])
+
+    def test_click_fixtures_retired_before_dock_restart(self):
+        active = set()
+
+        def fixture(stack, work, index):
+            active.add(index)
+            stack.callback(active.remove, index)
+            return str(index), Mock(pid=index)
+
+        def observe(command, log, fixtures, recorder):
+            self.assertEqual(active, {1, 2})
+            if log.stem == "click":
+                self.assertIn("SIPHON_CLICK_FIXTURE=2", command)
+
+        def matrix(state, folder, run_case):
+            self.assertEqual(active, {3, 4})
+            self.assertEqual(os.environ["SIPHON_FIXTURES"], "3,4")
+
+        with contextlib.ExitStack() as stack:
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(patch.dict(os.environ))
+            stack.enter_context(patch.multiple(run, fixture=fixture, execute=observe, matrix=matrix,
+                                               native=lambda *args: b"1", MARKERS={}))
+            run.suite("full", work, lambda message: None, {}, stack, work)
+        self.assertFalse(active)
 
     def test_matrix(self):
         run.settings({})
