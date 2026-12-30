@@ -40,6 +40,8 @@ priv struct AxFault {
     fail_attr: Obj
     fail_nth: u64 = 0
     seen_attr: u64 = 0
+    after_tabs: bool = false
+    reading_tabs: bool = false
     fail_id: bool = false
     step_s: f64 = 0.0
     clock_s: f64 = 100.0
@@ -72,7 +74,9 @@ priv layer FaultAx(token: u64, synthetic: bool): Ax needs { Mac, Private, TestVa
             if f.attr_calls == 0 { f.first_timeout = f.last_timeout }
             f.attr_calls += 1
             f.clock_s += f.step_s
-            if Mac.equal(name, f.fail_attr) {
+            if Mac.equal(name, ns("AXTabs")) { f.reading_tabs = true }
+            if Mac.equal(name, ns("AXChildren")) { f.reading_tabs = false }
+            if Mac.equal(name, f.fail_attr) && (!f.after_tabs || f.reading_tabs) {
                 f.seen_attr += 1
                 if f.seen_attr == f.fail_nth { return true }
             }
@@ -269,6 +273,42 @@ test "AppKit windows are grouped, sorted and filtered" {
                 assert repeated.complete && titled(repeated.windows, ["Twin", "Plain", "First"])
                 let minimized = scan.found.filter { row => row.window.status == .Minimized }
                 assert std.hot.with_box<AxFault, u64>(tab_fault) { st => st.seen_attr } == minimized.len() + 1
+                release_scan(move scan)
+            }
+            // Fail the second background title, after one title and the tab
+            // array are retained. A fresh .Reading bar cannot satisfy this.
+            let later = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), after_tabs: true, fail_nth: 2 })
+            defer std.hot.box_drop<AxFault>(later)
+            provide { FaultAx(later, false) } {
+                let scan = Scan {}
+                {
+                    let pool = Mac.pool()
+                    defer Mac.drain(pool)
+                    let partial = scan_windows(mut scan, me, recent, true, false, 0.2)
+                    assert !partial.complete
+                    assert scan.found.any({ row =>
+                        if row.tabs is .Reading(bar) {
+                            return bar.found_group && bar.items.is_some() && bar.item > 0 &&
+                                bar.needs_title && bar.titles.len() == 1 &&
+                                (Mac.equal(bar.titles[0], ns("Second")) || Mac.equal(bar.titles[0], ns("Third")))
+                        }
+                        false
+                    })
+                }
+                for _ in 0..2 {
+                    let resumed = scan_windows(mut scan, me, recent, true, false, 0.2)
+                    assert resumed.complete
+                    assert scan.found.any({ row =>
+                        if row.tabs is .Bar(names) {
+                            return names.len() == 2 && names.any({ n => Mac.equal(n, ns("Second")) }) &&
+                                names.any({ n => Mac.equal(n, ns("Third")) })
+                        }
+                        false
+                    })
+                    assert [w.id for w in resumed.windows] == [w.id for w in mixed]
+                    assert titled(resumed.windows, ["Twin", "Plain", "First"])
+                    assert std.hot.with_box<AxFault, u64>(later) { f => f.seen_attr } == 3
+                }
                 release_scan(move scan)
             }
             Mac.hide_app(app(), 0)

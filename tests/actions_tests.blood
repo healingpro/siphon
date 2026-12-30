@@ -214,6 +214,18 @@ test "AppKit actions reach the intended window" {
         }
         if window_tile(f, twins[0]) is .Some(tile) { assert abilities(tile) == Abilities {} }
 
+        // Simulate a stale AX element resolving to a different same-titled
+        // sibling. The invalid slot must stay empty without losing the valid one.
+        let .Some(a) = window_tile(f, twins[0]) else { assert false; return }
+        let .Some(b) = window_tile(f, twins[1]) else { assert false; return }
+        assert a.id != 0 && b.id != 0 && a.id != b.id && a.element.is_some() && b.element.is_some()
+        let expected_id = b.id
+        let resolved = action_elements([Tile { id: expected_id, ..a }, b], Mac.pid(f.target.application))
+        assert resolved.len() == 2 && resolved[0].is_none()
+        let .Some(valid) = resolved[1] else { assert false; return }
+        assert still_window(valid, expected_id) == .Some(true)
+        Mac.release(valid)
+
         press_control(f, twins[1], 0)
         follow_up(f, 0.8)
         assert Mac.visible(twins[0]) && !Mac.visible(twins[1]) && Mac.visible(twins[2])

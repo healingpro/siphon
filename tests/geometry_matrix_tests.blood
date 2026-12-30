@@ -1,0 +1,55 @@
+namespace siphon
+
+priv fn fits_visible(frame: Rect, visible: Rect) -> bool {
+    frame.w > 0.0 && frame.h > 0.0 && frame.x >= visible.x && frame.y >= visible.y &&
+        frame.x + frame.w <= visible.x + visible.w && frame.y + frame.h <= visible.y + visible.h
+}
+
+test "small display matrix keeps panels, media and scrolled tiles reachable" {
+    for screen in [rect(0.0, 0.0, 1024.0, 768.0), rect(-1024.0, -384.0, 1024.0, 768.0)] {
+        for edge in [Edge.Left, .Right, .Bottom] {
+            for hidden in [true, false] {
+                let inset = if hidden { 0.0 } else { 48.0 }
+                let visible = match edge {
+                    .Left => rect(screen.x + inset, screen.y, screen.w - inset, screen.h - 24.0)
+                    .Right => rect(screen.x, screen.y, screen.w - inset, screen.h - 24.0)
+                    .Bottom => rect(screen.x, screen.y + inset, screen.w, screen.h - inset - 24.0)
+                }
+                for side in [20.0f64, 64.0, 128.0] {
+                    let zoom = if side == 20.0 { 0.0 } else { 128.0 }
+                    let outside = if hidden { 5.0 } else { 0.0 }
+                    let icon = match edge {
+                        .Left => rect(screen.x - outside, center(screen).y, side, side)
+                        .Right => rect(screen.x + screen.w - side + outside, center(screen).y, side, side)
+                        .Bottom => rect(center(screen).x, screen.y - outside, side, side)
+                    }
+                    assert edge_for(icon, screen) == edge
+                    for count in [1u64, 30] {
+                        for media in [true, false] {
+                            let style = Appearance { size: thumbnail_size(if media { 150 } else { 75 }), header: media }
+                            let .Some(g) = dock_layout(icon, screen, visible, zoom, count, style, media) else { assert false; return }
+                            assert g.player == media && fits_visible(g.frame, visible) && overlap(icon, g.frame) == 0.0
+                            let first = tile_rect(g, 0)
+                            let last = tile_rect_at(g, count - 1, max_scroll(g))
+                            assert fits_visible(first, g.frame) && fits_visible(last, g.frame)
+                            for scale in [1.0f64, 2.0] {
+                                let pixels = stream_dimension(first.w, scale, scale)
+                                assert pixels == (first.w * scale).round().to_u64()
+                            }
+                        }
+                    }
+                }
+                if edge == .Bottom { continue }
+                let left = edge == .Left
+                let x = if left { screen.x } else { screen.x + screen.w - 44.0 }
+                let list = rect(x, screen.y, 44.0, screen.h - 24.0)
+                let corner = rect(if left { x } else { x - 96.0 }, screen.y - 9.0, 140.0, 130.0)
+                assert folder_edge(corner, screen, list) == edge
+                for rows in [0u64, 3, 12] {
+                    let g = folder_geometry(corner, bounds_on_edge(corner, edge, visible, 128.0), rows)
+                    assert fits_visible(g.frame, visible) && overlap(g.frame, list) == 0.0 && overlap(g.frame, corner) == 0.0
+                }
+            }
+        }
+    }
+}
