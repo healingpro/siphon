@@ -1,0 +1,40 @@
+name: setup-blood-cached
+description: >-
+  Installs the pinned Blood compiler toolchain and restores the incremental Blood
+  compiler cache (~/.cache/blood) keyed by macOS runner version, toolchain version,
+  and workspace source hashes.
+inputs:
+  os-key:
+    description: "Runner OS label (e.g. macos-15 or macos-26) to scope the compiler cache."
+    required: true
+outputs:
+  version:
+    description: "Resolved Blood compiler version (X.Y.Z)."
+    value: ${{ steps.blood.outputs.version }}
+  cache-hit:
+    description: "Whether the exact Blood compiler cache key matched."
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: "Primary cache key for saving on main."
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: blood
+      uses: anomalyco/blood/.github/actions/setup-blood@dev
+
+    # Restore compiled object files and workspace store entries from main.
+    # Ephemeral locks and tmp directories are excluded. Only pushes to main
+    # save this cache so pull requests never evict shared entries.
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cache/blood/objs
+          ~/.cache/blood/toolchain
+          ~/.cache/blood/plan.key
+          ~/.cache/blood/v1/ws
+          ~/.cache/blood/v1/bin-id
+        key: blood-compile-v1-${{ inputs.os-key }}-${{ steps.blood.outputs.version }}-${{ hashFiles('workspace.blood', 'package.blood', 'objc/**/*.blood', 'src/**/*.blood', 'tests/**/*.blood') }}
+        restore-keys: |
+          blood-compile-v1-${{ inputs.os-key }}-${{ steps.blood.outputs.version }}-

@@ -23,7 +23,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+      - id: blood
+        uses: ./.github/actions/setup-blood-cached
+        with:
+          os-key: ${{ matrix.os }}
 
       - run: blood check
       - run: blood lint
@@ -36,6 +39,19 @@ jobs:
             echo "Look up NSGlassEffectView at runtime to support macOS 15."
             exit 1
           fi
+
+      # Only pushes to main save the compiler store so PRs never evict shared cache entries.
+      - name: Save Blood compiler cache
+        if: github.event_name == 'push' && steps.blood.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/toolchain
+            ~/.cache/blood/plan.key
+            ~/.cache/blood/v1/ws
+            ~/.cache/blood/v1/bin-id
+          key: ${{ steps.blood.outputs.cache-key }}
 
   # Keep the required "verify" check even when the macOS matrix is skipped.
   # The graphical jobs can fail without blocking a merge.
@@ -105,7 +121,7 @@ jobs:
             '*.blood' ':!.agents/**' \
             ':!tests/timing_tests.blood' ':!tests/spaces_tests.blood' \
             ':!tests/app_tests.blood' ':!tests/gui_tests.blood' \
-            package.lock .github/workflows/ci.yml)
+            package.lock .github/workflows/ci.yml .github/actions/)
           if [[ -n "$shared" ]]; then
             app=true
             graphical_windows=true
@@ -159,7 +175,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+      - uses: ./.github/actions/setup-blood-cached
+        with:
+          os-key: ${{ matrix.os }}
 
       - name: Launch the signed app and open Settings
         run: make test-app 2>&1 | tee app.log
@@ -216,7 +234,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+      - uses: ./.github/actions/setup-blood-cached
+        with:
+          os-key: ${{ matrix.os }}
 
       - name: Open some apps
         run: |
