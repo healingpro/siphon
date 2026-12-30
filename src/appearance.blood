@@ -145,12 +145,12 @@ priv fn panel_body(root: Obj, background: Background, sample: bool) -> Obj needs
     frosted
 }
 
-priv fn choice(delegate: Obj, options: Vec<str>) -> Obj needs { Mac } {
+priv fn choice(delegate: Obj, selector: std.ffi.CStr, options: Vec<str>) -> Obj needs { Mac } {
     let button = Mac.autorelease(Mac.init_popup(Mac.alloc(Mac.class_named(c"NSPopUpButton")),
                                                  move rect(236.0, 2.0, 160.0, 32.0), false))
     for title in options { Mac.add_choice(button, ns(title)) }
     Mac.target(button, delegate)
-    Mac.action(button, Mac.sel(c"changeAppearance:"))
+    Mac.action(button, Mac.sel(selector))
     button
 }
 

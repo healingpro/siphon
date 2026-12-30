@@ -1,0 +1,224 @@
+namespace siphon
+
+priv struct DockClick {
+    pid: i32, port: u64, source: u64
+    quitting: i32 = 0
+    force: bool = false
+    minimize: i32 = 0
+    down: u64 = 0
+    front: i32 = 0
+    began: f64 = 0.0
+}
+
+priv const STANDARD_CLICK: i64 = 0
+priv const HIDE_CLICK: i64 = 1
+priv const MINIMIZE_CLICK: i64 = 2
+
+priv fn dock_option(name: str) -> bool needs { Mac } {
+    let .Some(value) = Mac.get(defaults(), ns(name)) else { return false }
+    Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.integer(value) == 1
+}
+
+priv fn dock_click_mode() -> i64 needs { Mac } {
+    let .Some(value) = Mac.get(defaults(), ns("dockClick")) else { return STANDARD_CLICK }
+    if !Mac.kind(value, Mac.class_named(c"NSNumber")) { return STANDARD_CLICK }
+    let mode = Mac.integer(value)
+    if mode == HIDE_CLICK || mode == MINIMIZE_CLICK { mode } else { STANDARD_CLICK }
+}
+
+// Never scan another process from inside a Dock event callback. Consume the
+// request once, and abandon it if focus changed before the next timer tick.
+priv fn minimize_clicked_app(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
+    let .Some(tap) = std.mem.take(mut state.clicks) else { return }
+    let pid = tap.minimize
+    tap.minimize = 0
+    state.clicks = .Some(move tap)
+    if pid == 0 || dock_click_mode() != MINIMIZE_CLICK { return }
+    let .Some(application) = Mac.frontmost(workspace()) else { return }
+    if Mac.pid(application) != pid || is_excluded(application) { return }
+    let scan = Scan {}
+    defer release_scan(move scan)
+    let listed = scan_windows(mut scan, application, [], false, false, 0.2)
+    if !listed.complete || Mac.terminated(application) || front_pid() != pid { return }
+    let windows = listed.windows.filter { w => w.status == .Open && w.id != 0 && w.spot.place != .FullScreen }
+    let distant = remote_windows(pid, [w.id for w in windows if w.element.is_none()])
+    for w in distant { let _ = Mac.autorelease(w.element) }
+    if Mac.terminated(application) || front_pid() != pid { return }
+    dismiss(mut state)
+    let deadline = now() + 0.5
+    let busy = false
+    for window in windows {
+        if now() >= deadline || Mac.terminated(application) { break }
+        let target = window.element
+        if target.is_none() && distant.find_index({ w => w.id == window.id }) is .Some(i) {
+            target = .Some(distant[i].element)
+        }
+        let .Some(element) = target else { continue }
+        defer { let _ = Mac.timeout(element, 0.0) }
+        if read_window_id(element, deadline, mut busy) != window.id {
+            if busy { break }
+            continue
+        }
+        if !ax_begin(element, deadline, mut busy) { break }
+        let error = Mac.set_attribute(element, ns("AXMinimized"), flag(true))
+        if error == AX_CANNOT_COMPLETE { break }
+    }
+}
+
+priv fn stop_clicks(mut state: App) needs { Mac } {
+    let .Some(tap) = std.mem.take(mut state.clicks) else { return }
+    Mac.enable_tap(tap.port, false)
+    listen(tap.source, false)
+    Mac.invalidate(tap.port)
+    Mac.cf_release(tap.source)
+    Mac.cf_release(tap.port)
+    if tap.down != 0 { Mac.cf_release(tap.down) }
+}
+
+priv fn refresh_clicks(mut state: App) needs { Mac } {
+    let pid = if state.trusted && (dock_click_mode() != STANDARD_CLICK || dock_option("quickQuit")) && desktop_dock() is .Some(dock) { Mac.pid(dock) } else { 0 }
+    if state.clicks is .Some(tap) && tap.pid == pid && Mac.port_valid(tap.port) { return }
+    stop_clicks(mut state)
+    if pid == 0 { return }
+    // Left and right down, up and dragged.
+    let port = Mac.make_tap(pid, 0, 0, 0xde, Mac.click_handler(), key(state.delegate))
+    if port == 0 { return }
+    let source = Mac.source(0, port, 0)
+    if source == 0 {
+        Mac.invalidate(port)
+        Mac.cf_release(port)
+        return
+    }
+    state.clicks = .Some(DockClick { pid, port, source })
+    listen(source, true)
+    Mac.enable_tap(port, true)
+}
+
+// Hand long presses back to the Dock. Mark only our copy so it passes the tap.
+priv const SOURCE_USER_DATA: u32 = 42
+priv const REPLAY_TAG: i64 = 0x53495048
+priv fn release_hold(mut state: App) needs { Mac } {
+    let .Some(tap) = std.mem.take(mut state.clicks) else { return }
+    if tap.down != 0 && now() - tap.began >= 0.3 {
+        if Mac.buttons(Mac.class_named(c"NSEvent")) & 1 != 0 {
+            Mac.set_input_field(tap.down, SOURCE_USER_DATA, REPLAY_TAG)
+            Mac.post(tap.pid, tap.down)
+        }
+        Mac.cf_release(tap.down)
+        tap.down = 0
+    }
+    state.clicks = .Some(move tap)
+}
+
+priv fn clicked_url(pid: i32, event: u64) -> Option<Obj> needs { Mac } {
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 0.04)
+    let .Some(item) = element_at(owner, Mac.event_position(event)) else { return .None }
+    if !attr_is(item, "AXSubrole", "AXApplicationDockItem") { return .None }
+    let .Some(hit) = ax(item, "AXURL") else { return .None }
+    .Some(hit)
+}
+
+priv fn quit_modifier(flags: u64) -> Option<bool> {
+    match flags & 0x1e0000 {
+        0x100000 => .Some(false)
+        0x180000 => .Some(true)
+        _ => .None
+    }
+}
+
+// Refuse ambiguous icons when several instances share a bundle URL.
+priv fn quit_target(pid: i32, event: u64) -> Option<Obj> needs { Mac } {
+    let .Some(url) = clicked_url(pid, event) else { return .None }
+    let apps = Mac.running(workspace())
+    let target: Option<Obj> = .None
+    for i in 0..Mac.count(apps) {
+        let app = Mac.at(apps, i)
+        let .Some(bundle) = Mac.bundle_url(app) else { continue }
+        if !Mac.equal(url, bundle) || Mac.terminated(app) { continue }
+        if target.is_some() || is_excluded(app) || Mac.get_policy(app) != 0 { return .None }
+        target = .Some(app)
+    }
+    target
+}
+
+priv fn right_click(mut tap: DockClick, kind: u32, event: u64) -> bool needs { Mac } {
+    let previous = tap.quitting
+    tap.quitting = 0
+    let consumed = kind == 4 && previous != 0
+    if !dock_option("quickQuit") || kind == 4 && !consumed { return consumed }
+    let .Some(force) = quit_modifier(Mac.input_flags(event)) else { return consumed }
+    let .Some(target) = quit_target(tap.pid, event) else { return consumed }
+    if kind == 3 {
+        tap.quitting = Mac.pid(target)
+        tap.force = force
+        return true
+    }
+    if Mac.pid(target) == previous && force == tap.force {
+        let _ = if force { Mac.force_quit(target) } else { Mac.quit(target) }
+    }
+    true
+}
+
+priv fn active_icon(pid: i32, event: u64) -> Option<Obj> needs { Mac } {
+    // Shift, Control, Option and Command all have native Dock meanings.
+    if Mac.input_flags(event) & 0x1e0000 != 0 { return .None }
+    let .Some(front) = Mac.frontmost(workspace()) else { return .None }
+    let .Some(url) = Mac.bundle_url(front) else { return .None }
+    let .Some(hit) = clicked_url(pid, event) else { return .None }
+    if !Mac.equal(url, hit) || is_excluded(front) { return .None }
+    .Some(front)
+}
+
+priv fn filter_click(mut tap: DockClick, proxy: u64, kind: u32, event: u64) -> bool needs { Mac } {
+    if kind == 0xfffffffe || kind == 0xffffffff {
+        if tap.down != 0 { Mac.cf_release(tap.down); tap.down = 0 }
+        tap.quitting = 0
+        if kind == 0xfffffffe && Mac.port_valid(tap.port) { Mac.enable_tap(tap.port, true) }
+        return false
+    }
+    if event == 0 || Mac.input_field(event, SOURCE_USER_DATA) == REPLAY_TAG { return false }
+    if kind == 7 { tap.quitting = 0; return false }
+    if kind == 3 || kind == 4 { return right_click(mut tap, kind, event) }
+    if kind == 1 {
+        if dock_click_mode() == STANDARD_CLICK { return false }
+        if tap.down != 0 { Mac.cf_release(tap.down); tap.down = 0 }
+        let .Some(front) = active_icon(tap.pid, event) else { return false }
+        tap.down = Mac.copy_input(event)
+        tap.front = Mac.pid(front)
+        tap.began = now()
+        return tap.down != 0
+    }
+    if tap.down == 0 { return false }
+    let down = tap.down
+    tap.down = 0
+    defer Mac.cf_release(down)
+    if kind == 2 && now() - tap.began < 0.3 && active_icon(tap.pid, event) is .Some(front) && Mac.pid(front) == tap.front
+        && front_pid() == tap.front {
+        let mode = dock_click_mode()
+        if mode == MINIMIZE_CLICK {
+            tap.minimize = tap.front
+            return true
+        }
+        let owner = Mac.later(Mac.ax_app(tap.front))
+        let _ = Mac.timeout(owner, 0.08)
+        if mode == HIDE_CLICK && set_flag(owner, "AXHidden", true) { return true }
+    }
+    // A drag or cancelled click still needs its original down before this event.
+    Mac.post_before(proxy, down)
+    false
+}
+
+@c_fn("siphon_dock_click")
+pub fn dock_click(proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
+    provide { Mac } {
+        let handled = std.hot.try_with_box_mut<App, bool>(context) { state =>
+            let .Some(tap) = std.mem.take(mut state.clicks) else { return false }
+            let consumed = filter_click(mut tap, proxy, kind, event)
+            state.clicks = .Some(move tap)
+            consumed
+        }
+        if handled ?? false { return 0 }
+        event
+    }
+}

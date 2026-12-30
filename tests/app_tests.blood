@@ -8,8 +8,6 @@ priv extern service Launch {
     @objc("setAddsToRecentItems:") fn add_recent(obj: Obj, value: bool)
     @objc("setArguments:") fn set_arguments(obj: Obj, values: Obj)
     @objc("openApplicationAtURL:configuration:completionHandler:") fn open_app(obj: Obj, url: Obj, config: Obj, b: objc.OnceBlock<fn(u64, u64) -> ()>)
-    @objc("terminate") fn quit(obj: Obj) -> bool
-    @objc("forceTerminate") fn force_quit(obj: Obj) -> bool
     @objc("UTF8String") fn utf8(obj: Obj) -> std.ffi.CStr
     @objc("greenComponent") fn green(obj: Obj) -> f64
     @objc("blueComponent") fn blue(obj: Obj) -> f64
@@ -114,12 +112,12 @@ priv fn launch_bundle(bundle: str, mut started: Option<Obj>) -> Obj needs { Mac,
 }
 
 priv fn stop_app(application: Obj) needs { Mac, Launch, std.sys.Stdio } {
-    let _ = Launch.quit(application)
+    let _ = Mac.quit(application)
     let until = now() + 6.0
     while now() < until && !Mac.terminated(application) { pump(0.1) }
     if Mac.terminated(application) { return }
     std.sys.Stdio.eprintln("Process ${Mac.pid(application)} ignored the request to quit, so it was stopped")
-    let _ = Launch.force_quit(application)
+    let _ = Mac.force_quit(application)
     pump(0.5)
 }
 
@@ -713,7 +711,7 @@ priv fn close_fixture(mut session: Session) needs { Mac, Private, Ax, Launch } {
     let preview = fixture.application
     defer Mac.release(preview)
     if fixture.cleanup is .QuitPreview {
-        let _ = Launch.quit(preview)
+        let _ = Mac.quit(preview)
         let quit_until = now() + 2.0
         while now() < quit_until && !Mac.terminated(preview) { pump(0.05) }
     } else if fixture_window(preview, session.name) is .Some(window) && window.element is .Some(element)

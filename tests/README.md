@@ -31,6 +31,18 @@ Use [the Makefile](../Makefile) to find a focused native test. Run `make test` a
 
 ## What the test must prove
 
+### Dock clicks
+
+This check runs separately from `make test-live`. Use an unlocked Mac with a disposable, non-excluded app running in the background. Give it two visible, minimizable windows on the current desktop and a Dock icon on the main display. Stop other Dock click utilities, then replace the bundle ID below with the fixture’s ID.
+
+```sh
+SIPHON_CLICK_FIXTURE=com.example.fixture BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k 'live Dock click'
+```
+
+The test checks the icon URL before each click, then verifies activation, hiding and reactivation using the foreground PID and hidden state. It then checks the active indicator’s position and mouse pass-through, minimizes both windows, and verifies their original IDs and minimized state in a complete scan. Switching back to the default removes the tap when Quick quit is off.
+
+Test **Quick quit** separately with a disposable app. Check that Command-right-click sends a normal quit request and respects a cancelled save prompt. Use a fresh disposable process with no unsaved work to check Command-Option-right-click. Verify the original PID exits. Never test force quit on a working app.
+
 ### Dock visibility and exclusions
 
 Trace the switch, dismissal, hide, reveal and excluded hover separately. Two failures in [PR #27](https://github.com/healingpro/siphon/pull/27) looked alike until the traces separated them.
@@ -52,6 +64,8 @@ The exclusion check starts with the panel dismissed. When changing app switching
 ### Input, window identity and focus
 
 - Queue mouse-down and mouse-up before pumping AppKit for a click. [`click_button`](live_actions_tests.blood) does this because synchronous mouse tracking can block waiting for the release. After pumping events or tracking a menu, reacquire `live_panel` and check its window number before touching its views. A saved panel can already have been released.
+- For swipes, check the live panel number, window ID and accumulated movement before ending the gesture. On [macOS 15](https://github.com/healingpro/siphon/actions/runs/52792799082/job/163410148329), all four movement events arrived but the end never reached the handler. The test can resend the end once while the same swipe is still pending. Keep the separate status and frame assertions.
+- Run both preview-action processes through `make test-actions`. The fixture keeps answering Accessibility requests until the observer finishes its final complete scan. Exiting as soon as the last window closes can interrupt that scan.
 - Validate the current sender, live app and window ID again when dispatching [an action](../src/actions.blood), including bulk actions. A stale element, title or tile index can point to a sibling. Test menu rebuilds, closed targets, fixed-size windows and an edited document's real save prompt.
 - Distinguish a window on another Space that AX hasn't seen yet from a known window whose identity changed. Never redirect an action to a different window. Bound the total time spent on an unresponsive app across all targets. A timed-out read leaves the state unknown. A timed-out write may have arrived, so inspect the result before retrying.
 - Establish focus after opening the first panel. Log the front PID, target window ID, Space and [jump result](../src/spaces.blood) across the action. Respect `MovedOn` when another app takes focus. Shrink a window before testing a second maximize so the action has to change it.

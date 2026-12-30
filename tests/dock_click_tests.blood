@@ -1,0 +1,124 @@
+namespace siphon
+
+// Use a disposable, running app with two ordinary windows on the current desktop.
+test "live Dock click activates, hides and minimizes" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Pointer, LiveAx, objc.BlockSys } {
+        let .Some(bundle) = std.sys.Env.var("SIPHON_CLICK_FIXTURE") else { std.test.skip("set SIPHON_CLICK_FIXTURE to a disposable app's bundle ID"); return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        assert Mac.trusted() && Mac.can_post()
+        let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns(bundle))
+        assert Mac.count(apps) == 1
+        let target = Mac.at(apps, 0)
+        let pid = Mac.pid(target)
+        let .Some(home) = Mac.frontmost(workspace()) else { assert false; return }
+        assert pid != Mac.pid(home) && !Mac.app_hidden(target) && !is_excluded(target)
+        let .Some(icon) = dock_icon(target) else { assert false; return }
+        let initial = all_windows(target, true, false)
+        assert initial.len() == 2
+        for w in initial { assert w.status == .Open && w.id != 0 && w.element.is_some() }
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        let original = cg_mouse()
+        let indicator = Mac.get(defaults(), ns("activeIndicator"))
+        let saved = Mac.get(defaults(), ns("dockClick"))
+        defer {
+            std.hot.with_box_mut<App, ()>(token) { state =>
+                stop_clicks(mut state)
+                clear_indicator(mut state)
+            }
+            if indicator is .Some(value) { Mac.save(defaults(), value, ns("activeIndicator")) }
+            else { Mac.remove_key(defaults(), ns("activeIndicator")) }
+            if saved is .Some(value) { Mac.save(defaults(), value, ns("dockClick")) }
+            else { Mac.remove_key(defaults(), ns("dockClick")) }
+            let restored = Mac.get(defaults(), ns("dockClick"))
+            let _ = Mac.unhide(target)
+            for w in initial {
+                if w.element is .Some(element) && still_window(element, w.id) == .Some(true) {
+                    let _ = run(element, .Restore)
+                }
+            }
+            let _ = Mac.activate_app(home, 0)
+            move_pointer(original, 0.05)
+            let current_mark = Mac.get(defaults(), ns("activeIndicator"))
+            if indicator is .Some(value) { assert current_mark is .Some(current) && Mac.equal(current, value) }
+            else { assert current_mark.is_none() }
+            if saved is .Some(value) { assert restored is .Some(current) && Mac.equal(current, value) }
+            else { assert restored.is_none() }
+        }
+        Mac.save_integer(defaults(), 1, ns("activeIndicator"))
+        Mac.save_integer(defaults(), 1, ns("dockClick"))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            state.trusted = true
+            refresh_clicks(mut state)
+            assert state.clicks.is_some()
+        }
+        let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
+        let edge = edge_for(flip(bounds(icon), screen_top()), screen)
+        if dock_flag("autohide") { reveal_dock_icon(edge, screen, icon) }
+        for step in 0..4 {
+            if step == 3 { Mac.save_integer(defaults(), MINIMIZE_CLICK, ns("dockClick")) }
+            hover_dock_icon(edge, screen, icon, center(bounds(icon)))
+            let p = cg_mouse()
+            let .Some(item) = element_at(Mac.later(Mac.system()), p) else { assert false; return }
+            let .Some(url) = ax(item, "AXURL") else { assert false; return }
+            assert Mac.bundle_url(target) is .Some(expected) && Mac.equal(url, expected)
+            assert (front_pid() == pid) == (step == 1 || step == 3)
+            if step == 1 || step == 3 {
+                std.hot.with_box_mut<App, ()>(token) { state =>
+                    update_indicator(mut state)
+                    let .Some(mark) = state.indicator else { assert false; return }
+                    assert mark.pid == pid && Mac.visible(mark.panel) && Mac.ignores_mouse(mark.panel)
+                    assert inside(center(Mac.frame(mark.panel)), flip(bounds(icon), screen_top()))
+                }
+            }
+            std.sys.Stdio.eprintln("Dock click $step: front=${front_pid()}, target=$pid")
+            click_button(p, 0)
+            if step == 3 {
+                std.hot.with_box_mut<App, ()>(token) { state => minimize_clicked_app(mut state) }
+                let until = now() + 3.0
+                loop {
+                    let windows = all_windows(target, true, false)
+                    if windows.len() == 2 && initial.all({ original =>
+                        windows.any({ w => w.id == original.id && w.status == .Minimized })
+                    }) { break }
+                    assert now() < until
+                    pump_events(0.05)
+                }
+                assert !Mac.app_hidden(target)
+                continue
+            }
+            assert (wait_until(2.0) {
+                if step == 1 { Mac.app_hidden(target) && front_pid() != pid }
+                else { !Mac.app_hidden(target) && front_pid() == pid }
+            })
+        }
+        Mac.save_integer(defaults(), 0, ns("activeIndicator"))
+        Mac.save_integer(defaults(), 0, ns("dockClick"))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            refresh_clicks(mut state)
+            assert state.clicks.is_none()
+            update_indicator(mut state)
+            assert state.indicator.is_none()
+        }
+    } }
+}
+
+test "quick quit requires exact modifiers and never infers force from Option alone" {
+    assert quit_modifier(0) == .None
+    assert quit_modifier(0x80000) == .None
+    assert quit_modifier(0x120000) == .None
+    assert quit_modifier(0x140000) == .None
+    assert quit_modifier(0x100000) == .Some(false)
+    assert quit_modifier(0x180000) == .Some(true)
+}
+
+test "active indicator follows all three Dock edges and disappears offscreen" {
+    let screen = rect(0.0, 0.0, 1000.0, 800.0)
+    assert indicator_frame(rect(300.0, 0.0, 50.0, 50.0), screen) == rect(312.0, 2.0, 26.0, 4.0)
+    assert indicator_frame(rect(0.0, 200.0, 50.0, 50.0), screen) == rect(2.0, 212.0, 4.0, 26.0)
+    assert indicator_frame(rect(950.0, 200.0, 50.0, 50.0), screen) == rect(994.0, 212.0, 4.0, 26.0)
+    assert indicator_frame(rect(300.0, -40.0, 50.0, 50.0), screen) == EMPTY
+}

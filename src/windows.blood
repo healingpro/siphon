@@ -209,6 +209,7 @@ priv struct ScannedWindow {
 }
 
 priv struct Scan {
+    first_response_timeout: f64 = 0.0
     hidden: Option<bool> = .None
     focus_checked: bool = false
     focused: Option<Obj> = .None
@@ -236,7 +237,10 @@ priv fn read_header(mut scan: Scan, application: Obj, deadline: f64, mut busy: b
     let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
     defer { let _ = Ax.timeout(owner, 0.0) }
     if scan.hidden.is_none() {
-        let hidden = ax_flag_read(owner, "AXHidden", deadline, mut busy)
+        // A frozen app can consume the whole scan budget on this first read.
+        // Hover retries keep their progress and give responsive apps the rest.
+        let first = if scan.first_response_timeout > 0.0 { std.f64.min(deadline, Ax.clock() + scan.first_response_timeout) } else { deadline }
+        let hidden = ax_flag_read(owner, "AXHidden", first, mut busy)
         if busy { return }
         scan.hidden = .Some(hidden)
     }

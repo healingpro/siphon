@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 6 are complete. Phase 7 starts with investigating how to intercept Dock clicks.
+**Current state.** Phases 1 through 6 are complete. Phase 7 is underway.
 
 The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
@@ -112,12 +112,14 @@ The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions
 
 ## Phase 7: Dock icon actions
 
-**Goal:** control apps by clicking their Dock icons. Investigate first how to intercept Dock clicks.
+**Goal:** control apps by clicking their Dock icons. A Dock-specific event tap can intercept clicks. On macOS 27.4, suppressing both mouse events kept the foreground app in place. Passing the next click through activated the test app. See the [live click check](tests/README.md#dock-clicks).
 
-- [ ] **Click to minimize:** clicking the active app's icon minimizes its windows.
-- [ ] **Click to hide:** alternative behavior that hides the active app.
-- [ ] **Quick quit:** Command-right-click quits, and adding Option force quits.
-- [ ] **Active app indicator:** the active app is marked on the Dock.
+- [x] **Click to minimize:** clicking the active app's icon minimizes its windows.
+- [x] **Click to hide:** clicking the active app’s icon hides it.
+- [x] **Quick quit:** Command-right-click quits, and adding Option force quits.
+- [x] **Active app indicator:** the active app is marked on the Dock.
+
+**Local verification.** On macOS 27.4 with a bottom Dock, auto-hide and magnification off, a disposable app activated, hid, reactivated and minimized both same-titled windows. The indicator covered the active icon without taking mouse input. Separate disposable processes exited on normal and forced quit gestures. The macOS 15 and 26 graphical matrix is still pending.
 
 **Done when:** the user can choose minimize, hide or standard macOS behavior (one at a time), and clicking an inactive app still activates it.
 

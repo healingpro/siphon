@@ -68,6 +68,7 @@ priv fn permissions_page(name: str) needs { Mac } {
 
 priv fn refresh(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     state.trusted = Mac.trusted()
+    refresh_clicks(mut state)
     let recording = Mac.recording()
     let ready = state.trusted && recording
     if !ready { revoke_capture(mut state) }

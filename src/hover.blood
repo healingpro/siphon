@@ -200,7 +200,7 @@ priv fn show_preview_live(mut state: App, target: Target, p: Point, live: bool,
     end_jump(mut state, .Replaced)
     clear_pending(mut state)
     let until = now() + 2.5
-    let scan = Scan {}
+    let scan = Scan { first_response_timeout: 0.08 }
     let listed = scan_windows(mut scan, target.application, state.recent, show_minimized(), current_space_only(), 0.2)
     let .Apply(_, active_target) = check_live_after_read(mut state, p, live, target, probe) else {
         release_scan(move scan)
@@ -295,6 +295,9 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
+    release_hold(mut state)
+    update_indicator(mut state)
+    if state.trusted { minimize_clicked_app(mut state) }
     expire(mut state, now())
     track_drag(mut state.drag, drag_board(), Mac.buttons(Mac.class_named(c"NSEvent")) != 0, now())
     if !state.trusted { return }

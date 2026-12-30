@@ -27,7 +27,11 @@ siphon requests Accessibility first, then Screen Recording. An exclamation mark 
 
 ## Settings
 
-Click the menu bar icon and choose **Settings…**. Search by category (General, Timing, Windows, Appearance, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+Click the menu bar icon and choose **Settings…**. Search by category (General, Appearance, Dock, Timing, Windows, Capture or Permissions) or by setting name. **Launch at login** starts siphon in the background when you sign in. If macOS asks for approval, allow siphon in System Settings → General → Login Items & Extensions.
+
+Under **Dock → Active app Dock click**, choose **macOS default**, **Hide app**, or **Minimize windows**. Clicking an inactive app still activates it. Minimize skips full-screen windows. Excluded apps keep their usual Dock behavior.
+
+Two more options in **Dock** are off by default. **Active app indicator** adds a small accent-colored bar to the front app’s Dock icon. **Quick quit** lets you Command-right-click a running app’s Dock icon to quit. Command-Option-right-click force quits and can discard unsaved work.
 
 With **Hide menu bar icon** on, open `siphon.app` again to bring up Settings, even if siphon is already running. From there you can restore the icon, manage permissions, or quit.
 

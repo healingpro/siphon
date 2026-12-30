@@ -24,6 +24,9 @@ priv struct App {
     trusted: bool = false
     system: Obj
     hover: Hover = Hover {}
+    indicator: Option<Indicator> = .None
+    indicator_retry: f64 = 0.0
+    clicks: Option<DockClick> = .None
     reveal: u64 = 0
     generation: u64 = 0
     worker: Obj
@@ -68,6 +71,8 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         let _ = Mac.timer(timers, 2.0, state.delegate, Mac.sel(c"refresh:"), 0, true)
         let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
     } else if selector == Mac.sel(c"applicationWillTerminate:") {
+        stop_clicks(mut state)
+        clear_indicator(mut state)
         let _ = shutdown_captures(mut state)
         end_jump(mut state, .Replaced)
         unfollow(mut state)
@@ -91,6 +96,15 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         else if selector == Mac.sel(c"windowDidBecomeKey:") { refresh_login(s) }
         else if selector == Mac.sel(c"toggleLogin:") { toggle_login(s) }
         else if selector == Mac.sel(c"toggleIcon:") { Mac.set_visible(state.menu.status, Mac.get_state(s.hide.control) != 1) }
+        else if selector == Mac.sel(c"toggleDockOption:") {
+            let name = if sender == s.quick.control.raw { "quickQuit" } else { "activeIndicator" }
+            Mac.save_integer(defaults(), Mac.get_state(Obj { raw: sender }), ns(name))
+            refresh_clicks(mut state)
+        }
+        else if selector == Mac.sel(c"changeDockClick:") {
+            Mac.save_integer(defaults(), Mac.selected(s.dock_click.control), ns("dockClick"))
+            refresh_clicks(mut state)
+        }
         else if selector == Mac.sel(c"changeDelay:") {
             Mac.save_integer(defaults(), Mac.integer(Obj { raw: sender }), delay_key(s.hover.control.raw == sender))
             refresh_delays(s)
@@ -149,7 +163,7 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
         c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
-        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
+        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:",
         c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
         c"closeWindow:", c"minimizeWindow:", c"restoreWindow:", c"maximizeWindow:", c"fullScreenWindow:"

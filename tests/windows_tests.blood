@@ -45,6 +45,7 @@ priv struct AxFault {
     clock_s: f64 = 100.0
     attr_calls: u64 = 0
     last_timeout: f32 = -1.0
+    first_timeout: f32 = -1.0
 }
 
 priv extern service TestValues {
@@ -68,6 +69,7 @@ priv fn synthetic_attribute(element: Obj, name: Obj, mut raw: u64) -> i32 needs 
 priv layer FaultAx(token: u64, synthetic: bool): Ax needs { Mac, Private, TestValues } {
     fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
         let should_fail = std.hot.with_box_mut<AxFault, bool>(token) { f =>
+            if f.attr_calls == 0 { f.first_timeout = f.last_timeout }
             f.attr_calls += 1
             f.clock_s += f.step_s
             if Mac.equal(name, f.fail_attr) {
@@ -181,6 +183,20 @@ test "AppKit windows are grouped, sorted and filtered" {
         provide { FaultAx(list_fault, false) } {
             assert titled(all_windows(me, true, false), ["First", "Twin", "Plain"])
         }
+        // A frozen app stalls on the first read. Keep the full scan resumable
+        // without giving that one request the entire scan budget.
+        let frozen = std.hot.box_new(AxFault { fail_attr: ns("AXHidden"), fail_nth: 1 })
+        defer std.hot.box_drop<AxFault>(frozen)
+        provide { FaultAx(frozen, false) } {
+            std.hot.with_box_mut<App, ()>(app_token) { st => show_preview(mut st, me_target) }
+            let timeout = std.hot.with_box<AxFault, f32>(frozen) { st => st.first_timeout }
+            assert timeout > 0.0 && timeout <= 0.08
+            assert std.hot.with_box<App, bool>(app_token) { st => st.pending.is_some() }
+            finish_scan(app_token, me_target)
+            assert live_panel(app_token) is .Some(shown) && shown.tiles.len() == 3
+        }
+        std.hot.with_box_mut<App, ()>(app_token) { st => dismiss(mut st); st.hover = Hover {} }
+
         let show_fault = std.hot.box_new(AxFault { fail_attr: ns("AXWindows"), fail_nth: 1 })
         defer std.hot.box_drop<AxFault>(show_fault)
         provide { FaultAx(show_fault, false) } {

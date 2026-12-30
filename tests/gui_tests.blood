@@ -45,9 +45,13 @@ test "AppKit integration" {
         let menu = std.hot.with_box<App, Menu>(token) { state => state.menu }
         if mode == "relaunch" {
             assert delay(true) == 0 && delay(false) == 750
+            assert dock_click_mode() == MINIMIZE_CLICK
             assert !Mac.visible(menu.status)
         } else {
             Mac.set_visible(menu.status, true)
+            Mac.remove_key(defaults(), ns("dockClick"))
+            Mac.remove_key(defaults(), ns("quickQuit"))
+            Mac.remove_key(defaults(), ns("activeIndicator"))
             Mac.remove_key(defaults(), delay_key(true))
             Mac.remove_key(defaults(), delay_key(false))
             Mac.remove_key(defaults(), minimized_key())
@@ -75,6 +79,11 @@ test "AppKit integration" {
             return
         }
         assert Mac.visible(s.window)
+        // The 768-point CI desktop leaves about 620 points for Settings content.
+        // The denied-capture check samples down to the Thumbnail size label.
+        let sample_end = SETTINGS_HEIGHT - Mac.frame(s.sample).y
+        std.sys.Stdio.eprintln("Appearance sample ends $sample_end points below the document top")
+        assert SETTINGS_HEIGHT - Mac.frame(s.thumbnail.view).y <= 620.0
         assert (Mac.get_state(s.login.control) == 1) == (Mac.status(login_service()) == 1)
         assert Mac.integer(s.hover.control) == delay(true).to_i64()
         assert Mac.integer(s.dismissal.control) == delay(false).to_i64()
@@ -92,6 +101,17 @@ test "AppKit integration" {
             assert Mac.integer(s.quality.control) == 3 && Mac.integer(s.rate.control) == 5 && Mac.integer(s.keep.control) == 0
             for name in ["captureScale", "captureFPS", "keepAliveSeconds"] { Mac.remove_key(defaults(), ns(name)) }
             assert Mac.get_state(s.hide.control) == 1
+            assert Mac.selected(s.dock_click.control) == MINIMIZE_CLICK
+            assert Mac.get_state(s.quick.control) == 1 && Mac.get_state(s.indicator.control) == 1
+            Mac.click(s.quick.control, 0)
+            Mac.click(s.indicator.control, 0)
+            assert !dock_option("quickQuit") && !dock_option("activeIndicator")
+            Mac.select(s.dock_click.control, 0)
+            handle(delegate, Mac.sel(c"changeDockClick:"), s.dock_click.control.raw)
+            assert dock_click_mode() == STANDARD_CLICK
+            Mac.remove_key(defaults(), ns("dockClick"))
+            Mac.remove_key(defaults(), ns("quickQuit"))
+            Mac.remove_key(defaults(), ns("activeIndicator"))
             Mac.click(s.hide.control, 0)
             assert Mac.visible(menu.status)
             assert !show_minimized() && Mac.get_state(s.minimized.control) == 0
@@ -110,6 +130,21 @@ test "AppKit integration" {
         handle(delegate, Mac.sel(c"controlTextDidChange:"), s.search.raw)
         assert Mac.is_hidden(s.login.control)
         assert !Mac.is_hidden(s.access.control) && !Mac.is_hidden(s.record.control)
+        query(s, "Dock")
+        assert !Mac.is_hidden(s.dock_click.control) && !Mac.is_hidden(s.quick.control) && !Mac.is_hidden(s.indicator.control)
+        assert Mac.is_hidden(s.login.control) && Mac.is_hidden(s.sample)
+        assert Mac.get_state(s.quick.control) == 0 && Mac.get_state(s.indicator.control) == 0
+        Mac.click(s.quick.control, 0)
+        Mac.click(s.indicator.control, 0)
+        assert dock_option("quickQuit") && dock_option("activeIndicator")
+        query(s, "Dock click")
+        assert !Mac.is_hidden(s.dock_click.control) && Mac.selected(s.dock_click.control) == 0
+        Mac.select(s.dock_click.control, 1)
+        handle(delegate, Mac.sel(c"changeDockClick:"), s.dock_click.control.raw)
+        assert dock_click_mode() == HIDE_CLICK
+        Mac.select(s.dock_click.control, MINIMIZE_CLICK)
+        handle(delegate, Mac.sel(c"changeDockClick:"), s.dock_click.control.raw)
+        assert dock_click_mode() == MINIMIZE_CLICK
         query(s, "menu bar")
         assert !Mac.is_hidden(s.hide.control) && Mac.is_hidden(s.login.control)
         query(s, "timing")
