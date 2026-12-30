@@ -141,6 +141,20 @@ priv fn drag_attempts(token: u64, button: Obj, seconds: f64) -> u64 needs { Mac,
     count
 }
 
+// macOS can refuse to activate another app for a background process, so ask
+// through Accessibility as well.
+priv fn bring_front(application: Obj) needs { Mac, Private, std.sys.Stdio } {
+    let _ = Mac.activate_app(application, 0)
+    let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
+    let _ = Mac.timeout(owner, 0.5)
+    let _ = Mac.set_attribute(owner, ns("AXFrontmost"), flag(true))
+    if !(wait_until(1.5) { front_pid() == Mac.pid(application) }) { std.sys.Stdio.eprintln("Couldn't bring pid ${Mac.pid(application)} forward. In front: ${front_pid()}") }
+}
+
+priv fn stage(began: f64, name: str) needs { Mac, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Step at ${(now() - began).round()} s: $name")
+}
+
 // Report a failed step right away, so that a timeout doesn't hide it.
 priv fn note(mut failed: Vec<str>, began: f64, step: str) needs { Mac, std.sys.Stdio } {
     std.sys.Stdio.eprintln("Failed after ${(now() - began).round()} s: $step")
@@ -223,9 +237,12 @@ test "live preview actions reach windows on every Space" {
         for window in known { Mac.release(window.element) }
         let failed: Vec<str> = []
         let began = now()
-        let _ = Mac.activate_app(home, 0)
-        let _ = wait_until(1.5) { Mac.active(home) }
+        // macOS can activate this newly started process when its first panel opens.
+        let _ = point_at(f, near[0])
+        pump_events(0.3)
+        bring_front(home)
 
+        stage(began, "middle-click")
         // Closing with a middle-click never changes focus.
         if !close_twin(f, near[0], home, [near[1], far[0], far[1]]) { note(mut failed, began, "middle-click on this Space") }
 
@@ -241,6 +258,7 @@ test "live preview actions reach windows on every Space" {
         press(f, near[1], .Minimize)
         if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button on this Space") }
         pump_events(0.5)
+        stage(began, "swipe to maximize")
         let _ = point_at(f, near[1])
         swipe_down(-160)
         let full = flip(Mac.visible_frame(screen), screen_top())
@@ -248,30 +266,34 @@ test "live preview actions reach windows on every Space" {
             note(mut failed, began, "swipe away from the Dock")
         }
 
-        let _ = Mac.activate_app(home, 0)
+        bring_front(home)
         pump_events(0.4)
+        stage(began, "maximize on another Space")
         press(f, far[1], .Maximize)
         if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) {
             let seen = [(w.id == far[1], w.spot, w.frame) for w in twins(f)]
             note(mut failed, began, "maximize on another Space: ${std.text.show(seen)}, front=${front_pid() == Mac.pid(application)}, jump=${std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }}")
         }
         pump_events(0.6)
+        stage(began, "shrink")
         // Shrink it so that the next maximize has something to change.
         if twin(f, far[1]) is .Some(w) && w.element is .Some(element) { let _ = set_pair(element, "AXSize", 2, 400.0, 300.0) }
         if !(wait_until(2.0) { if twin(f, far[1]) is .Some(w) { !close_to(w.frame, full) } else { false } }) { note(mut failed, began, "shrink before maximizing again") }
 
+        stage(began, "return to the first Space")
         let _ = point_at(f, near[1])
         click_button(cg_mouse(), 0)
         if !(wait_until(4.0) { if twin(f, near[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return to the first Space") }
         pump_events(0.6)
-        let _ = Mac.activate_app(home, 0)
-        let _ = wait_until(1.5) { Mac.active(home) }
+        bring_front(home)
+        stage(began, "middle-click on another Space")
         if !close_twin(f, far[0], home, [near[1], far[1]]) { note(mut failed, began, "middle-click on another Space") }
         if twin(f, far[1]) is .Some(w) && w.spot.here { note(mut failed, began, "Space kept after closing") }
         press(f, far[1], .Maximize)
         if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) { note(mut failed, began, "maximize a known window on another Space") }
         pump_events(0.6)
 
+        stage(began, "hold a file")
         // A file held over a frozen app's window on another Space tries to switch once,
         // even though macOS keeps activating siphon. Moving away and back tries again.
         if point_at(f, near[1]) is .Some(tile) {
@@ -296,11 +318,13 @@ test "live preview actions reach windows on every Space" {
         } else { note(mut failed, began, "preview for a held file") }
         std.hot.with_box_mut<App, ()>(token) { state => dismiss(mut state); end_jump(mut state, .Replaced) }
         pump_events(1.0)
+        stage(began, "return after the frozen app")
         let _ = point_at(f, far[1])
         click_button(cg_mouse(), 0)
         if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return after the frozen app") }
         pump_events(0.6)
 
+        stage(began, "full screen")
         for minimized in [false, true] {
             let state = if minimized { "a minimized" } else { "an open" }
             if minimized {
@@ -320,9 +344,10 @@ test "live preview actions reach windows on every Space" {
             pump_events(1.0)
         }
 
+        stage(began, "close all")
         if point_at(f, far[1]) is .Some(tile) { handle(delegate, Mac.sel(c"closeAll:"), tile.button.raw) }
         if !(wait_until(3.0) { twins(f).is_empty() }) { note(mut failed, began, "close all") }
-        let _ = Mac.activate_app(home, 0)
+        bring_front(home)
         std.sys.Stdio.eprintln("Preview actions took ${(now() - began).round()} s")
         assert failed.is_empty()
         live_passed(name)

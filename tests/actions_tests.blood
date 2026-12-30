@@ -228,8 +228,10 @@ test "AppKit actions reach the intended window" {
         assert window_tile(f, gone).is_some()
         Mac.close(gone)
         press_control(f, gone, 0)
-        follow_up(f, 0.8)
-        assert live_panel(token).is_some() && window_tile(f, gone).is_none()
+        let gone_until = now() + 2.4 // An action's result is watched for 2.5 s.
+        while window_tile(f, gone).is_some() && now() < gone_until { follow_up(f, 0.1) }
+        assert live_panel(token).is_some()
+        assert window_tile(f, gone).is_none()
         for window in [twins[0], twins[2], fixed] { assert Mac.visible(window) }
 
         let document = create(c"NSDocument")
