@@ -1,0 +1,65 @@
+# Testing graphical changes
+
+**Could this test pass if the action never happened?** For a middle-click, identify the open window, check that it closes, then check that its same-titled siblings and the foreground app are unchanged.
+
+## Pick the smallest check that reaches the behavior
+
+| Change | Check | What to verify |
+|---|---|---|
+| Panels, appearance, settings, capture or controls | `make test-gui` | AppKit behavior, actual frames, stream cleanup and settings after relaunch |
+| Dock hover, dismissal or exclusions | `make test-dock` | Both timing modes on the current Dock configuration |
+| Window discovery and ordering | `make test-windows` | Grouping, filters and interrupted Accessibility reads |
+| Focus, Spaces or frozen apps | `make test-spaces` | Window identity, active Space, responsiveness and recovery |
+| Preview actions | `make test-actions` | Four same-titled windows on two desktops. Check real file dragging separately |
+| Signed app or permissions | `make test-app` or `make test-denied` | The launched bundle's permissions and behavior |
+
+Use [the Makefile](../Makefile) to find a focused native test. Run `make test` and `blood build` once on the final code. `make test` includes `test-gui`. `make test-live` groups Dock, Spaces and actions. See [Verify](../README.md#verify) for manual checks.
+
+## Prepare the Mac
+
+- Use an unlocked, idle graphical session. Run one desktop suite at a time. Have two running Dock apps with windows and a second ordinary desktop for Spaces. Use disposable fixtures for close, drag and freeze tests.
+- Check Accessibility, input posting and Screen Recording for the process doing each job. The terminal and signed app can have different grants. The denied test needs a recording-capable observer and a denied app. Leave the CI runner's privacy setup on the runner.
+- Before changing settings, record the original types, values and absent keys. Install cleanup first and verify it after failures too. Restore the pointer, release synthetic buttons and modifiers, resume frozen fixtures and stop only processes the test started. Restore Dock booleans as booleans even when `defaults read` prints `0` or `1`.
+
+## When a check fails
+
+1. Find the first failed assertion or last completed step in the job log. Record the commit, OS, Dock edge, auto-hide, magnification, timing and permissions that matter. Keep the failed attempt. A later workflow summary can hide which step failed.
+2. Identify what would distinguish an app fault, an invalid test setup and a host problem. Log the transition **before** changing behavior. Include elapsed time, phase, expected and observed IDs, and the last good state. Print progress as it happens. For a hang, sample the blocked process. Redact personal window titles and contents.
+3. Reproduce the failing configuration. If it only fails on CI, narrow the diagnostic run to that case. Compile the native test locally first and declare new FFI symbols in [package.blood](../package.blood). `blood check` alone missed an undeclared diagnostic binding. Keep temporary tracing off the PR branch.
+4. Fix the first proven failure and check other callers with the same assumption. Exercise missing or stale input as well as success. Preserve the assertion and a bounded deadline. Only increase a timeout when measurements show progress.
+5. If the fix fails, stop and record which prediction was wrong. Recheck the raw trace by step and review the whole change for ways the test could pass incorrectly before pushing again. A stricter test can expose a pre-existing bug. Check the evidence before calling it a regression.
+
+## What the test must prove
+
+### Dock visibility and exclusions
+
+Trace the switch, dismissal, hide, reveal and excluded hover separately. Two failures in [PR #27](https://github.com/healingpro/siphon/pull/27) looked alike until the traces separated them.
+
+- **Switch.** A magnified icon can extend past the Dock list. [`over_dock`](../src/reveal.blood) also asks [`element_at`](../src/access.blood) what's under the pointer. Verify that the new panel belongs to the intended app, stays open under a resting pointer and releases auto-hide when the pointer leaves.
+- **Reveal.** An icon's center goes offscreen before the Dock finishes hiding. Returning to the edge mid-slide can leave the Dock hidden. Use [`wait_for_dock`](live_tests.blood) for two matching, nonempty frames in the expected state. Check the screen edge with `dock_shown`. A hidden magnified icon can still overlap the pointer.
+- **Exclusion.** First show that the app can open a preview. After excluding it, use `hover_dock_icon`, wait through the hover delay and verify the visible frame, actual pointer and hit item's `AXURL`. Require both an absent panel and an unchanged preview generation. Following a retreating icon offscreen used to pass this check.
+
+The exclusion check starts with the panel dismissed. When changing app switching, also move directly from an open preview to a neighboring excluded icon under magnification and check that the previous preview goes away.
+
+### Window scans and capture
+
+- A timed-out Accessibility (AX) read can interrupt a scan before the first window or halfway through the list. Even a zero scan budget leaves the 80 ms per-call timeout set by [`new_delegate`](../src/main.blood). Waiting longer did nothing when there was no panel and no timer to resume the scan. In tests without the timer, use [`finish_scan`](actions_tests.blood) after `show_preview` to drive `continue_preview`, then assert the expected tiles.
+- For absence, counts or ordering, preserve the same `Scan` until `complete` or fail at the deadline. [`all_windows`](actions_tests.blood) does this for an empty focus history. A single `list_windows` discards completeness. Use [`FaultAx`](windows_tests.blood) to exercise stalls deterministically.
+- If a Spaces check reports a missing tile or wrong count, inspect [`click_frozen` and `check_capture_windows`](live_tests.blood). They still rely on a single scan. Log scan completion and the IDs returned before blaming capture or focus.
+- Distinguish a missing window, missing pixels and an icon fallback. Check that frames actually arrive and change. For denied capture, first prove the observer can [see the fixture's pixels](app_tests.blood). `SIPHON_CAPTURE=off` covers fallback only.
+- Shut streams down with `finish_test_captures`. If unrelated captures fail too, inspect the host's capture logs before relaunching repeatedly. During Phase 6, `replayd` reported “Too many open files”. The source of the exhaustion was never established. Restarting that shared service can interrupt recordings and screen sharing and needs explicit permission.
+
+### Input, window identity and focus
+
+- Queue mouse-down and mouse-up before pumping AppKit for a click. [`click_button`](live_actions_tests.blood) does this because synchronous mouse tracking can block waiting for the release. After pumping events or tracking a menu, reacquire `live_panel` and check its window number before touching its views. A saved panel can already have been released.
+- Validate the current sender, live app and window ID again when dispatching [an action](../src/actions.blood), including bulk actions. A stale element, title or tile index can point to a sibling. Test menu rebuilds, closed targets, fixed-size windows and an edited document's real save prompt.
+- Distinguish a window on another Space that AX hasn't seen yet from a known window whose identity changed. Never redirect an action to a different window. Bound the total time spent on an unresponsive app across all targets. A timed-out read leaves the state unknown. A timed-out write may have arrived, so inspect the result before retrying.
+- Establish focus after opening the first panel. Log the front PID, target window ID, Space and [jump result](../src/spaces.blood) across the action. Respect `MovedOn` when another app takes focus. Shrink a window before testing a second maximize so the action has to change it.
+- Stale pasteboard contents can outlast a drag. Check a fresh file drag and button release. A resting drag can activate siphon. Simulate that transition with a frozen target and require one switch attempt while hovering, then another after leaving and returning. Check a real drag separately. Record which Spaces and displays the test actually used.
+
+## Before calling it green
+
+1. Match the run to the intended commit. [Regular CI](../.github/workflows/ci.yml) can report `verify` green while [Graphical regression](../.github/workflows/graphical.yml) fails. Documentation-only PRs can skip both macOS builds. For a PR that needs graphical verification, dispatch the separate workflow on the PR branch.
+2. Check all ten graphical jobs. Each of macOS 15 and 26 runs `gui`, `spaces` (including preview actions) and three Dock edges. Each edge covers auto-hide and magnification independently on and off, with default and instant timing. A reduced diagnostic run covers only its selected cases.
+3. Check the test exit status and the live markers required by the workflow. For example, after saving a successful Dock run's output, run `tests/require-live.sh dock.log "Dock frames, default timing" "Dock frames, instant timing"` from the repository root. A skip or missing marker leaves that coverage unverified.
+4. Link the runs in the PR. Record failed attempts and retries on the same commit, manual checks and remaining gaps. A successful retry alone leaves the original failure unexplained.
