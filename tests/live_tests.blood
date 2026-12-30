@@ -417,8 +417,19 @@ priv fn set_window(application: Obj, title: str, name: str, value: bool) needs {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
     }
-    // Full-screen and minimize animations take about a second.
-    pump(2.0)
+    // Wait for full-screen or minimize transitions to complete instead of sleeping a fixed 2 s.
+    let until = now() + 2.5
+    while now() < until {
+        pump(0.1)
+        let .Some(window) = titled_window(application, title) else { continue }
+        let done = if name == "AXFullScreen" {
+            (window.spot.place == .FullScreen) == value
+        } else if name == "AXMinimized" {
+            (window.status == .Minimized) == value
+        } else { true }
+        if done { break }
+    }
+    pump(if name == "AXFullScreen" { 0.4 } else { 0.2 })
 }
 
 // Run beside the next test, as a separate app with a window on two desktops.
@@ -840,7 +851,8 @@ test "live Dock previews switch Spaces" {
         // The first click starts in another app. The rest start in this one, and
         // an app that is already in front handles focus differently.
         let _ = Mac.activate_app(home, 0)
-        pump(0.8)
+        let active_until = now() + 1.5
+        while now() < active_until && !(Mac.active(home) && !Mac.active(application)) { pump(0.05) }
         assert Mac.active(home) && !Mac.active(application)
         let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
         let arrived: Vec<bool> = []
@@ -886,12 +898,19 @@ test "live Dock previews switch Spaces" {
         defer Mac.invalidate_timer(watching)
         for title in steps {
             arrived.push(click_through(token, target, title))
-            pump(0.4)
             // Sorting and the outline both depend on the real focus notification.
-            let newest = std.hot.with_box<App, u32>(token) { state => if state.recent.is_empty() { 0 } else { state.recent[0].id } }
-            let recent = std.hot.with_box<App, Vec<Focus>>(token) { state => state.recent.clone() }
-            let list = list_windows(application, recent, false, false)
-            let right = list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active
+            let right = false
+            let newest: u32 = 0
+            let list: Vec<Window> = []
+            let focus_until = now() + 0.8
+            while now() < focus_until {
+                pump(0.05)
+                newest = std.hot.with_box<App, u32>(token) { state => if state.recent.is_empty() { 0 } else { state.recent[0].id } }
+                let recent = std.hot.with_box<App, Vec<Focus>>(token) { state => state.recent.clone() }
+                list = list_windows(application, recent, false, false)
+                right = list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active
+                if right { break }
+            }
             tracked.push(right)
             if !right {
                 let seen = [(w.id, w.active, w.element.is_some()) for w in list]
@@ -900,13 +919,13 @@ test "live Dock previews switch Spaces" {
         }
         // The app stops answering, then recovers.
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
-        pump(0.4)
+        pump(0.15)
         if !click_frozen(token, target, "siphon near", .AtFocus, 0.6) { failed.push("click an app that freezes on focus") }
-        pump(0.4)
+        pump(0.15)
         if !click_frozen(token, target, "siphon far", .AtClick, 1.2) { failed.push("click an app that freezes for longer") }
-        pump(0.4)
+        pump(0.15)
         if !click_through(token, target, "siphon near") { failed.push("click after a freeze") }
-        pump(0.4)
+        pump(0.15)
         // The user switches to another app while the clicked one is frozen.
         let pid = Mac.pid(application)
         let distant = if titled_window(application, "siphon far") is .Some(window) { window.id } else { 0 }
@@ -930,7 +949,7 @@ test "live Dock previews switch Spaces" {
         std.sys.Stdio.eprintln("Frozen throughout: ${std.text.show(gave_up)}, app in front=${front_pid() == pid}, slowest=${(slowest * 1000.0).round()} ms")
         if gave_up != .Expired || front_pid() != pid || slowest > 0.4 { failed.push("an app that never recovers") }
         if !click_through(token, target, "siphon near") { failed.push("click after giving up") }
-        pump(0.4)
+        pump(0.15)
         // Focus moved while the app wasn't answering.
         send_signal(pid, SIGSTOP)
         std.hot.with_box_mut<App, ()>(token) { state =>
@@ -951,32 +970,37 @@ test "live Dock previews switch Spaces" {
             if window.spot != (Spot { place: .FullScreen, here: true }) { failed.push("full-screen label") }
         } else { failed.push("full-screen window") }
         if !click_through(token, target, "siphon far") { failed.push("click from full screen") }
-        pump(0.4)
+        pump(0.15)
         if !click_through(token, target, "siphon near") { failed.push("click to full screen") }
-        pump(0.4)
+        pump(0.15)
         set_window(application, "siphon near", "AXFullScreen", false)
         // Minimized on the other desktop.
         if !click_through(token, target, "siphon far") { failed.push("click before minimizing") }
-        pump(0.4)
+        pump(0.15)
         set_window(application, "siphon far", "AXMinimized", true)
         if !click_through(token, target, "siphon near") { failed.push("click after minimizing") }
-        pump(0.4)
+        pump(0.15)
         if titled_window(application, "siphon far") is .Some(window) {
             if window.status != .Minimized || window.spot.here { failed.push("minimized status") }
         } else { failed.push("minimized window") }
         if !click_through(token, target, "siphon far") { failed.push("click a minimized window") }
-        pump(0.4)
+        pump(0.15)
         // Hidden, with one window on each desktop.
         let titles = ["siphon near", "siphon far"]
         for title in titles {
             let _ = Mac.set_attribute(Mac.later(Mac.ax_app(Mac.pid(application))), ns("AXHidden"), flag(true))
             let _ = Mac.activate_app(home, 0)
-            pump(1.2)
+            let hide_until = now() + 1.5
+            while now() < hide_until {
+                pump(0.05)
+                if Mac.active(home) && titled_window(application, title) is .Some(w) && w.status == .Hidden { break }
+            }
+            pump(0.1)
             if titled_window(application, title) is .Some(window) {
                 if window.status != .Hidden { failed.push("hidden status of $title") }
             } else { failed.push("hidden $title") }
             if !click_through(token, target, title) { failed.push("click hidden $title") }
-            pump(0.4)
+            pump(0.15)
         }
         if !click_through(token, target, "siphon near") { failed.push("click back") }
         for window in list_windows(application, none, false, true) {
