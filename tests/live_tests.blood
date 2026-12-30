@@ -72,6 +72,24 @@ priv fn reveal_dock_icon(edge: Edge, screen: Rect, item: Obj) needs { Mac, Point
     }
 }
 
+// Magnification can shift the icon after the move. Require two consecutive
+// hits on the same frame before starting the hover observation.
+priv fn hover_dock_icon(item: Obj, target: Point) needs { std.sys.Host, Mac, Pointer } {
+    let until = now() + 1.2
+    move_pointer(target, 0.1)
+    while now() < until {
+        let frame = bounds(item)
+        if inside(cg_mouse(), frame) {
+            pump(0.05)
+            if bounds(item) == frame && inside(cg_mouse(), frame) { return }
+        } else {
+            move_pointer(center(frame), 0.1)
+        }
+    }
+    std.sys.Stdio.eprintln("Dock hover missed: target=${std.text.show(target)}, pointer=${std.text.show(cg_mouse())}, icon=${std.text.show(bounds(item))}")
+    assert false
+}
+
 priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons: Vec<Obj>) needs { std.sys.Host, Mac, Pointer, objc.BlockSys } {
     let pool = Mac.pool()
     defer Mac.drain(pool)
@@ -195,7 +213,12 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     // Magnification follows the real pointer as it re-enters. Aim for
     // the second item's resting position along the Dock's axis.
     let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
-    move_pointer(point, 0.2)
+    hover_dock_icon(other, point)
+    let switch_until = now() + 1.2
+    while now() < switch_until {
+        if live_panel(token) is .Some(panel) && Mac.pid(panel.application) != first_pid { break }
+        pump(0.05)
+    }
     let .Some(switched) = live_panel(token) else {
         assert false
         return
@@ -248,7 +271,8 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     defer toggle_excluded(bundle)
     let generation = std.hot.with_box<App, u64>(token) { state => state.generation }
     if auto_hide { reveal_dock_icon(edge, screen, other) }
-    move_pointer(center(bounds(other)), if instant { 0.25 } else { 0.45 })
+    hover_dock_icon(other, point)
+    pump(if instant { 0.25 } else { 0.45 })
     assert inside(cg_mouse(), bounds(other))
     assert live_panel(token).is_none()
     assert std.hot.with_box<App, u64>(token) { state => state.generation } == generation
