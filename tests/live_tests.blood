@@ -88,15 +88,24 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     defer Mac.remove_key(defaults(), delay_key(false))
     defer Mac.remove_key(defaults(), delay_key(true))
     let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
-    let edge = edge_for(flip(bounds(list), screen_top()), screen)
     let first = icons[std.num.min(2, icons.len() - 2)]
     let auto_hide = dock_flag("autohide")
-    move_pointer(center(screen), 0.25)
+    // Move away and wait for auto-hide or magnification to settle before reading resting Dock geometry.
+    move_pointer(center(screen), 0.15)
+    let settle_until = now() + 1.0
     if auto_hide {
-        let hide_until = now() + 1.0
-        while inside(center(bounds(first)), screen) && now() < hide_until { pump(0.05) }
+        while inside(center(bounds(first)), screen) && now() < settle_until { pump(0.05) }
         pump(0.1)
+    } else if magnification() > 0.0 {
+        let prev = bounds(list)
+        while now() < settle_until {
+            pump(0.08)
+            let cur = bounds(list)
+            if cur == prev { break }
+            prev = cur
+        }
     }
+    let edge = edge_for(flip(bounds(list), screen_top()), screen)
     let other = icons[icons.len() - 1]
     let rest = center(bounds(other))
     if auto_hide { reveal_dock_icon(edge, screen, first) }
