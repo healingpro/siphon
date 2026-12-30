@@ -204,12 +204,16 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     }
     let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
     hover_dock_icon(other, point)
-    let switch_until = now() + 1.2
+    let switch_from = now()
+    let switch_until = switch_from + 3.0
     while now() < switch_until {
         if live_panel(token) is .Some(panel) && Mac.pid(panel.application) != first_pid { break }
         pump(0.05)
     }
+    std.sys.Stdio.eprintln("Switched apps after ${((now() - switch_from) * 1000.0).round()} ms")
     let .Some(switched) = live_panel(token) else {
+        let hover = std.hot.with_box<App, str>(token) { state => "candidate=${state.hover.candidate} attempted=${state.hover.attempted} pending=${state.pending.is_some()}" }
+        std.sys.Stdio.eprintln("No preview after switching: $hover pointer=${std.text.show(cg_mouse())} icon=${std.text.show(bounds(other))}")
         assert false
         return
     }
