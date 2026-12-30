@@ -72,38 +72,12 @@ priv fn check_drags() needs { Mac, Document } {
 @derive(Copy)
 priv struct ActionFixture { token: u64, target: Target }
 
-priv fn show_actions(f: ActionFixture) needs { Mac, Private, Ax, objc.BlockSys } {
+priv fn show_actions(f: ActionFixture) needs { std.sys.Stdio, Mac, Private, Ax, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(f.token) { state =>
         dismiss(mut state)
         show_preview(mut state, f.target)
     }
     finish_scan(f.token, f.target)
-}
-
-// A stalled first scan can run out of time before it reads any window, and then no
-// panel opens. siphon's timer continues that scan. These tests have no timer.
-priv fn finish_scan(token: u64, target: Target) needs { Mac, Private, Ax, objc.BlockSys } {
-    let until = now() + 3.0
-    while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) && now() < until {
-        pump_events(0.05)
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            continue_preview(mut state, center(target.icon), false) { _ => .Some(.AppIcon(target)) }
-        }
-    }
-}
-
-// List every window, however many scans that takes. Fail rather than return a partial
-// list, which would make open windows look closed.
-priv fn all_windows(application: Obj, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private, Ax } {
-    let scan = Scan {}
-    let until = now() + 5.0
-    let listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
-    while !listed.complete && now() < until {
-        listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
-    }
-    release_scan(move scan)
-    assert listed.complete
-    listed.windows
 }
 
 priv fn window_tile(f: ActionFixture, window: Obj) -> Option<Tile> needs { Mac } {
@@ -165,8 +139,9 @@ priv fn change_minimized(f: ActionFixture, window: Obj, minimized: bool)
     if initial.guard_tile is .Some(i) && initial.tiles[i].id == id && now() < initial.guard_until {
         pump_events(initial.guard_until - now())
     }
-    let .Some(current) = live_panel(f.token) else { assert false; return }
-    assert Mac.window_number(current.panel) == panel && Mac.window_number(window).to_u32() == id
+    let pid = Mac.pid(f.target.application)
+    let .Some(_) = same_panel(f.token, panel, pid) else { assert false; return }
+    assert Mac.window_number(window).to_u32() == id
     let .Some(tile) = window_tile(f, window) else { assert false; return }
     assert tile.minimized != minimized && Mac.is_minimized(window) != minimized
     let .Some(bar) = tile.controls else { assert false; return }
@@ -181,8 +156,9 @@ priv fn change_minimized(f: ActionFixture, window: Obj, minimized: bool)
     let expected = if minimized { Status.Minimized } else { Status.Open }
     loop {
         follow_up(f, 0.05)
-        let .Some(live) = live_panel(f.token) else { assert false; return }
-        assert Mac.window_number(live.panel) == panel && Mac.window_number(window).to_u32() == id
+        describe_panel(f.token, "minimize", began, until, id)
+        let .Some(live) = same_panel(f.token, panel, pid) else { assert false; return }
+        assert Mac.window_number(window).to_u32() == id
         let native = Mac.is_minimized(window)
         let updated = live.tiles.any { t => t.id == id && t.status == expected }
         if native == minimized && updated { return }

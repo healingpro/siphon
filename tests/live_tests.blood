@@ -202,12 +202,13 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     let captured: Option<u64> = .None
     let deadline = now() + 4.0
     while blocked.is_none() && !staging && now() < deadline {
-        let .Some(p) = live_panel(token) else { break }
+        let .Some(p) = same_panel(token, id, first_pid) else { assert false; return }
         captured = p.tiles.find_index({ tile => tile.here && tile.stream.is_some() && tile.captured && tile.first_frame_deadline == 0.0 })
         if captured.is_some() { break }
         pump(0.05)
     }
-    let .Some(settled) = live_panel(token) else {
+    describe_panel(token, "capture", deadline - 4.0, deadline, 0)
+    let .Some(settled) = same_panel(token, id, first_pid) else {
         assert false
         return
     }
@@ -235,6 +236,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         pump(0.05)
     }
     std.sys.Stdio.eprintln("Switched apps after ${((now() - switch_from) * 1000.0).round()} ms")
+    describe_panel(token, "switch", switch_from, switch_until, 0)
     let .Some(switched) = live_panel(token) else {
         let hover = std.hot.with_box<App, str>(token) { state => "candidate=${state.hover.candidate} attempted=${state.hover.attempted} pending=${state.pending.is_some()}" }
         std.sys.Stdio.eprintln("No preview after switching: $hover pointer=${std.text.show(cg_mouse())} icon=${std.text.show(bounds(other))}")
@@ -252,6 +254,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         assert std.hot.try_with_box<Reveal, bool>(pin) { _ => true }.is_none()
     }
     let second = Mac.window_number(switched.panel)
+    let second_pid = Mac.pid(switched.application)
     // A magnified icon extends past the Dock's own frame. The Dock must stay
     // while the pointer rests there.
     let rest_until = now() + 0.6
@@ -264,7 +267,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         }
     }
     // The panel may have closed during the wait, so look it up again.
-    let .Some(rested) = live_panel(token) else {
+    let .Some(rested) = same_panel(token, second, second_pid) else {
         std.sys.Stdio.eprintln("The preview closed under a resting pointer")
         assert false
         return
@@ -272,7 +275,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     assert Mac.window_number(rested.panel) == second
     move_pointer(center(flip(Mac.frame(rested.panel), screen_top())), hold_wait)
     assert inside(center(bounds(other)), screen)
-    let .Some(held) = live_panel(token) else {
+    let .Some(held) = same_panel(token, second, second_pid) else {
         assert false
         return
     }
@@ -387,22 +390,18 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
         dismiss(mut state)
         show_preview(mut state, target)
     }
-    let button: Option<Obj> = std.hot.with_box<App, Option<Obj>>(token) { state =>
-        let .Some(preview) = state.preview else { return .None }
-        for tile in preview.tiles {
-            if Mac.equal(tile.title, ns(title)) { return .Some(tile.button) }
-        }
-        .None
-    }
-    let .Some(found) = button else {
-        std.sys.Stdio.eprintln("No preview of $title")
-        return false
-    }
-    let id = std.hot.with_box<App, u32>(token) { state =>
-        let .Some(preview) = state.preview else { return 0 }
-        preview.tiles[Mac.get_tag(found).to_u64()].id
-    }
     let pid = Mac.pid(target.application)
+    let began = now()
+    finish_scan(token, target)
+    let .Some(preview) = live_panel(token) else { return false }
+    let panel = Mac.window_number(preview.panel)
+    let .Some(index) = preview.tiles.find_index({ t => Mac.equal(t.title, ns(title)) }) else { return false }
+    let id = preview.tiles[index].id
+    describe_panel(token, "click", began, began + 3.0, id)
+    let .Some(current) = same_panel(token, panel, pid) else { return false }
+    let .Some(i) = current.tiles.find_index({ t => t.id == id && id != 0 }) else { return false }
+    let found = current.tiles[i].button
+    if !(std.hot.with_box<App, bool>(token) { state => pick(state, found) == .Some(i) }) { return false }
     let owner = Mac.later(Mac.ax_app(pid))
     let trace: Vec<str> = ["Click on $title (window $id of $pid, front ${front_pid()}) didn't arrive:"]
     let start = now()
@@ -475,15 +474,15 @@ priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
     .None
 }
 
-priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Mac, Private, Ax } {
+priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
     let none: Vec<Focus> = []
-    for window in list_windows(application, none, true, false) {
+    for window in complete_windows(application, none, true, false) {
         if Mac.equal(window.title, ns(title)) { return .Some(window.clone()) }
     }
     .None
 }
 
-priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private, Ax } {
+priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { std.sys.Stdio, Mac, Private, Ax } {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
     }
@@ -855,8 +854,8 @@ priv fn check_frozen_attributes(target: Target, mut failed: Vec<str>)
 priv fn check_capture_windows(application: Obj, phase: str, mut failed: Vec<str>) needs { Mac, Private, Ax, std.sys.Stdio } {
     let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
     let raw: u64 = if ax(owner, "AXWindows") is .Some(windows) { Mac.count(windows) } else { 0 }
-    let here = list_windows(application, [], false, true)
-    let both = list_windows(application, [], false, false)
+    let here = complete_windows(application, [], false, true)
+    let both = complete_windows(application, [], false, false)
     std.sys.Stdio.eprintln("Capture $phase: raw AX=$raw current=${here.len()} both=${both.len()}")
     if !titled(here, ["siphon near"]) || !titled(both, ["siphon near", "siphon far"]) {
         failed.push("window list with capture $phase")
@@ -898,7 +897,9 @@ test "live Dock previews switch Spaces" {
             for i in 0..Mac.count(apps) {
                 let application = Mac.at(apps, i)
                 if Mac.get_policy(application) != 0 { continue }
-                let found = list_windows(application, none, false, false)
+                let candidate = read_windows(application, none, false, false, 0.2)
+                if !candidate.complete { continue }
+                let found = candidate.windows
                 if found.any({ w => !w.spot.here && Mac.equal(w.title, ns("siphon far")) }) { fixture = .Some(application) }
                 else if found.any({ w => w.spot.here && w.element.is_some() }) { elsewhere = .Some(application) }
             }
@@ -927,15 +928,18 @@ test "live Dock previews switch Spaces" {
             state.trusted = true
             show_preview(mut state, target)
         }
+        finish_scan(token, target)
+        let .Some(initial) = live_panel(token) else { assert false; return }
+        let panel_id = Mac.window_number(initial.panel)
+        let owner_pid = Mac.pid(application)
         let blocked = frames_blocked()
         let pictures: u64 = 0
         let shown = now()
         while pictures < 2 && now() - shown < 10.0 {
             pump(0.05)
-            pictures = std.hot.with_box<App, u64>(token) { state =>
-                let .Some(preview) = state.preview else { return 0 }
-                preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
-            }
+            let .Some(preview) = same_panel(token, panel_id, owner_pid) else { assert false; return }
+            describe_panel(token, "Space frames", shown, shown + 10.0, 0)
+            pictures = preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
             if blocked.is_some() { break }
         }
         let failed: Vec<str> = []
@@ -947,6 +951,7 @@ test "live Dock previews switch Spaces" {
             }
             if !streaming { failed.push("live stream for the near window") }
             if streaming && pictures == 2 { live_passed("Space preview frames") }
+            else { failed.push("two Space preview frames") }
             check_capture_windows(application, "live", mut failed)
             reset_hover(token)
             if keep_alive() > 0 {
@@ -969,7 +974,7 @@ test "live Dock previews switch Spaces" {
                 pump(0.05)
                 newest = std.hot.with_box<App, u32>(token) { state => if state.recent.is_empty() { 0 } else { state.recent[0].id } }
                 let recent = std.hot.with_box<App, Vec<Focus>>(token) { state => state.recent.clone() }
-                list = list_windows(application, recent, false, false)
+                list = complete_windows(application, recent, false, false)
                 right = list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active
                 if right { break }
             }
@@ -1057,7 +1062,7 @@ test "live Dock previews switch Spaces" {
             pump(0.15)
         }
         if !click_through(token, target, "siphon near") { failed.push("click back") }
-        for window in list_windows(application, none, false, true) {
+        for window in complete_windows(application, none, false, true) {
             if !Mac.equal(window.title, ns("siphon near")) { continue }
             if window.element is .Some(element) && ax(element, "AXCloseButton") is .Some(close) {
                 let _ = Mac.perform(close, ns("AXPress"))

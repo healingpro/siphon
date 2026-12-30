@@ -337,8 +337,8 @@ priv fn write_fixture(path: str) needs { std.sys.Fs } fails { Problem } {
     std.sys.Fs.write(path, bytes) catch { _ => fail Problem { what: "couldn't write $path" } }
 }
 
-priv fn fixture_window(preview: Obj, name: str) -> Option<Window> needs { Mac, Private, Ax } {
-    for window in list_windows(preview, [], false, false) {
+priv fn fixture_window(preview: Obj, name: str) -> Option<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
+    for window in complete_windows(preview, [], false, false) {
         if Mac.contains(window.title, ns(name)) { return .Some(window.clone()) }
     }
     .None
@@ -374,7 +374,7 @@ priv fn track_preview(mut session: Session, initial_cleanup: FixtureCleanup) -> 
     .Some(application)
 }
 
-priv fn open_fixture(mut session: Session) -> (Window, Obj) needs { Mac, Private, Ax, TestValues, std.sys.Fs, std.sys.Process } fails { Problem } {
+priv fn open_fixture(mut session: Session) -> (Window, Obj) needs { std.sys.Stdio, Mac, Private, Ax, TestValues, std.sys.Fs, std.sys.Process } fails { Problem } {
     write_fixture(session.path)?
     let cleanup: FixtureCleanup = if preview_app().is_some() { .CloseWindow } else { .QuitPreview }
     let command = std.sys.command("/usr/bin/open")
@@ -706,7 +706,7 @@ priv fn denied(bundle: str, token: u64, mut session: Session)
     if !state.contains("Accessibility: yes, Screen Recording: no") { fail Problem { what: "permissions changed during the check: $state" } }
 }
 
-priv fn close_fixture(mut session: Session) needs { Mac, Private, Ax, Launch } {
+priv fn close_fixture(mut session: Session) needs { std.sys.Stdio, Mac, Private, Ax, Launch } {
     let .Some(fixture) = std.mem.take(mut session.preview) else { return }
     let preview = fixture.application
     defer Mac.release(preview)
