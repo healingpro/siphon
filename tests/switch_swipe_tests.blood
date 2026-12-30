@@ -163,13 +163,41 @@ priv fn touch_frame(run: TouchRun, phase: TouchPhase, travel: f64, expected: Vec
     needs { Mac, TouchFixture, Pointer, KeyFixture, std.sys.Stdio } {
     let before = now()
     post_contacts(run.count, phase, run.vertical, travel / run.scale)
-    pump_events(0.04)
+    // Wait for this frame, even when it should produce no command.
+    while now() - before < 1.0 {
+        if (std.hot.with_box<SwitchKeys, bool>(run.context) { keys => keys.swipe.time >= before }) { break }
+        pump_events(0.01)
+    }
     std.hot.with_box<SwitchKeys, ()>(run.context) { keys =>
         if keys.swipe.time < before || keys.commands != expected {
             std.sys.Stdio.eprintln("contacts=${run.count} vertical=${run.vertical} travel=$travel delivered=${keys.swipe.time >= before} steps=${keys.swipe.steps} blocked=${keys.swipe.blocked}")
         }
         assert keys.swipe.time >= before && keys.commands == expected
     }
+}
+
+// Prove that the tap consumed Escape and canceled on press, then paired
+// the release. A single snapshot after both posts cannot establish this.
+priv fn escape_swipe(context: u64) needs { Mac, Private, Pointer, KeyFixture, std.sys.Stdio } {
+    assert std.hot.with_box<SwitchKeys, bool>(context) { keys =>
+        keys.swipe.open && keys.commands.is_empty() && keys.consumed.is_empty()
+    }
+    let start = now()
+    post_switch_key(53, true, 0)
+    let pressed = wait_until(1.0) {
+        std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.contains(53) }
+    }
+    let canceled = std.hot.with_box<SwitchKeys, bool>(context) { keys =>
+        keys.commands == [.Cancel] && keys.swipe.blocked && !keys.swipe.open
+    }
+    let release = now()
+    post_switch_key(53, false, 0)
+    let released = wait_until(1.0) {
+        std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.is_empty() }
+    }
+    std.sys.Stdio.eprintln("Escape down=$pressed after ${release - start}s, canceled=$canceled, up=$released after ${now() - release}s")
+    assert pressed && canceled && released
+    assert std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.commands == [.Cancel] }
 }
 
 priv fn check_picker(token: u64, original: Obj, selected: Obj, panel: i64) -> i64
@@ -279,12 +307,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                         touch_frame(run, .ForeignLift, 0.07, [.Cancel])
                     } else {
                         if fault == 1 {
-                            post_switch_key(53, true, 0)
-                            post_switch_key(53, false, 0)
-                            pump_events(0.05)
-                            assert std.hot.with_box<SwitchKeys, bool>(context) { keys =>
-                                keys.commands == [.Cancel] && keys.consumed.is_empty()
-                            }
+                            escape_swipe(context)
                         } else { touch_frame(run, if fault == 2 { .Replace } else { .Cancel }, 0.1, [.Cancel]) }
                         touch_frame(run, .Move, 0.17, [.Cancel])
                         touch_frame(run, .End, 0.17, [.Cancel])
