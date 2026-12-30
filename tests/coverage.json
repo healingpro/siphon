@@ -1,0 +1,8 @@
+{
+  "gui": ["keyboard switcher", "folder navigation", "media playback", "window frames", "resized frames", "other-Space frames"],
+  "switcher": ["Command-Tab previews"],
+  "touch": ["simulated trackpad contacts"],
+  "spaces": ["Space preview frames", "frozen-app frames"],
+  "actions": ["preview actions"],
+  "dock": ["Dock frames, default timing", "Dock frames, instant timing", "Dock folder, default timing", "Dock folder, instant timing"]
+}

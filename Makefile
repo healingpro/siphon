@@ -26,6 +26,7 @@ run: app
 .PHONY: test-guards
 test-guards:
 	tests/guards.sh
+	python3 -B tests/harness/test_run.py
 
 test-unit: test-guards
 	blood test
@@ -79,3 +80,7 @@ test-switcher:
 .PHONY: test-touch
 test-touch:
 	SIPHON_TOUCH=first $(GUI_TEST) -k 'live simulated trackpad'
+
+.PHONY: test-preflight test-matrix test-full test-record test-restore
+test-preflight test-matrix test-full test-record test-restore:
+	python3 -B tests/harness/run.py $(@:test-%=%)

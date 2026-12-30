@@ -17,7 +17,7 @@ priv fn move_pointer(p: Point, wait: f64) needs { Mac, Pointer } {
     pump(wait)
 }
 
-priv fn live_icons(list: Obj) -> Vec<Obj> needs { Mac } {
+priv fn live_icons(list: Obj, fixtures: str) -> Vec<Obj> needs { Mac } {
     let icons: Vec<Obj> = []
     let .Some(items) = ax(list, "AXChildren") else { return icons }
     let apps = Mac.running(workspace())
@@ -27,6 +27,10 @@ priv fn live_icons(list: Obj) -> Vec<Obj> needs { Mac } {
         let .Some(url) = ax(item, "AXURL") else { continue }
         for j in 0..Mac.count(apps) {
             let application = Mac.at(apps, j)
+            if !fixtures.is_empty() {
+                let .Some(id) = Mac.bundle_id(application) else { continue }
+                if !fixtures.split(",").any({ name => Mac.equal(ns(name), id) }) { continue }
+            }
             let .Some(bundle) = Mac.bundle_url(application) else { continue }
             if !Mac.equal(url, bundle) { continue }
             let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
@@ -118,6 +122,63 @@ priv fn hover_dock_icon(edge: Edge, screen: Rect, item: Obj, target: Point) need
     assert false
 }
 
+priv struct CrossingDefaults { hover: Option<Obj>, dismissal: Option<Obj>, excluded: Option<Obj> }
+
+priv fn crossing_defaults() -> CrossingDefaults needs { Mac } {
+    CrossingDefaults {
+        hover: save_default(delay_key(true))
+        dismissal: save_default(delay_key(false))
+        excluded: save_default(excluded_key())
+    }
+}
+
+priv fn restore_crossing(saved: CrossingDefaults) needs { Mac } {
+    restore_default(delay_key(true), saved.hover)
+    restore_default(delay_key(false), saved.dismissal)
+    restore_default(excluded_key(), saved.excluded)
+}
+
+priv fn configure_crossing(instant: bool) needs { Mac } {
+    Mac.remove_key(defaults(), excluded_key())
+    Mac.save_integer(defaults(), if instant { 0 } else { 250 }, delay_key(true))
+    Mac.save_integer(defaults(), if instant { 0 } else { 350 }, delay_key(false))
+}
+
+priv fn interrupted_crossing(instant: bool) needs { Mac } fails { Problem } {
+    let saved = crossing_defaults()
+    defer restore_crossing(saved)
+    configure_crossing(instant)
+    toggle_excluded(ns("local.fixture"))
+    fail Problem { what: "interrupted crossing" }
+}
+
+test "AppKit panels restore exclusions and delays after an interrupted crossing" {
+    provide { std.sys.Host, Mac } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let saved = crossing_defaults()
+        defer restore_crossing(saved)
+        for instant in [true, false] {
+            for pref in [delay_key(true), delay_key(false), excluded_key()] { Mac.remove_key(defaults(), pref) }
+            assert (try interrupted_crossing(instant)).is_err()
+            for pref in [delay_key(true), delay_key(false), excluded_key()] { assert Mac.get(defaults(), pref).is_none() }
+            Mac.save_integer(defaults(), 91, delay_key(true))
+            Mac.save_integer(defaults(), 412, delay_key(false))
+            toggle_excluded(ns("local.first"))
+            toggle_excluded(ns("local.second"))
+            let apps = excluded_apps()
+            assert (try interrupted_crossing(instant)).is_err()
+            assert Mac.equal(apps, excluded_apps()) && Mac.count(excluded_apps()) == 2
+            for hover in [true, false] {
+                let .Some(n) = Mac.get(defaults(), delay_key(hover)) else { assert false; return }
+                assert Mac.kind(n, Mac.class_named(c"NSNumber"))
+                assert Mac.integer(n) == (if hover { 91 } else { 412 })
+            }
+        }
+    }
+}
+
 priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons: Vec<Obj>) needs { std.sys.Host, Mac, Pointer, objc.BlockSys } {
     let pool = Mac.pool()
     defer Mac.drain(pool)
@@ -128,12 +189,10 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
             s.style = Appearance {}
         }
     }
-    Mac.remove_key(defaults(), excluded_key()) // A failed run can leave its app excluded.
+    let saved = crossing_defaults()
+    defer restore_crossing(saved)
     let instant = mode == "instant"
-    Mac.save_integer(defaults(), if instant { 0 } else { 250 }, delay_key(true))
-    Mac.save_integer(defaults(), if instant { 0 } else { 350 }, delay_key(false))
-    defer Mac.remove_key(defaults(), delay_key(false))
-    defer Mac.remove_key(defaults(), delay_key(true))
+    configure_crossing(instant)
     let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
     let first = icons[std.num.min(2, icons.len() - 2)]
     let auto_hide = dock_flag("autohide")
@@ -354,7 +413,18 @@ test "live Dock crossings" {
             assert false
             return
         }
-        let icons = live_icons(list)
+        // Dock's AX list can appear before both disposable apps have usable windows.
+        let fixtures = std.sys.Env.var("SIPHON_FIXTURES") ?? ""
+        let began = now()
+        let icons = live_icons(list, fixtures)
+        if icons.len() < 2 && !fixtures.is_empty() {
+            std.sys.Stdio.eprintln("Dock fixtures ready at first scan: ${icons.len()}/2")
+            while icons.len() < 2 && now() < began + 3.0 {
+                pump(0.05)
+                icons = live_icons(list, fixtures)
+            }
+            std.sys.Stdio.eprintln("Dock fixtures ready after ${now() - began}s: ${icons.len()}/2")
+        }
         assert icons.len() > 1
         let original = cg_mouse()
         defer move_pointer(original, 0.05)
