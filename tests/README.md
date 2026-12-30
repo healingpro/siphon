@@ -15,6 +15,22 @@
 
 Use [the Makefile](../Makefile) to find a focused native test. Run `make test` and `blood build` once on the final code. `make test` includes `test-gui`. `make test-live` groups Dock, Spaces and actions. See [Verify](../README.md#verify) for manual checks.
 
+## Local harness
+
+Use an idle, unlocked Mac with two ordinary desktops, the Xcode command line tools, Python 3.9+ and Blood. Keep your hands off the keyboard and pointer during a run. Stop competing Dock utilities first. The runner checks Accessibility, input posting and Screen Recording without requesting grants. It creates two disposable apps and a temporary folder. It never edits the privacy database.
+
+| Command | Scope |
+|---|---|
+| `make test-preflight` | Check the session, tools, displays, Spaces, permissions and fixture startup |
+| `make test-matrix` | Restart the Dock for three edges × two auto-hide states × two magnification states. Require frames and a folder crossing in both timing modes per case |
+| `make test-full` | Run unit, build, AppKit, signed smoke, switcher, simulated touch, Spaces, actions, disposable Dock clicks and the matrix serially |
+| `make test-record` | Run the full suite while recording the main display, including anything personal shown on it. Close sensitive windows and silence notifications first |
+| `make test-restore` | Retry restoration after a crash or a failed verification |
+
+Reports, logs, optional video and the pending snapshot live under `~/Library/Application Support/siphon-tests` with owner-only access. Nothing is uploaded. Delete old run directories when finished. Keep the snapshot until restoration succeeds. Avoid editing the Dock during a run. Recovery writes just the five saved keys, including the original stack list, and compares values, types and absent keys after restart. A second harness run cannot overwrite a pending recovery. After a hard kill check for leftover test processes before recovery.
+
+A locked session, lost fixture, missing marker or interrupted suite fails the run. Inspect the last started case in the private report. Use `python3 -B tests/harness/test_run.py` for isolated restoration tests. Signed denial needs different privacy grants and remains a separate CI check. Physical gestures, file dragging and real media still need manual verification.
+
 ## Prepare the Mac
 
 - Use an unlocked, idle graphical session. Run one desktop suite at a time. Have two running Dock apps with windows and a second ordinary desktop for Spaces. Use disposable fixtures for close, drag and freeze tests.
