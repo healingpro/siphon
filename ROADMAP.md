@@ -2,7 +2,9 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 4 are complete. Phases 5 and 6 are in progress. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
+**Current state.** Phases 1 through 6 are complete. Phase 7 starts with investigating how to intercept Dock clicks.
+
+The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -79,15 +81,13 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 - [x] **Thumbnail size:** adjustable.
 - [x] **Aspect ratios:** previews keep each window's natural proportions.
-- [x] **Liquid Glass:** on macOS 26 and later only. macOS 15 must keep working. CI builds with the macOS 15 SDK, so guard the glass code at compile time as well as at runtime, and test it on macOS 26.
+- [x] **Liquid Glass:** available on macOS 26 and later. Runtime class lookup keeps the app compatible with the macOS 15 SDK.
 - [x] **Background styles:** frosted and transparent options.
 - [x] **Titles:** adjustable visibility, size and truncation.
 - [x] **App header:** app name and icon can be shown or hidden.
 - [x] **Live settings preview:** appearance changes are visible while adjusting them.
 
-**CI task:** alongside the Liquid Glass work, add a second job to `.github/workflows/ci.yml` that runs the same checks on `macos-26`. Keep the `macos-15` job.
-
-**Verification:** CI confirmed that Liquid Glass is available on macOS 26 and hidden on macOS 15. Panel appearance, live capture and relaunch checks passed on both versions. Phase 5 remains open until the full Dock matrix passes.
+**Complete.** [CI](https://github.com/healingpro/siphon/actions/runs/52779390537) passed on macOS 15 and 26. [Graphical regression](https://github.com/healingpro/siphon/actions/runs/52779409944) verified panel appearance, live capture and settings after relaunch on both versions, including Liquid Glass on 26 and its absence on 15. All three Dock edges passed with auto-hide and magnification independently on and off, at both default and instant timing.
 
 **Done when:** each setting applies correctly on every Dock edge and survives a relaunch, and both CI jobs pass.
 
@@ -104,7 +104,9 @@ See `AGENTS.md` for the app description, working rules and scope.
 - [x] **Swipe to minimize:** swipe a thumbnail toward the Dock.
 - [x] **Swipe to maximize:** swipe a thumbnail away from the Dock.
 
-**Verification:** on macOS 27, automated tests confirmed that window actions reach the intended window among identically titled ones, that closing and maximizing also work across Spaces, and that closing an edited document shows its save prompt. File dragging and opening the right-click menu were checked by hand. Phase 6 remains open until the graphical workflow passes on macOS 15 and 26.
+**Complete.** [PR #27](https://github.com/healingpro/siphon/pull/27) passed all [ten graphical jobs](https://github.com/healingpro/siphon/actions/runs/52779409944) on macOS 15 and 26. Tests targeted identically titled windows across Spaces and confirmed that closing an edited document shows its save prompt. A real file drag on one Space and the right-click menu were checked by hand on macOS 27.
+
+The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions/runs/52779409944/job/163364181079) lost focus to another process. The [retry](https://github.com/healingpro/siphon/actions/runs/52779409944/job/163369325130) passed on the same commit (`2e7cdfd`). The cause of that focus change remains unknown.
 
 **Done when:** every action hits the intended window, even with identical titles, and closing a document still shows its normal save prompt.
 
