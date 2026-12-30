@@ -227,6 +227,16 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     if auto_hide {
         assert std.hot.try_with_box<Reveal, bool>(pin) { _ => true }.is_none()
     }
+    // A magnified icon extends past the Dock's own frame. The Dock must stay
+    // while the pointer rests there.
+    let rest_until = now() + 0.6
+    while auto_hide && now() < rest_until {
+        pump(0.1)
+        if !inside(cg_mouse(), bounds(other)) {
+            std.sys.Stdio.eprintln("The Dock moved under a resting pointer: pointer=${std.text.show(cg_mouse())} icon=${std.text.show(bounds(other))}")
+            assert false
+        }
+    }
     let second = Mac.window_number(switched.panel)
     move_pointer(center(flip(Mac.frame(switched.panel), screen_top())), hold_wait)
     assert inside(center(bounds(other)), screen)
