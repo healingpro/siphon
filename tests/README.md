@@ -41,6 +41,12 @@ Run `SIPHON_GUI=first BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show
 
 For live folder crossings, pin a temporary folder containing a subfolder named `Siphon fixture` in the Dock. Run `SIPHON_DOCK_FOLDER="/absolute/physical/path" make test-dock`. The test verifies the hit URL, enters the live panel and switches back to an app in both timing modes. Remove the fixture and restore Dock preferences afterward. The graphical workflow requires both folder markers on each edge.
 
+### Repeatable failure cases
+
+- Run `make test-windows` to interrupt AX before the first result, between results and while retaining minimized tab titles across a pool drain. `make test-actions` drops both ends of a confirmed swipe, checks the unchanged target and dismisses the incomplete gesture before exercising normal input.
+- Run `blood test -k 'missing swipe end'`, `blood test -k 'delayed Escape'` and `blood test -k 'small display matrix'` without a desktop. These cover retry eligibility, cancellation with a late key release, and edge placement with small and magnified icons at negative and zero origins.
+- The AppKit actions, capture and widgets checks inject a mismatched same-title window ID, a retired stream callback and denied player commands. They use local fixtures and preserve system privacy grants. See [review guidance](REVIEW.md).
+
 ### Option-Tab
 
 Run `SIPHON_GUI=first BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k 'AppKit Option-Tab'` in an idle session with Accessibility and input posting enabled. The test posts real keys to its own foreground windows. It checks the selected window ID before cancellation and acceptance, checks that an empty search preserves focus, verifies the filtered ID after Delete, then checks that the foreground app receives Option-Tab after disabling the tap.

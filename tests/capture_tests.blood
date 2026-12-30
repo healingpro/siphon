@@ -363,6 +363,24 @@ priv fn check_warm_reuse(fixture: CaptureFixture, stream: Obj)
     }
 }
 
+// Queue a frame behind the current event. The acknowledgement is set only
+// after receive and unavailable ran against the replacement preview.
+priv fn queue_retired_frame(token: u64, stream: Obj, image: Obj, ack: u64) needs { Mac, objc.BlockSys } {
+    let kept = Mac.retain(stream)
+    let frame = Mac.retain(image)
+    let task = Mac.task() {
+        defer Mac.release(kept)
+        defer Mac.release(frame)
+        let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
+            receive(mut state, kept, frame)
+            unavailable(mut state, kept, true)
+            let _ = std.hot.try_with_box_mut<bool, ()>(ack) { delivered => delivered = true }
+        }
+    }
+    Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
+    objc.release(move task)
+}
+
 priv fn check_late_frames(fixture: CaptureFixture, retired: Obj, stale: Obj)
     needs { Mac, Private, Bitmap, objc.BlockSys, std.sys.Stdio } {
     let token = fixture.token
@@ -383,17 +401,21 @@ priv fn check_late_frames(fixture: CaptureFixture, retired: Obj, stale: Obj)
     paint_fixture(fixture.a, true)
     paint_fixture(fixture.b, false)
     assert wait_colors(token, false, true)
-    std.hot.with_box_mut<App, ()>(token) { state =>
-        let .Some(panel) = state.preview else { assert false; return }
-        let .Some(replacement) = panel.tiles[1].stream else { assert false; return }
-        assert replacement != retired
-        receive(mut state, retired, stale)
-        unavailable(mut state, retired, true)
-        let .Some(after) = state.preview else { assert false; return }
-        assert after.tiles[1].stream == .Some(replacement) && after.tiles[1].captured
-        let .Some(image) = Mac.get_image(after.tiles[1].image) else { assert false; return }
-        assert bright(image)
-    }
+    let .Some(panel) = live_panel(token) else { assert false; return }
+    let .Some(replacement) = panel.tiles[1].stream else { assert false; return }
+    assert replacement != retired
+    let number = Mac.window_number(panel.panel)
+    let id = panel.tiles[1].id
+    let ack = std.hot.box_new(false)
+    defer std.hot.box_drop<bool>(ack)
+    queue_retired_frame(token, retired, stale, ack)
+    assert (wait_for_transition("retired stream callback", 1.0) {
+        std.hot.with_box<bool, bool>(ack) { delivered => delivered }
+    })
+    let .Some(after) = same_panel(token, number, Mac.pid(fixture.target.application)) else { assert false; return }
+    assert after.tiles[1].id == id && after.tiles[1].stream == .Some(replacement) && after.tiles[1].captured
+    let .Some(image) = Mac.get_image(after.tiles[1].image) else { assert false; return }
+    assert bright(image)
 }
 
 priv fn check_capture_fallback(fixture: CaptureFixture, stale: Obj)

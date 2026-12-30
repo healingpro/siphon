@@ -147,7 +147,20 @@ priv fn tracking_swipe(token: u64, panel: i64, id: u32, expected: i32) -> bool n
     }
 }
 
-priv fn swipe_down(f: LiveActions, id: u32, points: i32) -> bool needs { Mac, Private, Ax, Pointer, Gesture, objc.BlockSys, std.sys.Stdio } {
+priv fn try_swipe_end(send: u64 -> bool, pending: () -> bool) -> bool {
+    if send(0) { return true }
+    if !pending() { return false }
+    send(1)
+}
+
+test "missing swipe end retries only for the same pending gesture" {
+    assert (try_swipe_end({ attempt => attempt == 1 }) { true })
+    assert !(try_swipe_end({ _ => false }) { true })
+    assert !(try_swipe_end({ attempt => assert attempt == 0; false }) { false })
+    assert (try_swipe_end({ attempt => attempt == 0 }) { assert false; false })
+}
+
+priv fn swipe_down(f: LiveActions, id: u32, points: i32, omit_ends: u64) -> bool needs { Mac, Private, Ax, Pointer, Gesture, objc.BlockSys, std.sys.Stdio } {
     if point_at(f, id).is_none() { return false }
     let .Some(preview) = live_panel(f.token) else { return false }
     let panel = Mac.window_number(preview.panel)
@@ -165,14 +178,16 @@ priv fn swipe_down(f: LiveActions, id: u32, points: i32) -> bool needs { Mac, Pr
     // On macOS 15 the zero-delta end can go missing after all four deltas
     // arrived. track_swipe clears the gesture before dispatching the action.
     // Only resend the end if the exact same gesture is still pending.
-    for attempt in 0..2 {
-        post_scroll(4, 0)
-        if (wait_for_transition("swipe end panel=$panel window=$id attempt=$attempt", 0.5) { std.hot.with_box<App, bool>(f.token) { state => state.swipe.is_none() } }) { return true }
+    try_swipe_end({ attempt =>
+        if attempt >= omit_ends { post_scroll(4, 0) }
+        wait_for_transition("swipe end panel=$panel window=$id attempt=$attempt", 0.5) {
+            std.hot.with_box<App, bool>(f.token) { state => state.swipe.is_none() }
+        }
+    }) {
         let pending = tracking_swipe(f.token, panel, id, points)
-        std.sys.Stdio.eprintln("Swipe end missing: panel=$panel window=$id attempt=${attempt + 1} pending=$pending")
-        if !pending { return false }
+        std.sys.Stdio.eprintln("Swipe end missing: panel=$panel window=$id pending=$pending injected=${omit_ends > 0}")
+        pending
     }
-    false
 }
 
 // Count how often holding a file over a tile starts switching to its window. macOS
@@ -299,7 +314,18 @@ test "live preview actions reach windows on every Space" {
         // Closing with a middle-click never changes focus.
         if !close_twin(f, near[0], home, [near[1], far[0], far[1]]) { note(mut failed, began, "middle-click on this Space") }
 
-        if !swipe_down(f, near[1], 160) { note(mut failed, began, "minimize swipe delivery") }
+        // Missing ends must not count as acceptance. Require the handler to
+        // still own the entire gesture before proving the window stayed open.
+        assert !swipe_down(f, near[1], 160, 2)
+        let .Some(pending) = live_panel(token) else { assert false; return }
+        assert tracking_swipe(token, Mac.window_number(pending.panel), near[1], 160)
+        assert twin(f, near[1]) is .Some(w) && w.status == .Open
+        // Discard the incomplete gesture through the normal panel teardown.
+        std.hot.with_box_mut<App, ()>(token) { s =>
+            dismiss(mut s)
+            assert s.swipe.is_none() && s.preview.is_none()
+        }
+        if !swipe_down(f, near[1], 160, 0) { note(mut failed, began, "minimize swipe delivery") }
         if !(wait_for_transition("swipe minimize", 2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "swipe toward the Dock") }
         if front_pid() != Mac.pid(home) { note(mut failed, began, "focus kept after minimizing") }
         pump_events(0.5)
@@ -311,7 +337,7 @@ test "live preview actions reach windows on every Space" {
         if !(wait_for_transition("minimize", 2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button on this Space") }
         pump_events(0.5)
         stage(began, "swipe to maximize")
-        if !swipe_down(f, near[1], -160) { note(mut failed, began, "maximize swipe delivery") }
+        if !swipe_down(f, near[1], -160, 0) { note(mut failed, began, "maximize swipe delivery") }
         let full = flip(Mac.visible_frame(screen), screen_top())
         if !(wait_for_transition("maximize", 2.5) { if twin(f, near[1]) is .Some(w) { w.status == .Open && close_to(w.frame, full) } else { false } }) {
             let seen = [(w.id, w.status, w.frame, w.spot) for w in twins(f)]

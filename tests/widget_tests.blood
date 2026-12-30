@@ -113,6 +113,11 @@ priv extern service TestPlayer {
 pub fn test_player(owner: Obj, _selector: u64, event: Obj, reply: Obj) {
     provide { Mac, TestPlayer } {
         let id = Mac.event_id(event)
+        if id == fourcc("PlPs") || id == fourcc("Prev") || id == fourcc("Next") {
+            let key = Mac.sel(c"fixtureCommands")
+            let seen = if Mac.associated(owner, key) is .Some(n) { Mac.unsigned(n) } else { 0 }
+            Mac.associate(owner, key, number(seen + 1), 1)
+        }
         let paused = Mac.sel(c"fixturePaused")
         let second = Mac.sel(c"fixtureSecond")
         let is_paused = Mac.associated(owner, paused).is_some() && Mac.boolean(Mac.associated(owner, paused) ?? owner)
@@ -347,7 +352,14 @@ test "AppKit widgets navigate folders and control a local player" {
         assert view.strip == previous.strip && Mac.equal(Mac.value(view.title), ns("Sunset"))
         let address = Mac.address(descriptor(), Mac.pid(target.application))
         assert read_player(address, .Poll, view.job, -1744) is .Connect
-        assert read_player(address, .Poll, view.job, -1743) is .Denied
+        // Three real commands reached this recipient. Denied requests must
+        // neither send a command nor make an unavailable target look connected.
+        let commands = Mac.sel(c"fixtureCommands")
+        assert Mac.associated(owner, commands) is .Some(n) && Mac.unsigned(n) == 3
+        for command in [Transport.Poll, .Toggle, .Next, .Previous] {
+            assert read_player(address, command, view.job, -1743) is .Denied
+        }
+        assert Mac.associated(owner, commands) is .Some(n) && Mac.unsigned(n) == 3
         assert read_player(address, .Poll, view.job, -600) is .Unavailable
         display_player(mut view, .Unavailable, .None)
         assert !Mac.is_hidden(view.toggle) && Mac.equal(Mac.value(view.title), ns("Sunset"))

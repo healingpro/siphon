@@ -22,9 +22,14 @@ $(BINARY): $(APP_INPUTS)
 run: app
 	open $(APP)
 
+.PHONY: check-pr
+check-pr:
+	python3 -B tests/conventions.py
+
 .NOTPARALLEL:
 .PHONY: test-guards
 test-guards:
+	python3 -B tests/conventions.py --test
 	tests/guards.sh
 
 test-unit: test-guards
