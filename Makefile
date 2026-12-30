@@ -59,5 +59,7 @@ test-spaces:
 		SIPHON_LIVE=spaces $(GUI_TEST) -k 'live Dock previews'; result=$$?; wait; exit $$result
 
 test-actions:
-	SIPHON_LIVE=action-windows $(GUI_TEST) --slot live-windows -k 'live action windows' & \
-		SIPHON_LIVE=actions $(GUI_TEST) -k 'live preview actions'; result=$$?; wait; exit $$result
+	active=$$(mktemp) || exit 1; trap 'rm -f "$$active"' EXIT; \
+		SIPHON_ACTION_OBSERVER="$$active" SIPHON_LIVE=action-windows $(GUI_TEST) --slot live-windows -k 'live action windows' & fixture=$$!; \
+		SIPHON_LIVE=actions $(GUI_TEST) -k 'live preview actions'; result=$$?; \
+		rm -f "$$active"; wait "$$fixture" || exit 1; exit $$result

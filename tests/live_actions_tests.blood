@@ -39,9 +39,13 @@ test "live action windows" {
         }
         pump_events(0.3)
         let _ = Mac.policy(app(), 0)
+        // Keep answering Accessibility requests until the observer has completed
+        // its empty-window scan. Exiting on the last close can interrupt that scan.
+        let observer = std.sys.Env.var("SIPHON_ACTION_OBSERVER") ?? ""
+        assert observer != ""
         for _ in 0..1900 {
             pump_events(0.1)
-            if !windows.any({ window => Mac.visible(window) || Mac.is_minimized(window) }) { break }
+            if !(std.sys.Fs.exists(observer) ?? false) { break }
         }
         assert !windows.any({ window => Mac.visible(window) || Mac.is_minimized(window) }) // The other test closes them all.
     } }
@@ -122,17 +126,51 @@ priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool
 }
 
 // A trackpad reports began, changed and ended phases with natural scrolling.
-priv fn swipe_down(points: i32) needs { Mac, Pointer, Gesture } {
-    let phases: Vec<i64> = [1, 2, 2, 2, 4]
-    for phase in phases {
-        let event = Gesture.scroll_event(0, 0, 2, if phase == 4 { 0 } else { points / 4 }, 0, 0)
-        Gesture.set_field(event, 88, 1) // Continuous
-        Gesture.set_field(event, 99, phase)
-        Gesture.set_field(event, 137, 1) // Inverted from the device
-        Pointer.post_input(0, event)
-        Mac.cf_release(event)
-        pump_events(0.03)
+priv fn post_scroll(phase: i64, delta: i32) needs { Mac, Pointer, Gesture } {
+    let event = Gesture.scroll_event(0, 0, 2, delta, 0, 0)
+    Gesture.set_field(event, 88, 1) // Continuous
+    Gesture.set_field(event, 99, phase)
+    Gesture.set_field(event, 137, 1) // Inverted from the device
+    Pointer.post_input(0, event)
+    Mac.cf_release(event)
+}
+
+priv fn tracking_swipe(token: u64, panel: i64, id: u32, expected: i32) -> bool needs { Mac } {
+    std.hot.with_box<App, bool>(token) { state =>
+        let .Some(current) = state.preview else { return false }
+        if Mac.window_number(current.panel) != panel { return false }
+        let .Some(swipe) = state.swipe else { return false }
+        let .Some(index) = pick(state, swipe.button) else { return false }
+        current.tiles[index].id == id && swipe.y == expected.to_f64()
     }
+}
+
+priv fn swipe_down(f: LiveActions, id: u32, points: i32) -> bool needs { Mac, Private, Ax, Pointer, Gesture, objc.BlockSys, std.sys.Stdio } {
+    if point_at(f, id).is_none() { return false }
+    let .Some(preview) = live_panel(f.token) else { return false }
+    let panel = Mac.window_number(preview.panel)
+    let delta = points / 4
+    let expected: i32 = 0
+    for phase in [1i64, 2, 2, 2] {
+        post_scroll(phase, delta)
+        expected += delta
+        if !(wait_until(0.5) { tracking_swipe(f.token, panel, id, expected) }) {
+            post_scroll(8, 0) // Cancel an incomplete gesture.
+            std.sys.Stdio.eprintln("Swipe delivery failed: panel=$panel window=$id phase=$phase expected=$expected")
+            return false
+        }
+    }
+    // On macOS 15 the zero-delta end can go missing after all four deltas
+    // arrived. track_swipe clears the gesture before dispatching the action.
+    // Only resend the end if the exact same gesture is still pending.
+    for attempt in 0..2 {
+        post_scroll(4, 0)
+        if (wait_until(0.5) { std.hot.with_box<App, bool>(f.token) { state => state.swipe.is_none() } }) { return true }
+        let pending = tracking_swipe(f.token, panel, id, points)
+        std.sys.Stdio.eprintln("Swipe end missing: panel=$panel window=$id attempt=${attempt + 1} pending=$pending")
+        if !pending { return false }
+    }
+    false
 }
 
 // Count how often holding a file over a tile starts switching to its window. macOS
@@ -266,8 +304,7 @@ test "live preview actions reach windows on every Space" {
         // Closing with a middle-click never changes focus.
         if !close_twin(f, near[0], home, [near[1], far[0], far[1]]) { note(mut failed, began, "middle-click on this Space") }
 
-        let _ = point_at(f, near[1])
-        swipe_down(160)
+        if !swipe_down(f, near[1], 160) { note(mut failed, began, "minimize swipe delivery") }
         if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "swipe toward the Dock") }
         if front_pid() != Mac.pid(home) { note(mut failed, began, "focus kept after minimizing") }
         pump_events(0.5)
@@ -279,11 +316,11 @@ test "live preview actions reach windows on every Space" {
         if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button on this Space") }
         pump_events(0.5)
         stage(began, "swipe to maximize")
-        let _ = point_at(f, near[1])
-        swipe_down(-160)
+        if !swipe_down(f, near[1], -160) { note(mut failed, began, "maximize swipe delivery") }
         let full = flip(Mac.visible_frame(screen), screen_top())
         if !(wait_until(2.5) { if twin(f, near[1]) is .Some(w) { w.status == .Open && close_to(w.frame, full) } else { false } }) {
-            note(mut failed, began, "swipe away from the Dock")
+            let seen = [(w.id, w.status, w.frame, w.spot) for w in twins(f)]
+            note(mut failed, began, "swipe away from the Dock: target=${near[1]} expected=${std.text.show(full)} seen=${std.text.show(seen)} front=${front_pid()} fixture=${Mac.pid(application)} panel=${live_panel(token).is_some()}")
         }
 
         bring_front(home)
