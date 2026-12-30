@@ -55,8 +55,7 @@ test-live: test-dock test-spaces
 
 # Uses the current Dock settings.
 test-dock:
-	SIPHON_LIVE=default $(GUI_TEST) -k 'live Dock crossings'
-	SIPHON_LIVE=instant $(GUI_TEST) -k 'live Dock crossings'
+	SIPHON_LIVE=both $(GUI_TEST) -k 'live Dock crossings'
 
 # This needs a second app, so another test opens windows beside it in its own store slot.
 test-spaces:

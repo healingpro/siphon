@@ -224,8 +224,17 @@ jobs:
         run: |
           defaults write -g AppleWindowTabbingMode always
           defaults write com.apple.dock minimize-to-application -bool true
-          killall Dock
-          sleep 4
+          old_pid=$(pgrep -x Dock || true)
+          killall Dock || true
+          for _ in $(seq 40); do
+            new_pid=$(pgrep -x Dock | head -n 1 || true)
+            if [[ -n "$new_pid" && "$new_pid" != "$old_pid" ]] && \
+               osascript -e 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' >/dev/null 2>&1; then
+              sleep 0.8
+              break
+            fi
+            sleep 0.15
+          done
           make test-windows 2>&1 | tee preferences.log
 
       # Stage Manager never minimizes windows, so that check skips itself.
@@ -242,6 +251,21 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
         run: |
+          restart_dock() {
+            local old_pid new_pid
+            old_pid=$(pgrep -x Dock || true)
+            killall Dock || true
+            for _ in $(seq 40); do
+              new_pid=$(pgrep -x Dock | head -n 1 || true)
+              if [[ -n "$new_pid" && "$new_pid" != "$old_pid" ]] && \
+                 osascript -e 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' >/dev/null 2>&1; then
+                sleep 0.8
+                return 0
+              fi
+              sleep 0.15
+            done
+            sleep 1
+          }
           failed=0
           defaults write com.apple.dock orientation "${CHECK#dock-}"
           defaults write com.apple.dock largesize -float 128
@@ -250,8 +274,7 @@ jobs:
               echo "== auto-hide $autohide, magnification $magnification"
               defaults write com.apple.dock autohide -bool $autohide
               defaults write com.apple.dock magnification -bool $magnification
-              killall Dock
-              sleep 4
+              restart_dock
               log="dock-$autohide-$magnification.log"
               {
                 make test-dock 2>&1 | tee "$log" &&
