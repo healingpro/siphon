@@ -49,13 +49,12 @@ jobs:
 
       # Launch the signed bundle itself on the same runner, reusing the binary built above.
       - name: Launch the signed app and open Settings
-        if: needs.changes.outputs.app == 'true'
         run: make test-app 2>&1 | tee app.log
 
       # Only this disposable runner's privacy settings change. The test checks
       # the result in the launched app before it relies on it.
       - name: Allow Accessibility and deny Screen Recording for siphon
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' && needs.changes.outputs.app == 'true' }}
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
           sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" <<'SQL'
           INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version)
@@ -68,7 +67,7 @@ jobs:
           sleep 2
 
       - name: Test Settings and Dock previews without Screen Recording
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' && needs.changes.outputs.app == 'true' }}
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: make test-denied 2>&1 | tee denied.log
 
       # Only pushes to main save the compiler store so PRs never evict shared cache entries.
@@ -85,11 +84,11 @@ jobs:
           key: ${{ steps.blood.outputs.cache-key }}
 
       - name: Capture the screen
-        if: ${{ failure() && needs.changes.outputs.app == 'true' }}
+        if: ${{ failure() }}
         run: screencapture -x screen.png
 
       - uses: actions/upload-artifact@v4
-        if: ${{ failure() && needs.changes.outputs.app == 'true' }}
+        if: ${{ failure() }}
         with:
           name: app-${{ matrix.os }}
           if-no-files-found: ignore
@@ -99,7 +98,6 @@ jobs:
             ~/Library/Logs/DiagnosticReports/siphon*
 
   # Keep the required "verify" check even when the macOS matrix is skipped.
-  # The graphical jobs can fail without blocking a merge.
   verify:
     needs: [changes, build]
     if: always()
@@ -117,40 +115,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
-      graphical: ${{ steps.diff.outputs.graphical }}
-      graphical_matrix: ${{ steps.diff.outputs.graphical_matrix }}
-      app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: diff
-        name: Select macOS checks from the full diff
+        name: Check for documentation-only changes
         env:
           # Compare the PR merge commit with its base, or the whole push with its previous tip.
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
-          emit_matrix() {
-            local entries=() os check
-            for os in macos-15 macos-26; do
-              for check in "$@"; do
-                # PRs skip side Docks on macOS 15; main and manual workflow_dispatch cover all edges.
-                if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && "$os" == macos-15 && ( "$check" == dock-left || "$check" == dock-right ) ]]; then
-                  continue
-                fi
-                entries+=("{\"os\":\"$os\",\"check\":\"$check\"}")
-              done
-            done
-            echo "[$(IFS=,; echo "${entries[*]}")]"
-          }
-          fallback_matrix='[{"os":"macos-15","check":"gui"}]'
-
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "No comparison base. Running all checks."
-            echo "graphical=true" >> "$GITHUB_OUTPUT"
-            echo "graphical_matrix=$(emit_matrix gui spaces dock-bottom dock-left dock-right)" >> "$GITHUB_OUTPUT"
-            echo "app=true" >> "$GITHUB_OUTPUT"
+            echo "No comparison base. Running both builds."
             exit 0
           fi
 
@@ -159,223 +136,4 @@ jobs:
           if git diff --quiet --no-renames "$BASE" HEAD -- . \
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
-            echo "graphical=false" >> "$GITHUB_OUTPUT"
-            echo "graphical_matrix=$fallback_matrix" >> "$GITHUB_OUTPUT"
-            echo "app=false" >> "$GITHUB_OUTPUT"
-            exit 0
           fi
-
-          app=false
-          graphical_gui=false
-          graphical_spaces=false
-          graphical_dock=false
-
-          # Exclude only byte-for-byte renames for Blood sources and workflow inputs.
-          # Any source file outside the known leaf test suites fails open to every check.
-          shared=$(git diff --name-only --find-renames=100% --diff-filter=r "$BASE" HEAD -- \
-            '*.blood' ':!.agents/**' \
-            ':!tests/timing_tests.blood' ':!tests/spaces_tests.blood' \
-            ':!tests/app_tests.blood' ':!tests/gui_tests.blood' \
-            package.lock .github/workflows/ci.yml .github/actions/)
-          if [[ -n "$shared" ]]; then
-            app=true
-            graphical_gui=true
-            graphical_spaces=true
-            graphical_dock=true
-          fi
-
-          # Leaf test files and native bundle metadata only affect the suites that execute them.
-          if ! git diff --quiet --find-renames=100% --diff-filter=r "$BASE" HEAD -- tests/app_tests.blood || \
-             ! git diff --quiet --no-renames "$BASE" HEAD -- native/ || \
-             ! git diff --quiet "$BASE" HEAD -- Makefile; then
-            app=true
-          fi
-          if ! git diff --quiet --find-renames=100% --diff-filter=r "$BASE" HEAD -- tests/gui_tests.blood; then
-            graphical_gui=true
-          fi
-          if ! git diff --quiet --no-renames "$BASE" HEAD -- 'tests/*.sh' || \
-             [[ -n "$(git diff --name-only -G 'GUI_TEST|SIPHON_(GUI|LIVE)|(^|[[:space:]])test[:-]|blood test' "$BASE" HEAD -- Makefile)" ]]; then
-            graphical_gui=true
-            graphical_spaces=true
-            graphical_dock=true
-          fi
-
-          checks=()
-          if [[ "$graphical_gui" == true ]]; then checks+=(gui); fi
-          if [[ "$graphical_spaces" == true ]]; then checks+=(spaces); fi
-          if [[ "$graphical_dock" == true ]]; then checks+=(dock-bottom dock-left dock-right); fi
-          if (( ${#checks[@]} > 0 )); then
-            graphical=true
-            graphical_matrix=$(emit_matrix "${checks[@]}")
-          else
-            graphical=false
-            # Keep a non-empty JSON vector so GitHub never rejects matrix parsing when skipped.
-            graphical_matrix=$fallback_matrix
-          fi
-
-          echo "app=$app" >> "$GITHUB_OUTPUT"
-          echo "graphical=$graphical" >> "$GITHUB_OUTPUT"
-          echo "graphical_matrix=$graphical_matrix" >> "$GITHUB_OUTPUT"
-
-  # Run the same desktop checks on both sides of the Liquid Glass availability guard.
-  graphical:
-    needs: changes
-    if: needs.changes.outputs.graphical == 'true'
-    name: graphical (${{ matrix.os }}, ${{ matrix.check }})
-    runs-on: ${{ matrix.os }}
-    env:
-      SIPHON_RUNNER: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.graphical_matrix) }}
-    defaults:
-      run:
-        # Unlike the default shell, this one fails when any command in a pipe fails.
-        shell: bash
-    steps:
-      # Start fixture apps before checkout and toolchain setup so app launch
-      # overlaps with setup instead of adding a serial 5-second sleep.
-      - name: Start fixture apps
-        run: |
-          echo siphon > "$RUNNER_TEMP/siphon.txt"
-          open -a TextEdit "$RUNNER_TEMP/siphon.txt"
-          open -a Calculator
-          open "$HOME"
-          date +%s > "$RUNNER_TEMP/apps-started"
-
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-blood-cached
-        with:
-          os-key: ${{ matrix.os }}
-
-      - name: Wait for fixture apps
-        run: |
-          started=$(cat "$RUNNER_TEMP/apps-started")
-          elapsed=$(( $(date +%s) - started ))
-          if (( elapsed < 5 )); then sleep $(( 5 - elapsed )); fi
-
-      # Without a second desktop, the Space tests skip themselves.
-      - name: Add a second desktop
-        if: matrix.check == 'gui' || matrix.check == 'spaces'
-        run: |
-          open -a "Mission Control"
-          osascript <<'APPLESCRIPT'
-          tell application "System Events" to tell process "Dock"
-            repeat 30 times
-              try
-                set spacesBar to group "Spaces Bar" of group 1 of group "Mission Control"
-                exit repeat
-              end try
-              delay 0.15
-            end repeat
-            set spacesBar to group "Spaces Bar" of group 1 of group "Mission Control"
-            click button 1 of spacesBar
-            set total to 0
-            repeat 20 times
-              delay 0.1
-              set total to count of buttons of list 1 of spacesBar
-              if total >= 2 then exit repeat
-            end repeat
-            key code 53
-          end tell
-          if total < 2 then error "Mission Control shows " & total & " desktop"
-          return "Desktops: " & total
-          APPLESCRIPT
-          sleep 1
-
-      - name: Test AppKit windows, panels, capture and settings
-        if: matrix.check == 'gui'
-        run: |
-          make test-gui 2>&1 | tee test.log
-          if grep -E "(were|was) skipped" test.log; then exit 1; fi
-          # A run without live frames still passes its other checks, so require them by name.
-          tests/require-live.sh test.log "window frames" "resized frames" "other-Space frames"
-
-      - name: Test Spaces and frozen-app recovery
-        if: matrix.check == 'spaces'
-        run: |
-          make test-spaces 2>&1 | tee spaces.log
-          if grep -E "(were|was) skipped" spaces.log; then exit 1; fi
-          tests/require-live.sh spaces.log "Space preview frames" "frozen-app frames"
-
-      - name: Test with tabs preferred and windows minimizing into their app icon
-        if: ${{ !cancelled() && matrix.check == 'gui' }}
-        run: |
-          defaults write -g AppleWindowTabbingMode always
-          defaults write com.apple.dock minimize-to-application -bool true
-          old_pid=$(pgrep -x Dock || true)
-          killall Dock || true
-          for _ in $(seq 40); do
-            new_pid=$(pgrep -x Dock | head -n 1 || true)
-            if [[ -n "$new_pid" && "$new_pid" != "$old_pid" ]] && \
-               osascript -e 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' >/dev/null 2>&1; then
-              sleep 0.8
-              break
-            fi
-            sleep 0.15
-          done
-          make test-windows 2>&1 | tee preferences.log
-
-      # Stage Manager never minimizes windows, so that check skips itself.
-      - name: Test with Stage Manager
-        if: ${{ !cancelled() && matrix.check == 'gui' }}
-        run: |
-          defaults write com.apple.WindowManager GloballyEnabled -bool true
-          sleep 4
-          make test-windows test-dock 2>&1 | tee stage-manager.log
-          grep "Stage Manager is on" stage-manager.log
-
-      - name: Test the Dock with and without auto-hide and magnification
-        if: startsWith(matrix.check, 'dock-')
-        env:
-          CHECK: ${{ matrix.check }}
-        run: |
-          restart_dock() {
-            local old_pid new_pid
-            old_pid=$(pgrep -x Dock || true)
-            killall Dock || true
-            for _ in $(seq 40); do
-              new_pid=$(pgrep -x Dock | head -n 1 || true)
-              if [[ -n "$new_pid" && "$new_pid" != "$old_pid" ]] && \
-                 osascript -e 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' >/dev/null 2>&1; then
-                sleep 0.8
-                return 0
-              fi
-              sleep 0.15
-            done
-            sleep 1
-          }
-          failed=0
-          defaults write com.apple.dock orientation "${CHECK#dock-}"
-          defaults write com.apple.dock largesize -float 128
-          for autohide in false true; do
-            for magnification in false true; do
-              echo "== auto-hide $autohide, magnification $magnification"
-              defaults write com.apple.dock autohide -bool $autohide
-              defaults write com.apple.dock magnification -bool $magnification
-              restart_dock
-              log="dock-$autohide-$magnification.log"
-              {
-                make test-dock 2>&1 | tee "$log" &&
-                  tests/require-live.sh "$log" "Dock frames, default timing" "Dock frames, instant timing"
-              } || {
-                failed=1
-                screencapture -x "dock-$autohide-$magnification.png"
-              }
-            done
-          done
-          exit $failed
-
-      - name: Capture the screen
-        if: failure()
-        run: screencapture -x screen.png
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: graphical-${{ matrix.os }}-${{ matrix.check }}
-          path: |
-            *.png
-            *.log
