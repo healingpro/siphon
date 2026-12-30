@@ -26,6 +26,9 @@ priv struct App {
     hover: Hover = Hover {}
     indicator: Option<Indicator> = .None
     indicator_retry: f64 = 0.0
+    native_preview: bool = false
+    keyboard: Option<Keyboard> = .None
+    switcher: Option<Switcher> = .None
     clicks: Option<DockClick> = .None
     reveal: u64 = 0
     generation: u64 = 0
@@ -71,6 +74,7 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         let _ = Mac.timer(timers, 2.0, state.delegate, Mac.sel(c"refresh:"), 0, true)
         let _ = Mac.timer(timers, 0.05, state.delegate, Mac.sel(c"tick:"), 0, true)
     } else if selector == Mac.sel(c"applicationWillTerminate:") {
+        stop_keyboard(mut state)
         stop_clicks(mut state)
         clear_indicator(mut state)
         let _ = shutdown_captures(mut state)
@@ -93,9 +97,29 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         if !Mac.request_recording() { permissions_page("ScreenCapture") }
     } else if state.settings is .Some(s) {
         if selector == Mac.sel(c"controlTextDidChange:") { filter(s) }
-        else if selector == Mac.sel(c"windowDidBecomeKey:") { refresh_login(s) }
+        else if selector == Mac.sel(c"windowDidBecomeKey:") { refresh_login(s); refresh_gesture_warning(s) }
         else if selector == Mac.sel(c"toggleLogin:") { toggle_login(s) }
         else if selector == Mac.sel(c"toggleIcon:") { Mac.set_visible(state.menu.status, Mac.get_state(s.hide.control) != 1) }
+        else if selector == Mac.sel(c"openTrackpad:") || selector == Mac.sel(c"openAccessibility:") {
+            let pane = if selector == Mac.sel(c"openTrackpad:") { "Trackpad" } else { "Accessibility" }
+            let url = ns("x-apple.systempreferences:com.apple.${pane}-Settings.extension")
+            if !Mac.open(workspace(), Mac.url(Mac.class_named(c"NSURL"), url)) { Mac.beep() }
+        }
+        else if selector == Mac.sel(c"changeSwitcher:") {
+            save_switch_setting(s, sender)
+            if sender == s.fingers.control.raw || sender == s.direction.control.raw || sender == s.sensitivity.control.raw {
+                refresh_swipe_controls(s, switch_config())
+            }
+            if sender == s.fingers.control.raw || sender == s.direction.control.raw {
+                refresh_gesture_warning(s)
+                if !Mac.is_hidden(s.warning) { let _ = Mac.reveal(s.gesture_links, Mac.bounds(s.gesture_links)) }
+            }
+            refresh_keyboard(mut state)
+        }
+        else if selector == Mac.sel(c"toggleSwitcher:") {
+            Mac.save_integer(defaults(), Mac.get_state(s.switcher.control), ns("optionTab"))
+            refresh_keyboard(mut state)
+        }
         else if selector == Mac.sel(c"toggleDockOption:") {
             let name = if sender == s.quick.control.raw { "quickQuit" } else { "activeIndicator" }
             Mac.save_integer(defaults(), Mac.get_state(Obj { raw: sender }), ns(name))
@@ -163,7 +187,7 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
         c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
-        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:",
+        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:", c"toggleSwitcher:", c"changeSwitcher:", c"openTrackpad:", c"openAccessibility:",
         c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
         c"closeWindow:", c"minimizeWindow:", c"restoreWindow:", c"maximizeWindow:", c"fullScreenWindow:"

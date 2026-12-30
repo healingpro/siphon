@@ -1,0 +1,128 @@
+namespace siphon
+
+test "gesture warnings cover every horizontal binding and finger count" {
+    let modes: Vec<Option<i64>> = [.None, .Some(-1), .Some(0), .Some(1), .Some(2)]
+    for three in modes {
+        for four in modes {
+            for drag in modes {
+                let settings: Vec<GesturePrefs> = [GesturePrefs { three, four, drag }]
+                for voice in [false, true] {
+                    assert gesture_warning(0, false, settings, voice).is_empty()
+                    let v = gesture_warning(3, true, settings, voice)
+                    assert v.contains("Mission Control") == (three == .Some(2))
+                    assert !v.contains("Spaces") && !v.contains("page navigation")
+                    assert v.contains("VoiceOver") == voice && v.contains("three-finger drag") == (drag == .Some(1))
+                    assert gesture_warning(4, true, settings, voice).contains("App Exposé") == (four == .Some(2))
+                    let a = gesture_warning(3, false, settings, voice)
+                    assert a.contains("Spaces") == (three == .Some(2))
+                    assert a.contains("page navigation") == (three == .Some(1))
+                    assert a.contains("three-finger drag") == (drag == .Some(1))
+                    assert a.contains("VoiceOver") == voice
+                    assert a.contains("verified") == (three.is_none() || three == .Some(-1) || drag.is_none() || drag == .Some(-1) || drag == .Some(2))
+                    assert a.is_empty() == (three == .Some(0) && drag == .Some(0) && !voice)
+                    let b = gesture_warning(4, false, settings, voice)
+                    assert b.contains("Spaces") == (four == .Some(2))
+                    assert !b.contains("page navigation") && !b.contains("drag") && !b.contains("VoiceOver")
+                    assert b.contains("verified") == (four != .Some(0) && four != .Some(2))
+                    assert b.is_empty() == (four == .Some(0))
+                }
+            }
+        }
+    }
+}
+
+test "gesture warnings merge trackpad and host settings without duplicate warnings" {
+    let built_in = GesturePrefs { three: .Some(2), four: .Some(0), drag: .Some(0) }
+    let external = GesturePrefs { three: .Some(1), four: .Some(2), drag: .Some(1) }
+    let host = GesturePrefs { three: .Some(2), four: .Some(2) }
+    let message = gesture_warning(3, false, [built_in, external, host], false)
+    assert message.contains("Spaces") && message.contains("page navigation") && message.contains("three-finger drag")
+    assert message == gesture_warning(3, false, [external, built_in], false)
+    assert gesture_warning(4, false, [built_in, external, host], false) == gesture_warning(4, false, [external], false)
+    assert gesture_warning(3, false, [], false).contains("verified")
+}
+
+test "AppKit gesture warnings update on selection and follow Settings search" {
+    provide { std.sys.Host, Mac } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let s = make_settings(delegate)
+        defer Mac.close(s.window)
+        let token = key(delegate)
+        std.hot.with_box_mut<App, ()>(token) { state => state.settings = .Some(s.clone()) }
+        let prefs = swipe_preferences()
+        defer restore_swipe_preferences(prefs)
+        Mac.remove_key(defaults(), ns("switchVertical"))
+        Mac.remove_key(defaults(), ns("switchSensitivity"))
+        refresh_switch_settings(s)
+        assert Mac.selected(s.direction.control) == 0 && Mac.integer(s.sensitivity.control) == 10
+        let malformed = Mac.dictionary(Mac.class_named(c"NSDictionary"), ns("2"), ns("mode"))
+        assert gesture_pref(malformed, "mode") == .Some(-1)
+        assert gesture_pref(malformed, "missing").is_none()
+        let options: Vec<i64> = [1, 2, 0]
+        for option in options {
+            query(s, "trackpad")
+            Mac.select(s.fingers.control, option)
+            handle(delegate, Mac.sel(c"changeSwitcher:"), s.fingers.control.raw)
+            let fingers = if option == 0 { 0 } else { option.to_u64() + 2 }
+            assert Mac.is_enabled(s.direction.control) == (option != 0)
+            assert Mac.is_enabled(s.sensitivity.control) == (option != 0)
+            if option != 0 {
+                let axis = option - 1
+                let speed: i64 = if axis == 0 { 5 } else { 20 }
+                Mac.select(s.direction.control, axis)
+                handle(delegate, Mac.sel(c"changeSwitcher:"), s.direction.control.raw)
+                Mac.set_integer(s.sensitivity.control, speed)
+                handle(delegate, Mac.sel(c"changeSwitcher:"), s.sensitivity.control.raw)
+                assert switch_config().vertical == (axis == 1) && switch_config().sensitivity == speed
+                assert !Mac.is_hidden(s.direction.control) && !Mac.is_hidden(s.sensitivity.control)
+                assert Mac.contains(Mac.value(s.sensitivity.detail), ns(if speed == 5 { "0.5×" } else { "2.0×" }))
+            }
+            let expected = gesture_warning(fingers, switch_config().vertical, gesture_settings(switch_config().vertical), Mac.voice_over(workspace()))
+            std.sys.Stdio.eprintln("Selected $fingers fingers. $expected")
+            assert switch_config().fingers == fingers
+            assert Mac.equal(Mac.value(s.warning), ns(expected))
+            assert Mac.is_hidden(s.warning) == expected.is_empty()
+            assert Mac.is_hidden(s.gesture_links) == expected.is_empty()
+            query(s, "Timing")
+            assert Mac.is_hidden(s.warning)
+            query(s, "")
+            assert Mac.is_hidden(s.warning) == expected.is_empty()
+            assert Mac.is_hidden(s.gesture_links) == expected.is_empty()
+        }
+        let all = gesture_warning(3, false, [GesturePrefs { three: .Some(2), drag: .Some(1) },
+                                      GesturePrefs { three: .Some(1), drag: .Some(-1) }], true)
+        Mac.text(s.warning, ns(all))
+        filter(s)
+        let frame = Mac.frame(s.warning)
+        assert frame.h > 50.0 && frame.y + frame.h < Mac.frame(s.fingers.view).y
+        let links = Mac.frame(s.gesture_links)
+        assert frame.y > links.y + links.h && links.y > Mac.frame(s.windows).y + Mac.frame(s.windows).h
+        refresh_gesture_warning(s)
+        assert Mac.is_hidden(s.warning)
+    }
+}
+
+@derive(Copy)
+priv struct SavedSwipePref { name: Obj, value: Option<Obj> }
+
+priv fn swipe_preferences() -> Vec<SavedSwipePref> needs { Mac } {
+    let prefs: Vec<SavedSwipePref> = []
+    for name in ["switchFingers", "switchVertical", "switchSensitivity"] {
+        prefs.push(SavedSwipePref { name: ns(name), value: save_default(ns(name)) })
+    }
+    prefs
+}
+
+priv fn restore_swipe_preferences(prefs: Vec<SavedSwipePref>) needs { Mac } {
+    for pref in prefs {
+        restore_default(pref.name, pref.value)
+        let restored = Mac.get(defaults(), pref.name)
+        if pref.value is .Some(old) { assert restored is .Some(value) && Mac.equal(value, old) }
+        else { assert restored.is_none() }
+    }
+}

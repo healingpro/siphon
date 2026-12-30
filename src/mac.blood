@@ -58,6 +58,11 @@ priv extern service Mac {
     @objc("currentEvent") fn app_event(obj: Obj) -> Option<Obj>
     @objc("window") fn event_window(obj: Obj) -> Option<Obj>
     @objc("type") fn event_type(obj: Obj) -> u64
+    @objc("eventWithCGEvent:") fn native_event(cls: Obj, event: u64) -> Option<Obj>
+    @objc("charactersIgnoringModifiers") fn base_chars(obj: Obj) -> Option<Obj>
+    @objc("UTF8String") fn utf8(obj: Obj) -> Option<std.ffi.CStr>
+    @objc("keyCode") fn key_code(obj: Obj) -> u16
+    @objc("modifierFlags") fn modifiers(obj: Obj) -> u64
     @objc("timestamp") fn event_time(obj: Obj) -> f64
     @objc("locationInWindow") fn event_location(obj: Obj) -> Point
     @objc("buttonNumber") fn button_number(obj: Obj) -> i64
@@ -144,6 +149,8 @@ priv extern service Mac {
     fn input_field(event: u64, field: u32) -> i64 = "CGEventGetIntegerValueField"
     fn set_input_field(event: u64, field: u32, value: i64) = "CGEventSetIntegerValueField"
     fn post_before(proxy: u64, event: u64) = "CGEventTapPostEvent"
+    @c_symbol("siphon_switch_key") fn switch_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    fn session_tap(location: u32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreate"
     fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
     @c_symbol("siphon_dock_exit") fn exit_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn enable_tap(port: u64, enabled: bool) = "CGEventTapEnable"
@@ -221,6 +228,9 @@ priv extern service Mac {
     @objc("setTransparent:") fn transparent(obj: Obj, value: bool)
     @objc("addSubview:") fn add(obj: Obj, child: Obj)
     @objc("setHidden:") fn hidden(obj: Obj, value: bool)
+    @objc("isVoiceOverEnabled") fn voice_over(obj: Obj) -> bool
+    @objc("wrappingLabelWithString:") fn wrapping_label(cls: Obj, text: Obj) -> Obj
+    @objc("sizeThatFits:") fn fitting_size(obj: Obj, move size: Point) -> Point
     @objc("isHiddenOrHasHiddenAncestor") fn is_hidden(obj: Obj) -> bool
     @objc("setEnabled:") fn enabled(obj: Obj, value: bool)
     @objc("isEnabled") fn is_enabled(obj: Obj) -> bool

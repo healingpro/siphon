@@ -1,0 +1,91 @@
+namespace siphon
+
+// Optional values distinguish an absent key from an explicit zero. The
+// trackpad preferences are undocumented and may disagree across devices.
+@derive(Copy)
+priv struct GesturePrefs {
+    three: Option<i64> = .None
+    four: Option<i64> = .None
+    drag: Option<i64> = .None
+}
+
+priv fn gesture_pref(domain: Obj, name: str) -> Option<i64> needs { Mac } {
+    let .Some(value) = Mac.get(domain, ns(name)) else { return .None }
+    if !Mac.kind(value, Mac.class_named(c"NSNumber")) { return .Some(-1) }
+    let n = Mac.double_value(value)
+    if n == 0.0 { return .Some(0) }
+    if n == 1.0 { return .Some(1) }
+    if n == 2.0 { return .Some(2) }
+    .Some(-1)
+}
+
+priv fn gesture_settings(vertical: bool) -> Vec<GesturePrefs> needs { Mac } {
+    let axis = if vertical { "Vert" } else { "Horiz" }
+    let settings: Vec<GesturePrefs> = []
+    for name in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad"] {
+        let .Some(domain) = Mac.domain(defaults(), ns(name)) else { continue }
+        settings.push(GesturePrefs {
+            three: gesture_pref(domain, "TrackpadThreeFinger${axis}SwipeGesture")
+            four: gesture_pref(domain, "TrackpadFourFinger${axis}SwipeGesture")
+            drag: gesture_pref(domain, "TrackpadThreeFingerDrag")
+        })
+    }
+    // The standard search list includes current-host global defaults, which
+    // persistentDomainForName:NSGlobalDomain alone doesn't return.
+    settings.push(GesturePrefs {
+        three: gesture_pref(defaults(), "com.apple.trackpad.threeFinger${axis}SwipeGesture")
+        four: gesture_pref(defaults(), "com.apple.trackpad.fourFinger${axis}SwipeGesture")
+        drag: gesture_pref(defaults(), "com.apple.trackpad.threeFingerDragGesture")
+    })
+    settings
+}
+
+priv fn gesture_warning(fingers: u64, vertical: bool, settings: Vec<GesturePrefs>, voice_over: bool) -> str {
+    if fingers != 3 && fingers != 4 { return "" }
+    let system_swipe = false
+    let pages = false
+    let drag = false
+    let swipe_known = false
+    let drag_known = fingers != 3
+    let unknown = false
+    for pref in settings {
+        let swipe = if fingers == 3 { pref.three } else { pref.four }
+        if swipe is .Some(mode) {
+            swipe_known = true
+            if mode == 2 { system_swipe = true }
+            else if mode == 1 && fingers == 3 && !vertical { pages = true }
+            else if mode != 0 { unknown = true }
+        }
+        if fingers == 3 && pref.drag is .Some(mode) {
+            drag_known = true
+            if mode == 1 { drag = true }
+            else if mode != 0 { unknown = true }
+        }
+    }
+    let conflicts: Vec<str> = []
+    if system_swipe {
+        conflicts.push(if vertical { "Mission Control or App Exposé" } else { "switching Spaces or full-screen apps" })
+    }
+    if pages { conflicts.push("page navigation") }
+    if drag { conflicts.push("three-finger drag") }
+    let lines: Vec<str> = []
+    if !conflicts.is_empty() {
+        lines.push("⚠ This swipe may also trigger ${std.text.join(conflicts, ", ")}.")
+    }
+    if voice_over && fingers == 3 { lines.push("VoiceOver may also use this swipe to scroll.") }
+    if unknown || !swipe_known || !drag_known { lines.push("Some macOS gesture settings could not be verified.") }
+    if lines.is_empty() { return "" }
+    lines.push("Review More Gestures or Accessibility → Pointer Control.")
+    std.text.join(lines, "\n")
+}
+
+priv fn refresh_gesture_warning(s: Settings) needs { Mac } {
+    let config = switch_config()
+    let fingers = config.fingers
+    let text = if fingers == 0 { "" } else { gesture_warning(fingers, config.vertical, gesture_settings(config.vertical), Mac.voice_over(workspace())) }
+    let message = ns(text)
+    if Mac.equal(Mac.value(s.warning), message) { return }
+    Mac.text(s.warning, message)
+    Mac.tooltip(s.fingers.control, message)
+    filter(s)
+}

@@ -31,6 +31,18 @@ Use [the Makefile](../Makefile) to find a focused native test. Run `make test` a
 
 ## What the test must prove
 
+### Option-Tab
+
+Run `SIPHON_GUI=first BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k 'AppKit Option-Tab'` in an idle session with Accessibility and input posting enabled. The test posts real keys to its own foreground windows. It checks the selected window ID before cancellation and acceptance, checks that an empty search preserves focus, verifies the filtered ID after Delete, then checks that the foreground app receives Option-Tab after disabling the tap.
+
+Run `blood test -k 'gesture warnings'` for the preference combinations. The native check in `make test-gui` changes the finger count, direction and sensitivity, compares the warning to this Mac’s settings, checks search visibility and layout, and restores the original siphon preference. It leaves macOS gesture settings untouched. To compare the reported values, read `TrackpadThreeFingerHorizSwipeGesture`, `TrackpadFourFingerHorizSwipeGesture` their `VertSwipeGesture` counterparts and `TrackpadThreeFingerDrag` in both `com.apple.AppleMultitouchTrackpad` and `com.apple.driver.AppleBluetoothMultitouch.trackpad`. Also check `defaults -currentHost read -g` for the corresponding `com.apple.trackpad.*` values. These keys are undocumented. Verify against System Settings on new macOS versions.
+
+Run `make test-switcher` with at least two regular apps with windows. This posts Command-Tab, checks the live panel against two different selected app PIDs and the native switcher’s frame, then cancels and checks the foreground PID.
+
+Run `make test-touch` separately. The fixture serializes a hand with three or four individual finger contacts into gesture events and posts them through the session tap. It exercises horizontal and vertical swipes at 0.5× and 2.0×, rejects wrong-axis and short movements, checks that mismatched counts reached the recognizer, verifies the reverse command without activating an unrelated app, and follows the highlighted selection across two same-titled windows and back. It verifies the same panel stays open and the original window keeps focus until lift. It also tests a marked resting finger, returning to the original window, Escape with keyboard switching off, changed identities, foreign lifts and cancellation. If a new OS changes private event fields, inspect each contact’s identity, slot, motion and touch transitions before adjusting recognition. Simulated input does not test physical trackpad delivery or simultaneous system gestures.
+
+For cross-app coverage, switch between two disposable apps, then repeat with a window on another Space. Check the focused window ID after release and after Escape. Check reverse cycling with Shift and verify that excluded apps stay out of the list.
+
 ### Dock clicks
 
 This check runs separately from `make test-live`. Use an unlocked Mac with a disposable, non-excluded app running in the background. Give it two visible, minimizable windows on the current desktop and a Dock icon on the main display. Stop other Dock click utilities, then replace the bundle ID below with the fixture’s ID.

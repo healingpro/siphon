@@ -1,0 +1,95 @@
+namespace siphon
+
+@derive(Copy, Eq)
+priv struct SwitchConfig {
+    keyboard: bool = true
+    activation: i64 = 0
+    navigation: i64 = 0
+    fingers: u64 = 0
+    vertical: bool = false
+    sensitivity: i64 = 10 // tenths of the default sensitivity
+}
+
+priv fn switch_modifier(config: SwitchConfig) -> u64 { if config.activation < 2 { 0x80000 } else { 0x40000 } }
+priv fn switch_trigger(config: SwitchConfig) -> i64 { if config.activation % 2 == 0 { 48 } else { 49 } }
+
+priv fn switch_config() -> SwitchConfig needs { Mac } {
+    let fingers = integer_setting("switchFingers", 0, 0, 2)
+    SwitchConfig {
+        keyboard: dock_option("optionTab")
+        activation: integer_setting("switchActivation", 0, 0, 3)
+        navigation: integer_setting("switchNavigation", 0, 0, 2)
+        vertical: integer_setting("switchVertical", 0, 0, 1) == 1
+        sensitivity: integer_setting("switchSensitivity", 10, 5, 20)
+        fingers: if fingers == 0 { 0 } else { fingers.to_u64() + 2 }
+    }
+}
+
+priv fn switch_displays() -> Vec<str> needs { Mac } {
+    let names: Vec<str> = ["Main display", "Under pointer"]
+    let displays = screens()
+    for i in 0..Mac.count(displays) {
+        let name = Mac.name(Mac.at(displays, i)) ?? ns("Display")
+        names.push("${i + 1} · ${string_value(name)}")
+    }
+    names
+}
+
+priv fn refresh_swipe_controls(s: Settings, config: SwitchConfig) needs { Mac } {
+    Mac.enabled(s.direction.control, config.fingers > 0)
+    Mac.enabled(s.sensitivity.control, config.fingers > 0)
+    Mac.select(s.direction.control, if config.vertical { 1 } else { 0 })
+    Mac.text(s.direction.detail, ns(if config.vertical { "Up for next, down for previous." } else { "Right for next, left for previous." }))
+    let value = config.sensitivity
+    Mac.set_integer(s.sensitivity.control, value)
+    Mac.text(s.sensitivity.detail, ns("${value / 10}.${value % 10}× · Higher needs less movement."))
+}
+
+priv fn refresh_switch_settings(s: Settings) needs { Mac } {
+    refresh_gesture_warning(s)
+    let config = switch_config()
+    refresh_swipe_controls(s, config)
+    Mac.select(s.activation.control, config.activation)
+    Mac.select(s.navigation.control, config.navigation)
+    Mac.clear_menu(s.monitor.control)
+    for name in switch_displays() { Mac.add_choice(s.monitor.control, ns(name)) }
+    let display = integer_setting("switchDisplay", 0, 0, 1024)
+    Mac.select(s.monitor.control, if display < Mac.count_items(Mac.popup(s.monitor.control)) { display } else { 0 })
+    Mac.select(s.placement.control, integer_setting("switchPosition", 0, 0, 2))
+    Mac.select(s.fingers.control, integer_setting("switchFingers", 0, 0, 2))
+    Mac.state(s.native.control, if dock_option("commandTab") { 1 } else { 0 })
+}
+
+priv fn save_switch_setting(s: Settings, sender: u64) needs { Mac } {
+    if sender == s.native.control.raw {
+        Mac.save_integer(defaults(), Mac.get_state(s.native.control), ns("commandTab"))
+        return
+    }
+    if sender == s.sensitivity.control.raw {
+        Mac.save_integer(defaults(), Mac.integer(s.sensitivity.control), ns("switchSensitivity"))
+        return
+    }
+    let rows = [s.activation, s.navigation, s.monitor, s.placement, s.fingers, s.direction]
+    let names = ["switchActivation", "switchNavigation", "switchDisplay", "switchPosition", "switchFingers", "switchVertical"]
+    for i in 0..rows.len() {
+        if rows[i].control.raw == sender { Mac.save_integer(defaults(), Mac.selected(rows[i].control), ns(names[i])) }
+    }
+}
+
+priv fn switch_area() -> Rect needs { Mac } {
+    let displays = screens()
+    let index = integer_setting("switchDisplay", 0, 0, 1024).to_u64()
+    if index == 1 {
+        let p = mouse()
+        return Mac.visible_frame(screen_for(rect(p.x, p.y, 1.0, 1.0)))
+    }
+    let selected = if index >= 2 && index - 2 < Mac.count(displays) { index - 2 } else { 0 }
+    Mac.visible_frame(Mac.at(displays, selected))
+}
+
+priv fn switch_frame(area: Rect, placement: i64, height: f64) -> Rect {
+    let span = area.h - height
+    let inset = std.f64.min(32.0, span / 2.0)
+    let y = if placement == 1 { span - inset } else if placement == 2 { inset } else { span / 2.0 }
+    rect(area.x + (area.w - 420.0) / 2.0, area.y + y, 420.0, height)
+}

@@ -1,0 +1,202 @@
+namespace siphon
+
+@derive(Copy)
+priv struct Contact { id: i64, slot: i64, x: f64, y: f64 }
+
+priv struct SwitchSwipe {
+    origin: Vec<Contact> = []
+    open: bool = false
+    blocked: bool = false
+    steps: i64 = 0
+    time: f64 = 0.0
+}
+
+priv fn cancel_swipe(mut keys: SwitchKeys) {
+    if keys.swipe.open { keys.commands.push(.Cancel) }
+    keys.swipe = SwitchSwipe { blocked: true, time: keys.swipe.time }
+}
+
+// Use displacement from the original hand so dropped frames don't lose
+// steps, and retracing the gesture always returns to the original window.
+// Hysteresis prevents cycling back and forth at the edge of a step.
+priv fn swipe_steps(travel: f64, previous: i64) -> i64 {
+    let distance = travel.abs()
+    let sign: i64 = if travel < 0.0 { -1 } else { 1 }
+    let prior = previous * sign
+    if distance < (if prior > 0 { 0.018 } else { 0.03 }) { return 0 }
+    let steps: i64 = 1
+    let boundary = 0.15
+    while distance >= boundary - (if prior > steps { 0.012 } else { 0.0 }) {
+        steps += 1
+        boundary += 0.05
+    }
+    steps * sign
+}
+
+priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool) {
+    expire_swipe(mut keys, time)
+    let required = keys.config.fingers
+    if cancelled || keys.active || contacts.len() > required { cancel_swipe(mut keys) }
+    if contacts.is_empty() {
+        if keys.swipe.open {
+            keys.commands.push(if lifted && keys.swipe.steps != 0 { .Accept } else { .Cancel })
+        }
+        keys.swipe = SwitchSwipe { time }
+        return
+    }
+    keys.swipe.time = time
+    if keys.swipe.blocked { return }
+    for i in 0..contacts.len() {
+        let c = contacts[i]
+        if !(c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) {
+            cancel_swipe(mut keys)
+            return
+        }
+        for j in 0..i {
+            if contacts[j].id == c.id && contacts[j].slot == c.slot {
+                cancel_swipe(mut keys)
+                return
+            }
+        }
+    }
+    if contacts.len() < required {
+        if keys.swipe.open {
+            let known = contacts.all { c => keys.swipe.origin.any({ start => start.id == c.id && start.slot == c.slot }) }
+            keys.commands.push(if lifted && known && keys.swipe.steps != 0 { .Accept } else { .Cancel })
+            keys.swipe = SwitchSwipe { blocked: true, time }
+        } else { keys.swipe.origin.clear() }
+        return
+    }
+    if keys.swipe.origin.is_empty() {
+        keys.swipe.origin = contacts.clone()
+        return
+    }
+    let scale = keys.config.sensitivity.to_f64() / 10.0
+    let total = 0.0
+    let lowest = 1.0
+    let highest = -1.0
+    let forward = true
+    let backward = true
+    for c in contacts {
+        let .Some(i) = keys.swipe.origin.find_index({ start => start.id == c.id && start.slot == c.slot }) else {
+            cancel_swipe(mut keys)
+            return
+        }
+        let start = keys.swipe.origin[i]
+        let dx = c.x - start.x
+        let dy = c.y - start.y
+        let along = if keys.config.vertical { dy } else { dx }
+        let across = if keys.config.vertical { dx } else { dy }
+        if across.abs() >= 0.10 {
+            cancel_swipe(mut keys)
+            return
+        }
+        let aligned = along.abs() >= 2.0 * across.abs()
+        forward = forward && aligned && along * scale >= 0.03
+        backward = backward && aligned && along * scale <= -0.03
+        total += along
+        lowest = std.f64.min(lowest, along)
+        highest = std.f64.max(highest, along)
+    }
+    if !keys.swipe.open && !forward && !backward { return }
+    // The median keeps one slipping finger from driving the picker.
+    let travel = (total - lowest - highest) / (required.to_f64() - 2.0)
+    let steps = swipe_steps(travel * scale, keys.swipe.steps)
+    if keys.swipe.steps == steps { return }
+    keys.swipe.open = true
+    keys.swipe.steps = steps
+    keys.commands.push(.Swipe(steps))
+}
+
+// AppKit can report direct touches (no normalizedPosition) or omit moves
+// outside the foreground view. Read the digitizer children of a gesture
+// instead. Resolve the private functions at runtime as we do for Spaces.
+priv extern service GestureInput {
+    @indirect fn copy_hid(fp: u64, event: u64) -> Option<Obj>
+    @indirect fn children(fp: u64, hid: Obj) -> Option<Obj>
+    @indirect fn kind(fp: u64, hid: Obj) -> u32
+    @indirect fn integer(fp: u64, hid: Obj, field: u32) -> i64
+    @indirect fn coordinate(fp: u64, hid: Obj, field: u32) -> f64
+}
+
+priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInput } {
+    let copy = symbol(c"CGEventCopyIOHIDEvent")
+    let children = symbol(c"IOHIDEventGetChildren")
+    let kind = symbol(c"IOHIDEventGetType")
+    let integer = symbol(c"IOHIDEventGetIntegerValue")
+    let coordinate = symbol(c"IOHIDEventGetFloatValue")
+    if copy == 0 || children == 0 || kind == 0 || integer == 0 || coordinate == 0 { return }
+    let .Some(hid) = GestureInput.copy_hid(copy, event) else { return }
+    defer Mac.cf_release(hid.raw)
+    // Digitizer type 11, field numbers start at type << 16. Skip displays.
+    if GestureInput.kind(kind, hid) != 11 || GestureInput.integer(integer, hid, 0xb0019) != 0 { return }
+    let .Some(touches) = GestureInput.children(children, hid) else { return }
+    let contacts: Vec<Contact> = []
+    let cancel = keys.active || GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
+    let lifted = false
+    for i in 0..Mac.count(touches) {
+        let touch = Mac.at(touches, i)
+        if GestureInput.kind(kind, touch) != 11 || GestureInput.integer(integer, touch, 0xb0004) != 2 { continue }
+        let mask = GestureInput.integer(integer, touch, 0xb0007)
+        if mask & 128 != 0 { cancel = true }
+        let id = GestureInput.integer(integer, touch, 0xb0006)
+        let slot = GestureInput.integer(integer, touch, 0xb0005)
+        if GestureInput.integer(integer, touch, 0xb0009) == 0 {
+            if mask & 2 != 0 && keys.swipe.origin.any({ c => c.id == id && c.slot == slot }) { lifted = true }
+            continue
+        }
+        // Ignore resting contacts, but never treat a change to resting as a lift.
+        if mask & 512 != 0 { continue }
+        let x = GestureInput.coordinate(coordinate, touch, 0xb0000)
+        let y = GestureInput.coordinate(coordinate, touch, 0xb0001)
+        contacts.push(Contact { id, slot, x, y })
+    }
+    swipe_sample(mut keys, contacts, now(), lifted, cancel)
+}
+
+// Recover from a lost lift without committing a stale selection.
+priv fn expire_swipe(mut keys: SwitchKeys, time: f64) {
+    if keys.swipe.origin.is_empty() && !keys.swipe.blocked || time - keys.swipe.time < 5.0 { return }
+    if keys.swipe.open { keys.commands.push(.Cancel) }
+    keys.swipe = SwitchSwipe {}
+}
+
+priv const SWIPE_HEIGHT: f64 = 208.0
+
+priv fn display_swipe(session: Switcher) needs { Mac } {
+    let root = view(c"NSView", rect(0.0, 0.0, 420.0, SWIPE_HEIGHT))
+    let body = panel_body(root, .Frosted, false)
+    let colors = Mac.class_named(c"NSColor")
+    let total = session.choices.len()
+    let rows = std.num.min(total, 3)
+    let start = std.num.min(total - rows, if session.index == 0 { 0 } else { session.index - 1 })
+    for i in 0..rows {
+        let choice = session.choices[start + i]
+        let selected = session.index == start + i && (!session.cancel || choice.rank == 0)
+        let y = 146.0 - i.to_f64() * 56.0 - (3 - rows).to_f64() * 28.0
+        let row = view(c"NSView", rect(10.0, y, 400.0, 52.0))
+        if selected {
+            rounded(row, 10.0)
+            let accent = Mac.accent(colors)
+            Mac.background(Mac.layer(row), Mac.cg_color(Mac.alpha(accent, 0.20)))
+            Mac.border_color(Mac.layer(row), Mac.cg_color(accent))
+            Mac.border_width(Mac.layer(row), 1.5)
+        }
+        let icon = image_view(rect(10.0, 8.0, 36.0, 36.0), Mac.icon(choice.application))
+        Mac.add(row, icon)
+        let name = Mac.name(choice.application) ?? ns("Window")
+        let title = if Mac.length(choice.window.title) == 0 { name } else { choice.window.title }
+        Mac.add(row, label(title, rect(56.0, 24.0, 330.0, 20.0), 15.0))
+        let subtitle = label(name, rect(56.0, 7.0, 330.0, 16.0), 12.0)
+        Mac.color(subtitle, Mac.secondary(colors))
+        Mac.add(row, subtitle)
+        Mac.add(body, row)
+    }
+    let help = if session.cancel { "Release to cancel" } else { "Release to switch     Esc  Cancel" }
+    Mac.add(body, label(ns(help), rect(22.0, 10.0, 275.0, 16.0), 12.0))
+    let count = label(ns("${session.index + 1} / $total"), rect(296.0, 10.0, 102.0, 16.0), 12.0)
+    Mac.alignment(count, 2)
+    Mac.add(body, count)
+    Mac.content(session.panel, root)
+    Mac.show(session.panel)
+}

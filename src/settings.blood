@@ -1,7 +1,7 @@
 namespace siphon
 
 priv const SAMPLE_HEIGHT: f64 = 316.0
-priv const SETTINGS_HEIGHT: f64 = 1660.0
+priv const SETTINGS_HEIGHT: f64 = 2246.0
 priv const SIZE_STEP: i64 = 25
 priv const MIN_THUMBNAIL: i64 = 75
 priv const MAX_THUMBNAIL: i64 = 150
@@ -23,7 +23,8 @@ priv struct Settings {
     general: Obj, dock: Obj, timing: Obj, windows: Obj, appearance: Obj, capture: Obj, permissions: Obj
     sample: Obj, thumbnail: Row, background: Row, header: Row, titles: Row, points: Row, truncate: Row
     quality: Row, rate: Row, keep: Row
-    login: Row, hide: Row, dock_click: Row, quick: Row, indicator: Row, hover: Row, dismissal: Row, minimized: Row, space: Row, excluded: Row, access: Row, record: Row
+    switching: Obj, activation: Row, navigation: Row, monitor: Row, placement: Row, native: Row, fingers: Row, direction: Row, sensitivity: Row, warning: Obj, gesture_links: Obj
+    login: Row, hide: Row, dock_click: Row, quick: Row, indicator: Row, switcher: Row, hover: Row, dismissal: Row, minimized: Row, space: Row, excluded: Row, access: Row, record: Row
 }
 
 priv fn heading(parent: Obj, title: str) -> Obj needs { Mac } {
@@ -114,6 +115,24 @@ priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     let indicator = row(parent, "Active app indicator", "Mark the front app in the Dock.", toggle(delegate, c"toggleDockOption:"))
     let hover = row(parent, "Hover delay", "", slider(delegate, 0, MAX_DELAY, 50, c"changeDelay:"))
     let dismissal = row(parent, "Dismissal delay", "", slider(delegate, 0, MAX_DELAY, 50, c"changeDelay:"))
+    let switching = heading(parent, "Window switcher")
+    let activation = row(parent, "Activation shortcut", "Release the modifier to switch.", choice(delegate, c"changeSwitcher:", ["Option-Tab", "Option-Space", "Control-Tab", "Control-Space"]))
+    let navigation = row(parent, "Navigation keys", "Shift reverses the activation shortcut.", choice(delegate, c"changeSwitcher:", ["Left and right", "Up and down", "Tab / Shift-Tab"]))
+    let monitor = row(parent, "Switcher display", "Choose where the panel opens.", choice(delegate, c"changeSwitcher:", switch_displays()))
+    let placement = row(parent, "Switcher position", "Place the panel on the display.", choice(delegate, c"changeSwitcher:", ["Center", "Top", "Bottom"]))
+    let native = row(parent, "Command-Tab previews", "Show windows above the macOS switcher.", toggle(delegate, c"changeSwitcher:"))
+    let fingers = row(parent, "Trackpad switching", "Swipe to select. Lift to switch or press Esc to cancel.", choice(delegate, c"changeSwitcher:", ["Off", "Three fingers", "Four fingers"]))
+    let direction = row(parent, "Swipe direction", "", choice(delegate, c"changeSwitcher:", ["Horizontal", "Vertical"]))
+    let sensitivity = row(parent, "Swipe sensitivity", "", slider(delegate, 5, 20, 1, c"changeSwitcher:"))
+    Mac.continuous(sensitivity.control, false)
+    let warning = Mac.wrapping_label(Mac.class_named(c"NSTextField"), ns(""))
+    Mac.font(warning, Mac.system_font(Mac.class_named(c"NSFont"), 12.0))
+    Mac.add(parent, warning)
+    let gesture_links = view(c"NSView", EMPTY)
+    Mac.add(gesture_links, button("Trackpad Settings…", delegate, c"openTrackpad:", rect(0.0, 0.0, 176.0, 32.0)))
+    Mac.add(gesture_links, button("Accessibility Settings…", delegate, c"openAccessibility:", rect(180.0, 0.0, 202.0, 32.0)))
+    Mac.add(parent, gesture_links)
+    let switcher = row(parent, "Keyboard switcher", "Option-Tab by default. Esc cancels.", toggle(delegate, c"toggleSwitcher:"))
     let minimized = row(parent, "Show minimized windows", "Include minimized windows in previews.", toggle(delegate, c"toggleMinimized:"))
     let space = row(parent, "Only this Space", "Leave out windows on other Spaces.", toggle(delegate, c"toggleSpace:"))
     let excluded = row(parent, "Excluded apps", "", exclusion_button(delegate))
@@ -136,7 +155,8 @@ priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     Settings {
         window, search, empty, general, dock, timing, windows, appearance, capture, quality, rate, keep, permissions
         sample, thumbnail, background, header, titles, points, truncate
-        login, hide, dock_click, quick, indicator, hover, dismissal, minimized, space, excluded, access, record
+        switching, activation, navigation, monitor, placement, native, fingers, direction, sensitivity, warning, gesture_links
+        login, hide, dock_click, quick, indicator, switcher, hover, dismissal, minimized, space, excluded, access, record
     }
 }
 
@@ -164,6 +184,14 @@ priv fn filter(settings: Settings) needs { Mac } {
                                       settings.points, settings.truncate], query, y, .Some(settings.sample))
     y = category(settings.dock, [settings.dock_click, settings.quick, settings.indicator], query, y, .None)
     y = category(settings.timing, [settings.hover, settings.dismissal], query, y, .None)
+    let switch_query = if Mac.contains(ns("Trackpad switching"), query) { ns("") } else { query }
+    y = category(settings.switching, [settings.switcher, settings.activation, settings.navigation, settings.monitor,
+                                      settings.placement, settings.native, settings.fingers, settings.direction, settings.sensitivity], switch_query, y, .None)
+    let visible = !Mac.is_hidden(settings.fingers.view) || !Mac.is_hidden(settings.direction.view) || !Mac.is_hidden(settings.sensitivity.view)
+    let warn = visible && Mac.length(Mac.value(settings.warning)) > 0
+    let height = if warn { Mac.fitting_size(settings.warning, move Point { x: 396.0, y: 500.0 }).y } else { 0.0 }
+    y = place(settings.warning, warn, y, height)
+    y = place(settings.gesture_links, warn, y, 32.0)
     y = category(settings.windows, [settings.minimized, settings.space, settings.excluded], query, y, .None)
     y = category(settings.capture, [settings.quality, settings.rate, settings.keep], query, y, .None)
     y = category(settings.permissions, [settings.access, settings.record], query, y, .None)
@@ -181,6 +209,7 @@ priv fn refresh_delays(settings: Settings) needs { Mac } {
 
 priv fn refresh_windows(settings: Settings) needs { Mac } {
     let count = Mac.count(excluded_apps())
+    Mac.state(settings.switcher.control, if dock_option("optionTab") { 1 } else { 0 })
     Mac.state(settings.minimized.control, if show_minimized() { 1 } else { 0 })
     Mac.state(settings.space.control, if current_space_only() { 1 } else { 0 })
     let detail = match count {
@@ -242,6 +271,7 @@ priv fn show_settings(mut state: App) needs { Mac } {
     refresh_appearance(s, state.style)
     refresh_capture(s)
     refresh_delays(s)
+    refresh_switch_settings(s)
     refresh_windows(s)
     refresh_login(s)
     Mac.activate(app())

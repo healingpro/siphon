@@ -69,6 +69,7 @@ priv fn permissions_page(name: str) needs { Mac } {
 priv fn refresh(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     state.trusted = Mac.trusted()
     refresh_clicks(mut state)
+    refresh_keyboard(mut state)
     let recording = Mac.recording()
     let ready = state.trusted && recording
     if !ready { revoke_capture(mut state) }
@@ -82,6 +83,7 @@ priv fn refresh(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     Mac.item_length(state.menu.status, if ready { -2.0 } else { -1.0 })
     if state.settings is .Some(settings) && Mac.visible(settings.window) {
         refresh_permissions(settings, state.menu)
+        refresh_gesture_warning(settings)
     }
     if state.trusted && !recording && !state.requested {
         state.requested = true

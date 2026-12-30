@@ -1,0 +1,68 @@
+namespace siphon
+
+// The Dock exposes a title but no process ID. Never guess between namesakes.
+priv fn native_target() -> Option<Target> needs { Mac } {
+    let .Some(dock) = desktop_dock() else { return .None }
+    let owner = Mac.later(Mac.ax_app(Mac.pid(dock)))
+    let _ = Mac.timeout(owner, 0.04)
+    let .Some(children) = ax(owner, "AXChildren") else { return .None }
+    for i in 0..Mac.count(children) {
+        let list = Mac.at(children, i)
+        if !attr_is(list, "AXSubrole", "AXProcessSwitcherList") { continue }
+        let .Some(selected) = ax(list, "AXSelectedChildren") else { return .None }
+        if Mac.count(selected) != 1 { return .None }
+        let .Some(title) = ax(Mac.at(selected, 0), "AXTitle") else { return .None }
+        let apps = Mac.running(workspace())
+        let found: Option<Obj> = .None
+        for j in 0..Mac.count(apps) {
+            let candidate = Mac.at(apps, j)
+            if Mac.terminated(candidate) || Mac.get_policy(candidate) != 0 { continue }
+            let .Some(name) = Mac.name(candidate) else { continue }
+            if !Mac.equal(name, title) { continue }
+            if found.is_some() || is_excluded(candidate) { return .None }
+            found = .Some(candidate)
+        }
+        let .Some(application) = found else { return .None }
+        let icon = flip(bounds(list), screen_top())
+        if icon.w <= 0.0 || icon.h <= 0.0 { return .None }
+        return .Some(Target { application, icon, screen: screen_for(icon) })
+    }
+    .None
+}
+
+priv fn command_held() -> bool needs { Mac } {
+    Mac.modifiers(Mac.class_named(c"NSEvent")) & 0x100000 != 0
+}
+
+priv fn native_switcher(mut state: App) -> bool needs { Mac, Private, Ax, objc.BlockSys } {
+    let target: Option<Target> = if command_held() && dock_option("commandTab") { native_target() } else { .None }
+    let .Some(hit) = target else {
+        if state.native_preview { dismiss(mut state) }
+        return false
+    }
+    if state.native_preview && state.preview is .Some(panel) && Mac.pid(panel.application) == Mac.pid(hit.application)
+       && panel.icon == hit.icon {
+        refresh_frames(mut state, now())
+        return true
+    }
+    dismiss(mut state)
+    state.hover = Hover {}
+    let area = Mac.visible_frame(hit.screen)
+    let bottom = hit.icon.y + hit.icon.h + 10.0
+    let height = area.y + area.h - bottom - 8.0
+    if height < 120.0 || area.w < 176.0 { return true }
+    let scan = Scan {}
+    defer release_scan(move scan)
+    let listed = scan_windows(mut scan, hit.application, state.recent, show_minimized(), current_space_only(), 0.08)
+    if !listed.complete || listed.windows.is_empty() || !command_held() { return true }
+    let .Some(live) = native_target() else { return true }
+    if Mac.pid(live.application) != Mac.pid(hit.application) || live.icon != hit.icon { return true }
+    let grid = grid_layout(area.w - 16.0, height, listed.windows.len(), state.style)
+    let frame = rect(area.x + (area.w - grid.frame.w) / 2.0, bottom, grid.frame.w, grid.frame.h)
+    let preview = present(state.delegate, live, listed.windows, Layout { frame, ..move grid })
+    Mac.ignore_mouse(preview.panel, true)
+    state.preview = .Some(move preview)
+    state.native_preview = true
+    start_captures(mut state)
+    true
+}
