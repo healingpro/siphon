@@ -262,16 +262,25 @@ test "signed app opens Settings from the menu bar" {
 
 // Ask the bundle itself. The binary would inherit the terminal's permissions
 // if this ran it directly.
-priv fn bundle_permissions(bundle: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+priv fn bundle_permissions(bundle: str) -> str needs { Mac, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
     let file = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/siphon-diagnose.txt"
-    // open appends to this file, so clear the previous answer.
-    std.sys.Fs.write(file, []) catch { _ => fail Problem { what: "couldn't write $file" } }
-    let command = std.sys.command("/usr/bin/open")
-    for value in ["-W", "-n", "-g", "--stdout", file.clone(), bundle.clone(), "--args", "--diagnose"] { std.sys.arg(mut command, value) }
-    std.sys.timeout(mut command, 20000000000)
-    let _ = std.sys.Process.run(command) catch { _ => fail Problem { what: "$bundle didn't report its permissions" } }
-    let text = std.sys.Fs.read_text(file) catch { _ => fail Problem { what: "$bundle reported no permissions" } }
-    text.trim()
+    for attempt in 1..=3 {
+        // open appends to this file, so clear the previous answer.
+        std.sys.Fs.write(file, []) catch { _ => fail Problem { what: "couldn't write $file" } }
+        let command = std.sys.command("/usr/bin/open")
+        for value in ["-W", "-n", "-g", "--stdout", file.clone(), bundle.clone(), "--args", "--diagnose"] { std.sys.arg(mut command, value) }
+        std.sys.timeout(mut command, 20000000000)
+        let output = std.sys.Process.run_status(command) catch { std.sys.IoError { kind } => {
+            fail Problem { what: if kind is .TimedOut { "$bundle didn't report its permissions within 20 seconds" } else { "couldn't run open" } }
+        } }
+        let text = std.sys.Fs.read_text(file) catch { _ => fail Problem { what: "couldn't read $file" } }
+        // open -W fails with "Unable to block on application" if siphon answers and
+        // quits before open finds its process, so only the answer counts.
+        if text.contains("Screen Recording: ") { return text.trim() }
+        std.sys.Stdio.eprintln("Permission request $attempt got no answer after ${output.elapsed_ms} ms. open said: ${output.stderr.trim()}")
+        pump(1.0)
+    }
+    fail Problem { what: "$bundle didn't report its permissions" }
 }
 
 priv fn check_preconditions(bundle: str) needs { Mac, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
