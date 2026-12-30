@@ -324,6 +324,7 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
         return
     }
     if now() < jump.pause { return }
+    let deadline = now() + RAISE_BUDGET
     let .Some(place) = find_window(jump.id) else {
         if jump.previous_lookup_failed { give_up(mut state, jump, .Closed) }
         else { state.jump = .Some(Jump { previous_lookup_failed: true, pause: now() + 0.2, ..jump }) }
@@ -333,21 +334,25 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     state.jump = .Some(jump)
     let pid = Mac.pid(jump.application)
     let owner = Mac.later(Mac.ax_app(pid))
-    let _ = Mac.timeout(owner, 0.1)
-    let hidden = hidden_state(owner)
-    if hidden.is_none() {
+    let busy = false
+    if ax_flag_read(owner, "AXHidden", deadline, mut busy) { return }
+    let focused = read_focused_window(owner, deadline, mut busy)
+    let current: u32 = 0
+    if focused is .Some(window) {
+        current = read_window_id(window, deadline, mut busy)
+        let _ = Ax.timeout(window, 0.0)
+    }
+    // After a timeout, recheck window identity and focus on a later tick.
+    if busy {
         state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
         return
     }
-    if hidden == .Some(true) { return }
-    let focused = focused_window(owner)
     if moved_on(jump, state.drag.active) {
         end_jump(mut state, .MovedOn)
         return
     }
     let front = front_pid()
     let time = now()
-    let current: u32 = if focused is .Some(window) { window_id(window) } else { 0 }
     let ready = current == jump.id
     if ready && jump.step == .Raise && place.here {
         if front == pid && jump.settled != 0.0 {
@@ -357,13 +362,19 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
             }
             return
         }
-        if front != pid && focused is .Some(window) { raise_window(jump.application, window, state.drag.active) }
+        if front != pid && focused is .Some(window) && !raise_before(jump.application, window, state.drag.active, deadline) {
+            state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+            return
+        }
         state.jump = .Some(Jump { settled: time + 0.4, ..jump })
         return
     }
     if time < jump.retry && !(ready && jump.step != .Raise) { return }
     if ready {
-        if focused is .Some(window) { raise_window(jump.application, window, state.drag.active) }
+        if focused is .Some(window) && !raise_before(jump.application, window, state.drag.active, deadline) {
+            state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+            return
+        }
         state.jump = .Some(Jump { step: .Raise, retry: time + 0.6, ..jump })
     } else if jump.step != .Key && front == pid && current != 0 {
         change_key(pid, current, false)
