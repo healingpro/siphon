@@ -295,6 +295,9 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
+    release_hold(mut state)
+    update_indicator(mut state)
+    if state.trusted { minimize_clicked_app(mut state) }
     expire(mut state, now())
     track_drag(mut state.drag, drag_board(), Mac.buttons(Mac.class_named(c"NSEvent")) != 0, now())
     if !state.trusted { return }

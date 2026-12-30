@@ -101,6 +101,8 @@ priv extern service Mac {
     @objc("path") fn path(obj: Obj) -> Option<Obj>
     @objc("isKindOfClass:") fn kind(obj: Obj, cls: Obj) -> bool
     @objc("processIdentifier") fn pid(obj: Obj) -> i32
+    @objc("terminate") fn quit(obj: Obj) -> bool
+    @objc("forceTerminate") fn force_quit(obj: Obj) -> bool
     @objc("isTerminated") fn terminated(obj: Obj) -> bool
     @objc("unhide") fn unhide(obj: Obj) -> bool
     @objc("activateWithOptions:") fn activate_app(obj: Obj, options: u64) -> bool
@@ -136,6 +138,12 @@ priv extern service Mac {
     @objc("displayNameAtPath:") fn display_name(obj: Obj, path: Obj) -> Obj
 
     fn can_post() -> bool = "CGPreflightPostEventAccess"
+    @c_symbol("siphon_dock_click") fn click_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    fn input_flags(event: u64) -> u64 = "CGEventGetFlags"
+    fn copy_input(event: u64) -> u64 = "CGEventCreateCopy"
+    fn input_field(event: u64, field: u32) -> i64 = "CGEventGetIntegerValueField"
+    fn set_input_field(event: u64, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn post_before(proxy: u64, event: u64) = "CGEventTapPostEvent"
     fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
     @c_symbol("siphon_dock_exit") fn exit_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn enable_tap(port: u64, enabled: bool) = "CGEventTapEnable"

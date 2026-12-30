@@ -31,6 +31,18 @@ Use [the Makefile](../Makefile) to find a focused native test. Run `make test` a
 
 ## What the test must prove
 
+### Dock clicks
+
+This check runs separately from `make test-live`. Use an unlocked Mac with a disposable, non-excluded app running in the background. Give it two visible, minimizable windows on the current desktop and a Dock icon on the main display. Stop other Dock click utilities, then replace the bundle ID below with the fixture’s ID.
+
+```sh
+SIPHON_CLICK_FIXTURE=com.example.fixture BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k 'live Dock click'
+```
+
+The test checks the icon URL before each click, then verifies activation, hiding and reactivation using the foreground PID and hidden state. It then checks the active indicator’s position and mouse pass-through, minimizes both windows, and verifies their original IDs and minimized state in a complete scan. Switching back to the default removes the tap when Quick quit is off.
+
+Test **Quick quit** separately with a disposable app. Check that Command-right-click sends a normal quit request and respects a cancelled save prompt. Use a fresh disposable process with no unsaved work to check Command-Option-right-click. Verify the original PID exits. Never test force quit on a working app.
+
 ### Dock visibility and exclusions
 
 Trace the switch, dismissal, hide, reveal and excluded hover separately. Two failures in [PR #27](https://github.com/healingpro/siphon/pull/27) looked alike until the traces separated them.

@@ -1,4 +1,4 @@
 {
   "lexicon": true,
-  "affine": ["siphon.Layout", "siphon.Reveal"]
+  "affine": ["siphon.Layout", "siphon.Reveal", "siphon.DockClick"]
 }

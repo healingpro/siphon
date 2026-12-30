@@ -1,0 +1,91 @@
+namespace siphon
+
+@derive(Copy)
+priv struct Indicator { pid: i32, item: Obj, panel: Obj }
+
+priv fn indicator_frame(icon: Rect, screen: Rect) -> Rect {
+    if icon.w < 8.0 || icon.h < 8.0 || overlap(icon, screen) < icon.w * icon.h - 1.0 { return EMPTY }
+    let length = std.f64.min(26.0, std.f64.min(icon.w, icon.h) * 0.55)
+    let p = center(icon)
+    match edge_for(icon, screen) {
+        .Bottom => rect(p.x - length / 2.0, icon.y + 2.0, length, 4.0)
+        .Left => rect(icon.x + 2.0, p.y - length / 2.0, 4.0, length)
+        .Right => rect(icon.x + icon.w - 6.0, p.y - length / 2.0, 4.0, length)
+    }
+}
+
+priv fn clear_indicator(mut state: App) needs { Mac } {
+    let .Some(mark) = std.mem.take(mut state.indicator) else { return }
+    Mac.hide(mark.panel, 0)
+    Mac.release(mark.panel)
+    Mac.release(mark.item)
+}
+
+priv fn indicator_item(url: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(dock) = desktop_dock() else { return .None }
+    let .Some(list) = dock_list(Mac.pid(dock)) else { return .None }
+    let .Some(items) = ax(list, "AXChildren") else { return .None }
+    for i in 0..Mac.count(items) {
+        let item = Mac.at(items, i)
+        if ax(item, "AXURL") is .Some(hit) && Mac.equal(hit, url) && attr_is(item, "AXSubrole", "AXApplicationDockItem") {
+            return .Some(item)
+        }
+    }
+    .None
+}
+
+priv fn new_indicator(pid: i32, item: Obj, frame: Rect) -> Indicator needs { Mac } {
+    let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move frame, 128, 2, false)
+    Mac.release_on_close(panel, false)
+    Mac.animation(panel, 2)
+    Mac.level(panel, 21)
+    Mac.behavior(panel, 257)
+    Mac.hides(panel, false)
+    Mac.ignore_mouse(panel, true)
+    Mac.opaque(panel, false)
+    Mac.shadow(panel, false)
+    let colors = Mac.class_named(c"NSColor")
+    Mac.background(panel, Mac.clear(colors).raw)
+    let bar = Mac.content_view(panel)
+    rounded(bar, 2.0)
+    Mac.background(Mac.layer(bar), Mac.cg_color(Mac.accent(colors)))
+    Mac.border_width(Mac.layer(bar), 0.5)
+    Mac.border_color(Mac.layer(bar), Mac.cg_color(Mac.white(colors)))
+    Indicator { pid, item: Mac.retain(item), panel }
+}
+
+priv fn update_indicator(mut state: App) needs { Mac } {
+    if !state.trusted || !dock_option("activeIndicator") {
+        clear_indicator(mut state)
+        return
+    }
+    let .Some(front) = Mac.frontmost(workspace()) else { clear_indicator(mut state); return }
+    let pid = Mac.pid(front)
+    if state.indicator is .Some(old) && old.pid != pid { clear_indicator(mut state) }
+    if is_excluded(front) { clear_indicator(mut state); return }
+    let .Some(url) = Mac.bundle_url(front) else { clear_indicator(mut state); return }
+    let item: Obj = if state.indicator is .Some(mark) {
+        if ax(mark.item, "AXURL") is .Some(hit) && Mac.equal(hit, url) { mark.item }
+        else { clear_indicator(mut state); return }
+    } else {
+        if now() < state.indicator_retry { return }
+        state.indicator_retry = now() + 0.5
+        let .Some(found) = indicator_item(url) else { return }
+        found
+    }
+    let icon = flip(bounds(item), screen_top())
+    if icon.w <= 0.0 { clear_indicator(mut state); return }
+    let displays = screens()
+    for i in 0..Mac.count(displays) {
+        let frame = indicator_frame(icon, Mac.frame(Mac.at(displays, i)))
+        if frame == EMPTY { continue }
+        if state.indicator.is_none() { state.indicator = .Some(new_indicator(pid, item, frame)) }
+        if state.indicator is .Some(mark) {
+            if Mac.frame(mark.panel) != frame { Mac.set_window_frame(mark.panel, move frame, false) }
+            if !Mac.visible(mark.panel) { Mac.show(mark.panel) }
+        }
+        state.indicator_retry = 0.0
+        return
+    }
+    if state.indicator is .Some(mark) && Mac.visible(mark.panel) { Mac.hide(mark.panel, 0) }
+}
