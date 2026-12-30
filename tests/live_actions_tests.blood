@@ -90,15 +90,23 @@ priv fn click_button(p: Point, button: u32) needs { Mac, Pointer } {
         let event = Mac.mouse_event(0, kind, move p, button)
         Pointer.post_input(0, event)
         Mac.cf_release(event)
-        pump_events(0.05)
     }
+    // Post both events first. AppKit waits inside the mouse-down for the mouse-up.
+    pump_events(0.1)
 }
 
-priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
-    if point_at(f, id).is_none() { return false }
+priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool needs { Mac, Private, Ax, Pointer, objc.BlockSys, std.sys.Stdio } {
+    if point_at(f, id).is_none() {
+        std.sys.Stdio.eprintln("The window had no tile")
+        return false
+    }
     click_button(cg_mouse(), 2)
-    if !(wait_until(2.0) { twin(f, id).is_none() }) { return false }
-    front_pid() == Mac.pid(home) && twins(f).filter({ w => others.contains(w.id) }).len() == others.len()
+    let closed = wait_until(4.0) { twin(f, id).is_none() }
+    let kept = twins(f).filter({ w => others.contains(w.id) }).len()
+    if closed && front_pid() == Mac.pid(home) && kept == others.len() { return true }
+    let me = Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication")))
+    std.sys.Stdio.eprintln("Middle-click: closed=$closed kept=$kept of ${others.len()} front=${front_pid()} home=${Mac.pid(home)} fixture=${Mac.pid(f.target.application)} test=$me")
+    false
 }
 
 // A trackpad reports began, changed and ended phases with natural scrolling.
