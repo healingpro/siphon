@@ -271,8 +271,16 @@ priv fn folder_geometry(icon: Rect, b: Bounds, rows: u64) -> Layout {
     place_panel(move Layout { frame, gap: EMPTY, columns: 1, tile_w: 0.0, tile_h: 0.0, grid_h: 0.0 }, b, icon)
 }
 
-priv fn show_folder(mut state: App, url: Obj, icon: Rect, screen: Obj) needs { Mac, objc.BlockSys } {
-    let b = dock_bounds(icon, Mac.frame(screen), Mac.visible_frame(screen), magnification())
+// A magnified stack can extend past the bottom corner of a vertical Dock.
+// Use the list's axis for both placement and the auto-hide event tap.
+priv fn folder_edge(icon: Rect, screen: Rect, list: Rect) -> Edge {
+    if list.w <= 0.0 || list.h <= 0.0 || list.w == list.h { return edge_for(icon, screen) }
+    if list.w > list.h { return .Bottom }
+    if center(icon).x < center(screen).x { .Left } else { .Right }
+}
+
+priv fn show_folder(mut state: App, url: Obj, icon: Rect, screen: Obj, edge: Edge) needs { Mac, objc.BlockSys } {
+    let b = bounds_on_edge(icon, edge, Mac.visible_frame(screen), magnification())
     if b.right - b.left < 230.0 || b.top - b.bottom < 118.0 { return }
     let capacity = std.num.min(8, ((b.top - b.bottom - 88.0) / 30.0).to_u64())
     let rows = std.num.min(3, capacity)
@@ -282,7 +290,7 @@ priv fn show_folder(mut state: App, url: Obj, icon: Rect, screen: Obj) needs { M
     state.folder = .Some(FolderPanel { panel, gap: g.gap, rows, capacity, bounds: b, icon, trail: [Mac.retain(url)] })
     load_folder(mut state)
     Mac.show(panel)
-    state.reveal = start_reveal(icon, screen)
+    state.reveal = start_reveal(edge, screen)
 }
 
 priv fn folder_action(mut state: App, sender: Obj) needs { Mac, objc.BlockSys } {

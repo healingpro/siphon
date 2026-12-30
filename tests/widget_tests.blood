@@ -18,6 +18,25 @@ test "media strip leaves the window grid reachable on each Dock edge" {
     assert fourcc("PlPs") == 0x506c5073
 }
 
+test "magnified Dock folders at a screen corner leave the neighboring app reachable" {
+    let screen = rect(0.0, 0.0, 1024.0, 768.0)
+    // AX frames from the 15 and 26 runners. The last stack on a vertical
+    // Dock can extend below the screen even though the Dock itself does not.
+    for left in [true, false] {
+        let list = rect(if left { 5.0 } else { 975.0 }, 5.0, 44.0, 740.0)
+        for frame in [rect(5.0, 636.03, 139.0, 130.0), rect(10.0, 639.30, 142.0, 130.0)] {
+            let x = if left { frame.x } else { screen.w - frame.x - frame.w }
+            let icon = flip(rect(x, frame.y, frame.w, frame.h), screen.h)
+            let edge = folder_edge(icon, screen, list)
+            assert edge == (if left { Edge.Left } else { Edge.Right })
+            let b = bounds_on_edge(icon, edge, screen, 128.0)
+            let g = folder_geometry(icon, b, 3)
+            assert overlap(g.frame, list) == 0.0
+            assert !inside(Point { x: center(icon).x, y: screen.h - 608.0 }, g.frame)
+        }
+    }
+}
+
 priv fn ready_folder(token: u64, panel: i64) -> FolderPanel needs { Mac } {
     let until = now() + 3.0
     loop {
@@ -72,7 +91,7 @@ priv fn fixture_folder(token: u64, target: Target, url: Obj) -> i64 needs { Mac,
     std.hot.with_box_mut<App, i64>(token) { state =>
         dismiss(mut state)
         state.style = Appearance {}
-        show_folder(mut state, url, target.icon, target.screen)
+        show_folder(mut state, url, target.icon, target.screen, .Bottom)
         let .Some(f) = state.folder else { assert false; return 0 }
         Mac.window_number(f.panel)
     }
@@ -364,6 +383,8 @@ priv fn cross_folder(token: u64, list: Obj, edge: Edge, screen: Rect, app_icon: 
         let style = std.hot.with_box<App, Appearance>(token) { s => s.style }
         assert Mac.equal(folder.trail[0], url) && entries(folder, style).contains("Siphon fixture")
         let frame = Mac.frame(folder.panel)
+        std.sys.Stdio.eprintln("Folder edge=${std.text.show(folder.bounds.edge)} panel=${std.text.show(frame)} return point=${std.text.show(app_point)}")
+        assert folder.bounds.edge == edge && !inside(app_point, flip(frame, screen_top()))
         move_pointer(center(flip(frame, screen_top())), 0.2)
         assert inside(mouse(), frame)
         let held = ready_folder(token, panel)
@@ -372,6 +393,7 @@ priv fn cross_folder(token: u64, list: Obj, edge: Edge, screen: Rect, app_icon: 
         // Auto-hide holds the magnified stack open, displacing the app.
         // Reuse the point already proven to reveal this app before the switch.
         hover_dock_icon(edge, screen, app_icon, app_point)
+        assert dock_target(system, mouse()) is .Some(.AppIcon(target)) && Mac.bundle_url(target.application) is .Some(bundle) && Mac.equal(bundle, expected)
         let switched = now() + 2.0
         while live_panel(token).is_none() && now() < switched { pump(0.05) }
         let .Some(preview) = live_panel(token) else { assert false; return }

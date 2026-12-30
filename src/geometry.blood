@@ -78,7 +78,10 @@ priv struct Layout {
 priv struct Bounds { edge: Edge, left: f64, right: f64, bottom: f64, top: f64 }
 
 priv fn dock_bounds(icon: Rect, screen: Rect, visible: Rect, zoom: f64) -> Bounds {
-    let edge = edge_for(icon, screen)
+    bounds_on_edge(icon, edge_for(icon, screen), visible, zoom)
+}
+
+priv fn bounds_on_edge(icon: Rect, edge: Edge, visible: Rect, zoom: f64) -> Bounds {
     let pad = 6.0 + std.f64.max(0.0, zoom - std.f64.min(icon.w, icon.h))
     let left = visible.x + 8.0
     let right = visible.x + visible.w - 8.0

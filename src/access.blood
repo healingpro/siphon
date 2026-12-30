@@ -137,7 +137,7 @@ priv fn element_at(owner: Obj, p: Point) -> Option<Obj> needs { Mac } {
 }
 
 @derive(Copy)
-priv enum DockHit { AppIcon(Target), Folder(Obj, Rect, Obj), OpenStack }
+priv enum DockHit { AppIcon(Target), Folder(Obj, Obj, Obj), OpenStack }
 
 priv fn dock_target(system: Obj, p: Point) -> Option<DockHit> needs { Mac } {
     let displays = screens()
@@ -153,13 +153,13 @@ priv fn dock_target(system: Obj, p: Point) -> Option<DockHit> needs { Mac } {
         let .Some(url) = ax(item, "AXURL") else { return .None }
         if !Mac.kind(url, Mac.class_named(c"NSURL")) { return .None }
         let .Some(path) = Mac.path(url) else { return .None }
-        let icon = flip(bounds(item), top)
-        if icon.w <= 0.0 || icon.h <= 0.0 { return .None }
         if folder {
             if ax(item, "AXShownStack").is_some() { return .Some(.OpenStack) }
             if !Mac.file_url(url) { return .None }
-            return .Some(.Folder(url, icon, screen))
+            return .Some(.Folder(url, item, screen))
         }
+        let icon = flip(bounds(item), top)
+        if icon.w <= 0.0 || icon.h <= 0.0 { return .None }
         let apps = Mac.running(workspace())
         for j in 0..Mac.count(apps) {
             let application = Mac.at(apps, j)

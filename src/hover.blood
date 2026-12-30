@@ -127,7 +127,7 @@ priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs
     let .Some(geometry) = dock_layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
                                  magnification(), windows.len(), state.style, media_source(target.application)) else { return }
     state.preview = .Some(present(state.delegate, target, windows, geometry))
-    state.reveal = start_reveal(target.icon, target.screen)
+    state.reveal = start_reveal(edge_for(target.icon, Mac.frame(target.screen)), target.screen)
     start_captures(mut state)
 }
 
@@ -384,7 +384,7 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
     }
     // App PIDs are positive. A folder uses -1 and its URL distinguishes
     // adjacent stacks, including while the first dwell is still pending.
-    if hit is .Some(.Folder(url, icon, screen)) {
+    if hit is .Some(.Folder(url, item, screen)) {
         let path = string_value(Mac.path(url) ?? ns(""))
         if state.folder_candidate != path {
             state.folder_candidate = path
@@ -392,8 +392,12 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
             if displayed == -1 { displayed = -2 }
         }
         if update(mut state.hover, -1, displayed, time, delay(true), delay(false)) is .Show {
+            let icon = flip(bounds(item), screen_top())
+            if icon.w <= 0.0 || icon.h <= 0.0 { state.hover = Hover {}; return }
+            let list = if ax(item, "AXParent") is .Some(parent) { bounds(parent) } else { EMPTY }
+            let edge = folder_edge(icon, Mac.frame(screen), list)
             dismiss(mut state)
-            show_folder(mut state, url, icon, screen)
+            show_folder(mut state, url, icon, screen, edge)
         }
         return
     }
