@@ -20,7 +20,7 @@ test "AppKit integration" {
     provide { std.sys.Host, Mac } {
         let mode = std.sys.Env.var("SIPHON_GUI") ?? "skip"
         assert mode == "skip" || mode == "first" || mode == "relaunch"
-        if mode == "skip" { return }
+        if mode == "skip" { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)
@@ -249,7 +249,7 @@ test "AppKit integration" {
 
 test "AppKit panels route clicks and clean up every Dock edge" {
     provide { std.sys.Host } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         provide { std.Unsafe } {
             provide { Mac, Private, objc.BlockSys } {
                 let pool = Mac.pool()

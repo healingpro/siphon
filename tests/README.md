@@ -95,3 +95,7 @@ The exclusion check starts with the panel dismissed. When changing app switching
 2. Check all ten graphical jobs. Each of macOS 15 and 26 runs `gui`, `spaces` (including preview actions) and three Dock edges. Each edge covers auto-hide and magnification independently on and off, with default and instant timing. A reduced diagnostic run covers only its selected cases.
 3. Check the test exit status and the live markers required by the workflow. For example, after saving a successful Dock run's output, run `tests/require-live.sh dock.log "Dock frames, default timing" "Dock frames, instant timing"` from the repository root. A skip or missing marker leaves that coverage unverified.
 4. Link the runs in the PR. Record failed attempts and retries on the same commit, manual checks and remaining gaps. A successful retry alone leaves the original failure unexplained.
+
+### Check the runner without a desktop
+
+Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log.

@@ -3,7 +3,7 @@ CONTENTS = $(APP)/Contents
 BINARY = $(CONTENTS)/MacOS/siphon
 BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
 APP_INPUTS := package.blood package.lock workspace.blood $(BLOOD_SOURCES) native/Info.plist
-GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
+GUI_TEST = tests/native.sh
 
 .PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-actions test-windows
 app: $(BINARY)
@@ -22,7 +22,12 @@ $(BINARY): $(APP_INPUTS)
 run: app
 	open $(APP)
 
-test-unit:
+.NOTPARALLEL:
+.PHONY: test-guards
+test-guards:
+	tests/guards.sh
+
+test-unit: test-guards
 	blood test
 	blood check
 	blood lint
@@ -58,8 +63,8 @@ test-dock:
 	SIPHON_LIVE=both $(GUI_TEST) -k 'live Dock crossings'
 
 test-spaces:
-	SIPHON_LIVE=windows $(GUI_TEST) --slot live-windows -k 'live Space windows' & \
-		SIPHON_LIVE=spaces $(GUI_TEST) -k 'live Dock previews'; result=$$?; wait; exit $$result
+	SIPHON_LIVE=windows $(GUI_TEST) --slot live-windows -k 'live Space windows' & fixture=$$!; \
+		SIPHON_LIVE=spaces $(GUI_TEST) -k 'live Dock previews'; result=$$?; wait "$$fixture" || exit $$?; exit $$result
 
 test-actions:
 	active=$$(mktemp) || exit 1; trap 'rm -f "$$active"' EXIT; \

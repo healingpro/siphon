@@ -239,7 +239,7 @@ test "live preview actions reach windows on every Space" {
         let name = "preview actions"
         if !Mac.recording() {
             live_skipped(name, "Screen Recording permission is missing")
-            return
+            std.test.skip("Screen Recording permission is missing")
         }
         let .Some(s) = server() else {
             assert false
@@ -247,7 +247,7 @@ test "live preview actions reach windows on every Space" {
         }
         if other_desktop(s).is_none() {
             live_skipped(name, "there is only one desktop")
-            return
+            std.test.skip("there is only one desktop")
         }
         let delegate = new_delegate()
         let token = key(delegate)

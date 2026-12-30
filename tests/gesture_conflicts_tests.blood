@@ -44,7 +44,7 @@ test "gesture warnings merge trackpad and host settings without duplicate warnin
 
 test "AppKit gesture warnings update on selection and follow Settings search" {
     provide { std.sys.Host, Mac } {
-        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test-gui") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 1)

@@ -36,6 +36,7 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
+      - run: make test-guards
       - name: Build and sign app bundle
         id: bundle
         run: make app
