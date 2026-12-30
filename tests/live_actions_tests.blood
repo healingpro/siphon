@@ -61,22 +61,35 @@ priv fn twin(f: LiveActions, id: u32) -> Option<Window> needs { Mac, Private, Ax
     .None
 }
 
-// Open the panel with the pointer over one window's tile and wait for a tick.
-priv fn point_at(f: LiveActions, id: u32) -> Option<Tile> needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
-    let found = std.hot.with_box_mut<App, Option<(Tile, Point)>>(f.token) { state =>
-        dismiss(mut state)
-        show_preview(mut state, f.target)
-        let .Some(preview) = state.preview else { return .None }
-        let .Some(i) = preview.tiles.find_index({ tile => tile.id == id }) else { return .None }
-        .Some((preview.tiles[i].clone(), center(tile_screen_rect(preview, i))))
+// Open the panel, wait for one window's tile and move the pointer over it. A slow
+// scan adds windows to an open panel, so keep the pointer inside until it finishes.
+priv fn point_at(f: LiveActions, id: u32) -> Option<Tile> needs { Mac, Private, Ax, Pointer, objc.BlockSys, std.sys.Stdio } {
+    std.hot.with_box_mut<App, ()>(f.token) { state => dismiss(mut state) }
+    let began = now()
+    while now() < began + 3.0 {
+        if live_panel(f.token).is_none() {
+            std.hot.with_box_mut<App, ()>(f.token) { state => show_preview(mut state, f.target) }
+        }
+        if live_panel(f.token) is .Some(preview) {
+            let found = preview.tiles.find_index { tile => tile.id == id }
+            let p = center(if found is .Some(i) { tile_screen_rect(preview, i) } else { Mac.frame(preview.panel) })
+            move_pointer(Point { x: p.x, y: screen_top() - p.y }, 0.0)
+            pump_events(if found.is_some() { 0.25 } else { 0.05 })
+            // A refill can move the tile while the pointer is on its way.
+            if live_panel(f.token) is .Some(current) {
+                let under = tile_at(current, mouse())
+                if under is .Some(i) && current.tiles[i].id == id {
+                    if now() - began > 0.6 { std.sys.Stdio.eprintln("Waited ${((now() - began) * 1000.0).round()} ms for a tile") }
+                    return .Some(current.tiles[i].clone())
+                }
+            }
+        } else { pump_events(0.05) }
     }
-    let .Some((tile, p)) = found else { return .None }
-    move_pointer(Point { x: p.x, y: screen_top() - p.y }, 0.0)
-    pump_events(0.25)
-    .Some(tile)
+    std.sys.Stdio.eprintln("Window $id never got a tile")
+    .None
 }
 
-priv fn press(f: LiveActions, id: u32, command: Command) needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
+priv fn press(f: LiveActions, id: u32, command: Command) needs { Mac, Private, Ax, Pointer, objc.BlockSys, std.sys.Stdio } {
     let .Some(tile) = point_at(f, id) else { return }
     let .Some(bar) = tile.controls else { return }
     let options = choices(tile.minimized, tile.place == .FullScreen)
@@ -97,7 +110,6 @@ priv fn click_button(p: Point, button: u32) needs { Mac, Pointer } {
 
 priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool needs { Mac, Private, Ax, Pointer, objc.BlockSys, std.sys.Stdio } {
     if point_at(f, id).is_none() {
-        std.sys.Stdio.eprintln("The window had no tile")
         return false
     }
     click_button(cg_mouse(), 2)
