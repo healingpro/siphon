@@ -1,0 +1,35 @@
+namespace siphon
+
+// No desktop or sleeping. Charge the slow repeat query to a simulated clock.
+test "frozen hover retries defer enumeration until the header recovers" {
+    let scan = Scan {}
+    let enumerations: u64 = 0
+    let clock: f64 = 0.0
+    for i in 0..4 {
+        let interrupted = i < 3
+        let started = clock
+        clock += if interrupted { 0.09 } else { 0.01 }
+        let listed = after_header(mut scan, interrupted, false, clock, started + 0.2) { _ =>
+            enumerations += 1
+            if interrupted && i > 0 { clock += 0.38 }
+            WindowList { windows: [], complete: !interrupted }
+        }
+        assert clock - started <= 0.4
+        assert listed.complete == !interrupted
+        assert enumerations == (if interrupted { 1 } else { 2 })
+    }
+}
+
+test "current Space and exhausted scans resume without a premature empty result" {
+    let scan = Scan {}
+    let enumerations: u64 = 0
+    for i in 0..3 {
+        let time = if i == 1 { 0.2 } else { 0.05 }
+        let listed = after_header(mut scan, i == 0, true, time, 0.2) { _ =>
+            enumerations += 1
+            WindowList { windows: [], complete: true }
+        }
+        assert listed.complete == (i == 2)
+        assert enumerations == (if i == 2 { 1 } else { 0 })
+    }
+}

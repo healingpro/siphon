@@ -15,6 +15,22 @@
 
 Use [the Makefile](../Makefile) to find a focused native test. Run `make test` and `blood build` once on the final code. `make test` includes `test-gui`. `make test-live` groups Dock, Spaces and actions. See [Verify](../README.md#verify) for manual checks.
 
+## Local harness
+
+Use an idle, unlocked Mac with two ordinary desktops, the Xcode command line tools, Python 3.9+ and Blood. Keep your hands off the keyboard and pointer during a run. Stop competing Dock utilities first. The runner checks Accessibility, input posting and Screen Recording without requesting grants. It creates two disposable apps and a temporary folder. It never edits the privacy database.
+
+| Command | Scope |
+|---|---|
+| `make test-preflight` | Check the session, tools, displays, Spaces, permissions and fixture startup |
+| `make test-matrix` | Restart the Dock for three edges × two auto-hide states × two magnification states. Require frames and a folder crossing in both timing modes per case |
+| `make test-full` | Run unit, build, AppKit, signed smoke, switcher, simulated touch, Spaces, actions, disposable Dock clicks and the matrix serially |
+| `make test-record` | Run the full suite while recording the main display, including anything personal shown on it. Close sensitive windows and silence notifications first |
+| `make test-restore` | Retry restoration after a crash or a failed verification |
+
+Reports, logs, optional video and the pending snapshot live under `~/Library/Application Support/siphon-tests` with owner-only access. Nothing is uploaded. Delete old run directories when finished. Keep the snapshot until restoration succeeds. Avoid editing the Dock during a run. Recovery writes just the five saved keys, including the original stack list, and compares values, types and absent keys after restart. A second harness run cannot overwrite a pending recovery. After a hard kill check for leftover test processes before recovery.
+
+A locked session, lost fixture, missing marker or interrupted suite fails the run. Inspect the last started case in the private report. Use `python3 -B tests/harness/test_run.py` for isolated restoration tests. Signed denial needs different privacy grants and remains a separate CI check. Physical gestures, file dragging and real media still need manual verification.
+
 ## Prepare the Mac
 
 - Use an unlocked, idle graphical session. Run one desktop suite at a time. Have two running Dock apps with windows and a second ordinary desktop for Spaces. Use disposable fixtures for close, drag and freeze tests.
@@ -109,3 +125,15 @@ The exclusion check starts with the panel dismissed. When changing app switching
 ### Check the runner without a desktop
 
 Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log.
+
+### Dispatch and audit GitHub Actions
+
+Use `make test-guards` before launching the desktop. Its Spaces checks inject stale focus and inconsistent permission results without touching the Mac. After a successful permission check, require two captured windows and a live near stream. When focus moves, inspect the source PID, target PID, window ID and the first foreground change before deciding whether to change the app or fixture. A deliberate switch away must still cancel the jump.
+
+Before a merge, run `git fetch origin` and `make ci-preflight PR=123` with the actual PR number on its branch. For another checked-out branch, specify `BRANCH` and `SHA`. The command reads the PR and target rules, checks the head, and simulates the merge without changing files. A dependent PR needs its parent resolved first. After a squash, check the new base and compare the resulting Git tree with the prediction.
+
+With an authenticated GitHub CLI that supports `gh api --allow-escape-sequences`, push the branch and run `make ci-graphical`. It checks the origin branch tip before dispatch and validates the returned run's SHA. The nightly, tag and manual triggers stay separate from regular CI.
+
+Use `make ci-report` to check both workflows for HEAD. For another pushed commit use `make ci-report SHA=<commit> BRANCH=<branch>`. It reads the job logs into memory, checks every required step and both the emitted and confirmed markers per Dock configuration, and reports earlier attempts. It exits nonzero for incomplete evidence or a failure. A verified documentation exemption needs no graphical dispatch. Stage Manager deliberately omits minimized and hidden checks and live Dock frames. Those checks must still run in their normal jobs.
+
+Use `make ci-diagnose` with the same arguments to see the failing step, first failing Dock configuration and available transition history. Review any prior failures before sign-off, even after a successful retry. A separate run for another SHA cannot supply missing coverage. Keep [the coverage contract](coverage.json) aligned with the workflow matrices. `make test-guards` checks for drift and exercises incomplete reports without network access.

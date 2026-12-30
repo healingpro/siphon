@@ -18,13 +18,6 @@ priv fn ax_flag_read(element: Obj, name: str, deadline: f64, mut busy: bool) -> 
     Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.boolean(value)
 }
 
-priv fn hidden_state(owner: Obj) -> Option<bool> needs { Mac, Ax } {
-    let busy = false
-    let value = ax_flag_read(owner, "AXHidden", 0.0, mut busy)
-    if busy { return .None }
-    .Some(value)
-}
-
 priv fn read_focused_window(owner: Obj, deadline: f64, mut busy: bool) -> Option<Obj> needs { Mac, Ax } {
     let names = ["AXFocusedWindow", "AXMainWindow"]
     for name in names {
@@ -210,6 +203,7 @@ priv struct ScannedWindow {
 
 priv struct Scan {
     first_response_timeout: f64 = 0.0
+    fallback_attempted: bool = false
     hidden: Option<bool> = .None
     focus_checked: bool = false
     focused: Option<Obj> = .None
@@ -293,12 +287,31 @@ priv fn read_window_entry(mut entry: Entry, element: Obj, hidden: bool, minimize
                    frame: entry.frame ?? EMPTY, status, active, spot })
 }
 
+priv fn after_header(mut scan: Scan, interrupted: bool, here_only: bool, time: f64, deadline: f64,
+                     enumerate: (mut Scan) -> WindowList) -> WindowList {
+    // A frozen app can still have visible windows on other Spaces. Query
+    // those once, then leave the existing panel alone until AX responds.
+    if (deadline > 0.0 && time >= deadline) || (interrupted && (here_only || scan.fallback_attempted)) {
+        return WindowList { windows: [], complete: false }
+    }
+    if interrupted { scan.fallback_attempted = true }
+    enumerate(mut scan)
+}
+
 priv fn scan_windows(mut scan: Scan, application: Obj, recent: Vec<Focus>, minimized: bool,
                      here_only: bool, budget: f64) -> WindowList needs { Mac, Private, Ax } {
-    let pid = Mac.pid(application)
     let deadline = if budget > 0.0 { Ax.clock() + budget } else { 0.0 }
     let busy = false
     read_header(mut scan, application, deadline, mut busy)
+    after_header(mut scan, busy, here_only, Ax.clock(), deadline) { cursor =>
+        enumerate_windows(mut cursor, application, recent, minimized, here_only, deadline, busy)
+    }
+}
+
+priv fn enumerate_windows(mut scan: Scan, application: Obj, recent: Vec<Focus>, minimized: bool,
+                          here_only: bool, deadline: f64, interrupted: bool) -> WindowList needs { Mac, Private, Ax } {
+    let pid = Mac.pid(application)
+    let busy = interrupted
     let hidden = scan.hidden ?? false
     let server = server()
     let spaces: Vec<Space> = if server is .Some(s) { all_spaces(s) } else { [] }

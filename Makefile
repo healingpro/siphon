@@ -31,6 +31,9 @@ check-pr:
 test-guards:
 	python3 -B tests/conventions.py --test
 	tests/guards.sh
+	python3 -B tests/harness/test_run.py
+	python3 -B tests/test_ci.py
+	tests/native.sh -k 'Spaces guard:'
 
 test-unit: test-guards
 	blood test
@@ -84,3 +87,11 @@ test-switcher:
 .PHONY: test-touch
 test-touch:
 	SIPHON_TOUCH=first $(GUI_TEST) -k 'live simulated trackpad'
+
+.PHONY: test-preflight test-matrix test-full test-record test-restore
+test-preflight test-matrix test-full test-record test-restore:
+	python3 -B tests/harness/run.py $(@:test-%=%)
+
+.PHONY: ci-preflight ci-graphical ci-report ci-diagnose
+ci-preflight ci-graphical ci-report ci-diagnose:
+	python3 -B tests/ci.py $(@:ci-%=%)

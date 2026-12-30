@@ -1,0 +1,17 @@
+{
+  "systems": ["macos-15", "macos-26"],
+  "edges": ["bottom", "left", "right"],
+  "steps": {
+    "gui": ["Test AppKit windows, panels, capture and settings", "Test with tabs preferred and windows minimizing into their app icon", "Test with Stage Manager"],
+    "spaces": ["Test Spaces and frozen-app recovery", "Test preview actions across Spaces"],
+    "dock": ["Test the Dock with and without auto-hide and magnification"]
+  },
+  "markers": {
+    "gui": ["keyboard switcher", "folder navigation", "media playback", "window frames", "resized frames", "other-Space frames"],
+    "switcher": ["Command-Tab previews"],
+    "touch": ["simulated trackpad contacts"],
+    "spaces": ["Space preview frames", "frozen-app frames"],
+    "actions": ["preview actions"],
+    "dock": ["Dock frames, default timing", "Dock frames, instant timing", "Dock folder, default timing", "Dock folder, instant timing"]
+  }
+}

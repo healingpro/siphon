@@ -48,6 +48,9 @@ grep -q 'Expected the selected native tests' "$dir/rejected"
 # Only the latest observations for the failing process should survive.
 cat >"$dir/blood" <<'EOF'
 #!/bin/sh
+if [ "${SLOW:-}" = 1 ]; then
+    echo "Transition t=0 click-failed arrived=true continueJumpMs=779 limitMs=400"
+fi
 i=0
 while [ "$i" -lt 32 ]; do echo "Transition t=$i"; i=$((i + 1)); done
 exit 37
@@ -56,4 +59,10 @@ chmod +x "$dir/blood"
 PATH="$dir:$PATH" reject tests/native.sh -k fixture
 test "$(grep -c '^Transition ' "$dir/rejected")" -eq 24
 grep -qx 'Transition t=8' "$dir/rejected"
+grep -qx 'Transition t=31' "$dir/rejected"
+
+# The first click missed its responsiveness limit even though focus arrived.
+SLOW=1 PATH="$dir:$PATH" reject tests/native.sh -k fixture
+test "$(grep -c '^Transition ' "$dir/rejected")" -eq 24
+grep -q 'click-failed arrived=true continueJumpMs=779 limitMs=400' "$dir/rejected"
 grep -qx 'Transition t=31' "$dir/rejected"
