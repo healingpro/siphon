@@ -136,7 +136,10 @@ priv fn element_at(owner: Obj, p: Point) -> Option<Obj> needs { Mac } {
     .Some(item)
 }
 
-priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
+@derive(Copy)
+priv enum DockHit { AppIcon(Target), Folder(Obj, Obj, Obj), OpenStack }
+
+priv fn dock_target(system: Obj, p: Point) -> Option<DockHit> needs { Mac } {
     let displays = screens()
     for i in 0..Mac.count(displays) {
         let screen = Mac.at(displays, i)
@@ -145,10 +148,16 @@ priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
         if p.y > f.y + 180.0 && p.x > f.x + 180.0 && p.x < f.x + f.w - 180.0 { return .None }
         let top = screen_top()
         let .Some(item) = element_at(system, Point { x: p.x, y: top - p.y }) else { return .None }
-        if !attr_is(item, "AXSubrole", "AXApplicationDockItem") { return .None }
+        let folder = attr_is(item, "AXSubrole", "AXFolderDockItem")
+        if !folder && !attr_is(item, "AXSubrole", "AXApplicationDockItem") { return .None }
         let .Some(url) = ax(item, "AXURL") else { return .None }
         if !Mac.kind(url, Mac.class_named(c"NSURL")) { return .None }
         let .Some(path) = Mac.path(url) else { return .None }
+        if folder {
+            if ax(item, "AXShownStack").is_some() { return .Some(.OpenStack) }
+            if !Mac.file_url(url) { return .None }
+            return .Some(.Folder(url, item, screen))
+        }
         let icon = flip(bounds(item), top)
         if icon.w <= 0.0 || icon.h <= 0.0 { return .None }
         let apps = Mac.running(workspace())
@@ -158,7 +167,7 @@ priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
             let .Some(candidate) = Mac.path(bundle) else { continue }
             if !Mac.equal(candidate, path) { continue }
             if is_excluded(application) { return .None }
-            return .Some(Target { application, icon, screen })
+            return .Some(.AppIcon(Target { application, icon, screen }))
         }
     }
     .None

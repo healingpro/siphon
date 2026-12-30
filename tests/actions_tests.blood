@@ -87,7 +87,7 @@ priv fn finish_scan(token: u64, target: Target) needs { Mac, Private, Ax, objc.B
     while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) && now() < until {
         pump_events(0.05)
         std.hot.with_box_mut<App, ()>(token) { state =>
-            continue_preview(mut state, center(target.icon), false) { _ => .Some(target) }
+            continue_preview(mut state, center(target.icon), false) { _ => .Some(.AppIcon(target)) }
         }
     }
 }
@@ -149,7 +149,47 @@ priv fn follow_up(f: ActionFixture, seconds: f64) needs { Mac, Private, Ax, objc
             let .Some(preview) = state.preview else { return }
             let p = center(Mac.frame(preview.panel))
             let target = f.target
-            tick_at(mut state, p, now(), false) { _ => .Some(target) }
+            tick_at(mut state, p, now(), false) { _ => .Some(.AppIcon(target)) }
+        }
+    }
+}
+
+// A refill after Close can move this tile under the pointer. Respect the
+// same click guard as a user, then send exactly one command. A native
+// minimize and the next complete preview scan need not finish together.
+priv fn change_minimized(f: ActionFixture, window: Obj, minimized: bool)
+        needs { Mac, Private, Ax, objc.BlockSys, std.sys.Stdio } {
+    let id = Mac.window_number(window).to_u32()
+    let .Some(initial) = live_panel(f.token) else { assert false; return }
+    let panel = Mac.window_number(initial.panel)
+    if initial.guard_tile is .Some(i) && initial.tiles[i].id == id && now() < initial.guard_until {
+        pump_events(initial.guard_until - now())
+    }
+    let .Some(current) = live_panel(f.token) else { assert false; return }
+    assert Mac.window_number(current.panel) == panel && Mac.window_number(window).to_u32() == id
+    let .Some(tile) = window_tile(f, window) else { assert false; return }
+    assert tile.minimized != minimized && Mac.is_minimized(window) != minimized
+    let .Some(bar) = tile.controls else { assert false; return }
+    let button = Mac.at(Mac.subviews(bar), 1)
+    assert Mac.is_enabled(button) && std.hot.with_box<App, bool>(f.token) { state => pick(state, button).is_some() }
+    let began = now()
+    Mac.click(button, 0)
+    let until = std.hot.with_box<App, f64>(f.token) { state =>
+        if state.pending is .Some(pending) && pending.repeat { pending.until } else { 0.0 }
+    }
+    assert until > began
+    let expected = if minimized { Status.Minimized } else { Status.Open }
+    loop {
+        follow_up(f, 0.05)
+        let .Some(live) = live_panel(f.token) else { assert false; return }
+        assert Mac.window_number(live.panel) == panel && Mac.window_number(window).to_u32() == id
+        let native = Mac.is_minimized(window)
+        let updated = live.tiles.any { t => t.id == id && t.status == expected }
+        if native == minimized && updated { return }
+        if now() >= until {
+            std.sys.Stdio.eprintln("Window $id after ${now() - began} s: expected minimized=$minimized, native=$native, tile matched=$updated")
+            assert false
+            return
         }
     }
 }
@@ -206,18 +246,10 @@ test "AppKit actions reach the intended window" {
         for window in [twins[0], twins[2], fixed] { assert window_tile(f, window).is_some() }
 
         if !stage_manager() {
-            press_control(f, twins[2], 1)
-            follow_up(f, 1.5)
-            assert Mac.is_minimized(twins[2]) && !Mac.is_minimized(twins[0])
-            let .Some(small) = window_tile(f, twins[2]) else {
-                assert false
-                return
-            }
-            assert small.status == .Minimized
-            press_control(f, twins[2], 1)
-            follow_up(f, 1.5)
-            assert !Mac.is_minimized(twins[2])
-            assert live_panel(token).is_some()
+            change_minimized(f, twins[2], true)
+            assert !Mac.is_minimized(twins[0])
+            change_minimized(f, twins[2], false)
+            assert !Mac.is_minimized(twins[0])
 
             // Maximizing a minimized window restores it first.
             Mac.miniaturize(twins[2], 0)

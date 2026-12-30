@@ -80,6 +80,7 @@ jobs:
           make test-gui test-switcher test-touch 2>&1 | tee test.log
           if grep -E "(were|was) skipped" test.log; then exit 1; fi
           tests/require-live.sh test.log "keyboard switcher" "Command-Tab previews" "simulated trackpad contacts"
+          tests/require-live.sh test.log "folder navigation" "media playback"
           tests/require-live.sh test.log "window frames" "resized frames" "other-Space frames"
 
       - name: Test Spaces and frozen-app recovery
@@ -141,6 +142,11 @@ jobs:
             done
             sleep 1
           }
+          export SIPHON_DOCK_FOLDER="$(mktemp -d /tmp/siphon-stack.XXXXXX)"
+          export SIPHON_DOCK_FOLDER="$(cd "$SIPHON_DOCK_FOLDER" && pwd -P)"
+          mkdir "$SIPHON_DOCK_FOLDER/Siphon fixture"
+          defaults write com.apple.dock persistent-others -array-add \
+            "<dict><key>tile-type</key><string>directory-tile</string><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>file://$SIPHON_DOCK_FOLDER/</string><key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>"
           failed=0
           defaults write com.apple.dock orientation "${CHECK#dock-}"
           defaults write com.apple.dock largesize -float 128
@@ -153,7 +159,8 @@ jobs:
               log="dock-$autohide-$magnification.log"
               {
                 make test-dock 2>&1 | tee "$log" &&
-                  tests/require-live.sh "$log" "Dock frames, default timing" "Dock frames, instant timing"
+                  tests/require-live.sh "$log" "Dock frames, default timing" "Dock frames, instant timing" \
+                    "Dock folder, default timing" "Dock folder, instant timing"
               } || {
                 failed=1
                 screencapture -x "dock-$autohide-$magnification.png"

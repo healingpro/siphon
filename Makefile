@@ -28,6 +28,7 @@ test-unit:
 	blood lint
 
 test-gui:
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit widgets'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit Option-Tab'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit gesture warnings'

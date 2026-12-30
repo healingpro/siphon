@@ -1,0 +1,328 @@
+namespace siphon
+
+// Keep the panel stable while moving between directories. Only the visible
+// page creates AppKit views, even for a very large Downloads stack.
+priv struct FolderPanel {
+    panel: Obj, gap: Rect, trail: Vec<Obj>, rows: u64, capacity: u64, bounds: Bounds, icon: Rect
+    drawn: f64 = 0.0, waiting: bool = false, slow: bool = false, denied: bool = false
+    hidden: bool = false, ascending: bool = true, offset: u64 = 0
+    listing: Option<Listing> = .None, job: Option<Obj> = .None, deadline: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct Listing { files: Obj, directories: Obj }
+
+priv fn release_listing(listing: Option<Listing>) needs { Mac } {
+    if listing is .Some(items) { Mac.release(items.files); Mac.release(items.directories) }
+}
+
+priv fn cancel_read(mut folder: FolderPanel) needs { Mac } {
+    if folder.job is .Some(job) { Mac.cancel(job); Mac.release(job) }
+    folder.job = .None
+}
+
+// A blocking network call cannot be interrupted. Retry a saturated queue
+// and keep a late permission reply eligible while this folder stays open.
+priv fn expire_folder(mut state: App, time: f64) needs { Mac, objc.BlockSys } {
+    let .Some(f) = state.folder else { return }
+    if f.waiting && Mac.operations(state.folders) < 4 { load_folder(mut state); return }
+    if f.job.is_none() || time < f.deadline { return }
+    let .Some(folder) = std.mem.take(mut state.folder) else { return }
+    folder.slow = true
+    folder.deadline = std.f64.MAX
+    state.folder = .Some(move folder)
+    draw_folder(mut state)
+}
+
+priv fn close_folder(mut state: App) needs { Mac } {
+    let .Some(f) = std.mem.take(mut state.folder) else { return }
+    cancel_read(mut f)
+    Mac.hide(f.panel, 0)
+    Mac.release(f.panel)
+    for url in f.trail { Mac.release(url) }
+    release_listing(f.listing)
+}
+
+priv fn directory_flag(url: Obj, key: Obj) -> bool needs { Mac } {
+    let raw: u64 = 0
+    Mac.resource(url, mut raw, key, 0) && raw != 0 && Mac.boolean(Obj { raw })
+}
+
+priv fn list_folder(url: Obj, hidden: bool, job: Obj, mut denied: bool) -> Option<Listing> needs { Mac } {
+    let manager = Mac.file_manager(Mac.class_named(c"NSFileManager"))
+    let directory = ns("NSURLIsDirectoryKey")
+    let package = ns("NSURLIsPackageKey")
+    let keys = Mac.autorelease(create(c"NSMutableArray"))
+    Mac.add_object(keys, directory)
+    Mac.add_object(keys, package)
+    // NSDirectoryEnumerationSkipsHiddenFiles also respects Finder's hidden flag.
+    let error: u64 = 0
+    let .Some(files) = Mac.contents(manager, Mac.resolved(url), keys, if hidden { 0 } else { 4 }, mut error) else {
+        if error != 0 {
+            let failure = Obj { raw: error }
+            denied = Mac.equal(Mac.error_domain(failure), ns("NSCocoaErrorDomain")) && Mac.error_code(failure) == 257
+        }
+        return .None
+    }
+    if Mac.cancelled(job) { return .None }
+    let sort = Mac.sort_descriptor(Mac.class_named(c"NSSortDescriptor"), ns("lastPathComponent"),
+                                   true, Mac.sel(c"localizedStandardCompare:"))
+    let ordered = Mac.sorted(files, Mac.array_of(Mac.class_named(c"NSArray"), sort))
+    let directories = create(c"NSMutableSet")
+    for i in 0..Mac.count(ordered) {
+        if Mac.cancelled(job) { Mac.release(directories); return .None }
+        let item = Mac.at(ordered, i)
+        if directory_flag(item, directory) && !directory_flag(item, package) { Mac.add_object(directories, item) }
+    }
+    .Some(Listing { files: Mac.retain(ordered), directories })
+}
+
+priv fn widget_body(root: Obj, background: Background) -> Obj needs { Mac } {
+    // The transparent window grid relies on individual thumbnail backdrops.
+    // Give text and controls a single readable material instead.
+    panel_body(root, if background == .Transparent { .Frosted } else { background }, false)
+}
+
+priv fn adapt_widget(body: Obj, style: Background) needs { Mac } {
+    if style != .Glass || glass_class().is_none() { return }
+    let children = Mac.subviews(body)
+    for i in 0..Mac.count(children) {
+        let child = Mac.at(children, i)
+        if Mac.kind(child, Mac.class_named(c"NSTextField")) { glass_text(child) }
+        else if Mac.kind(child, Mac.class_named(c"NSButton")) || Mac.kind(child, Mac.class_named(c"NSImageView")) {
+            Mac.content_tint(child, Mac.white(Mac.class_named(c"NSColor")))
+        }
+    }
+}
+
+priv fn symbol_button(parent: Obj, delegate: Obj, selector: std.ffi.CStr, name: str,
+                      title: str, tag: i64, area: Rect) -> Obj needs { Mac } {
+    let control = button(title, delegate, selector, area)
+    if Mac.symbol(Mac.class_named(c"NSImage"), ns(name), ns(title)) is .Some(image) {
+        Mac.image(control, image)
+        Mac.image_position(control, 1)
+    }
+    Mac.tag(control, tag)
+    Mac.bordered(control, false)
+    Mac.tooltip(control, ns(title))
+    Mac.accessibility(control, ns(title))
+    Mac.add(parent, control)
+    control
+}
+
+priv fn folder_row(body: Obj, delegate: Obj, file: Obj, directory: bool, index: u64, y: f64, w: f64) needs { Mac } {
+    let name = Mac.basename(file)
+    let glyph = if directory { "folder.fill" } else {
+        match std.text.ascii_lower_str(string_value(Mac.suffix(file))) {
+            "jpg" | "jpeg" | "heic" | "png" | "gif" | "tiff" => "photo"
+            "app" => "app.dashed"
+            "mp3" | "wav" | "m4a" | "flac" => "music.note"
+            "mov" | "m4v" | "mp4" => "film"
+            "zip" | "gz" | "dmg" => "archivebox"
+            "txt" | "md" | "rtf" | "pdf" => "doc.text"
+            _ => "doc"
+        }
+    }
+    let image = Mac.symbol(Mac.class_named(c"NSImage"), ns(glyph), ns(if directory { "Folder" } else { "File" }))
+    let icon = image_view(rect(18.0, y + 5.0, 20.0, 20.0), image)
+    if directory { Mac.content_tint(icon, Mac.accent(Mac.class_named(c"NSColor"))) }
+    Mac.accessible(icon, false)
+    Mac.add(body, icon)
+    let title = label(name, rect(46.0, y + 6.0, w - 86.0, 18.0), 13.0)
+    Mac.line_break(title, 5)
+    Mac.tooltip(title, name)
+    Mac.add(body, title)
+    if !directory { return }
+    let arrow = Mac.symbol(Mac.class_named(c"NSImage"), ns("chevron.right"), ns("Browse"))
+    let chevron = image_view(rect(w - 34.0, y + 8.0, 14.0, 14.0), arrow)
+    Mac.accessible(chevron, false)
+    Mac.accessible(title, false)
+    Mac.add(body, chevron)
+    let row = button("", delegate, c"folderAction:", rect(10.0, y, w - 20.0, 30.0))
+    Mac.bordered(row, false)
+    Mac.transparent(row, true)
+    Mac.tag(row, index.to_i64())
+    Mac.accessibility(row, ns("${string_value(name)}, folder"))
+    Mac.tooltip(row, name)
+    Mac.add(body, row)
+}
+
+priv fn draw_folder(mut state: App) needs { Mac } {
+    let .Some(f) = std.mem.take(mut state.folder) else { return }
+    defer { state.folder = .Some(move f) }
+    let total = if f.listing is .Some(items) { Mac.count(items.files) } else { 0 }
+    if total > f.rows && f.rows < f.capacity {
+        f.rows = std.num.min(total, f.capacity)
+        let g = folder_geometry(f.icon, f.bounds, f.rows)
+        f.gap = g.gap
+        Mac.set_window_frame(f.panel, move g.frame, false)
+    }
+    f.drawn = now()
+    let frame = Mac.frame(f.panel)
+    let w = frame.w
+    let h = frame.h
+    let root = view(c"NSView", rect(0.0, 0.0, w, h))
+    let body = widget_body(root, state.style.background)
+    let delegate = state.delegate
+    let selector = c"folderAction:"
+    let up = symbol_button(body, delegate, selector, "chevron.left", "Back", -1, rect(10.0, h - 38.0, 28.0, 30.0))
+    Mac.hidden(up, f.trail.len() == 1)
+    let inset = if f.trail.len() > 1 { 42.0 } else { 18.0 }
+    let name = Mac.basename(f.trail[f.trail.len() - 1])
+    let title = label(name, rect(inset, h - 33.0, w - inset - 80.0, 21.0), 15.0)
+    Mac.tooltip(title, name)
+    Mac.add(body, title)
+    let sort = if f.ascending { "arrow.down" } else { "arrow.up" }
+    let hint = if f.ascending { "Sort by name, Z to A" } else { "Sort by name, A to Z" }
+    let _ = symbol_button(body, delegate, selector, sort, hint, -2, rect(w - 74.0, h - 38.0, 30.0, 30.0))
+    let eye = if f.hidden { "eye.slash" } else { "eye" }
+    let toggle = if f.hidden { "Hide hidden items" } else { "Show hidden items" }
+    let _ = symbol_button(body, delegate, selector, eye, toggle, -3, rect(w - 42.0, h - 38.0, 30.0, 30.0))
+    let end = std.num.min(total, f.offset + f.rows)
+    if total == 0 {
+        let message = if f.waiting { "Waiting for other folders…" }
+                      else if f.denied { "Folder access denied" }
+                      else if f.job.is_some() { if f.slow { "Loading…" } else { "" } }
+                      else if f.listing.is_none() { "Folder unavailable" } else { "Empty folder" }
+        if f.denied {
+            let settings = button("Files and Folders…", delegate, selector, rect(w / 2.0 - 86.0, h / 2.0 - 48.0, 172.0, 32.0))
+            Mac.tag(settings, -6)
+            Mac.add(body, settings)
+        }
+        let status = label(ns(message), rect(12.0, h / 2.0 - 10.0, w - 24.0, 20.0), 13.0)
+        Mac.alignment(status, 1)
+        Mac.add(body, status)
+    } else if f.listing is .Some(items) {
+        for i in f.offset..end {
+            let index = if f.ascending { i } else { total - i - 1 }
+            let file = Mac.at(items.files, index)
+            folder_row(body, delegate, file, Mac.has(items.directories, file), index, h - 74.0 - (i - f.offset).to_f64() * 30.0, w)
+        }
+        let range = if total == 1 { "1 item" } else if total <= f.rows { "$total items" } else { "${f.offset + 1}–$end of $total" }
+        let count = label(ns(range), rect(18.0, 13.0, w - 100.0, 18.0), 12.0)
+        Mac.color(count, Mac.secondary(Mac.class_named(c"NSColor")))
+        Mac.add(body, count)
+        if total > f.rows {
+            let prev = symbol_button(body, delegate, selector, "chevron.up", "Previous page", -4, rect(w - 74.0, 7.0, 30.0, 30.0))
+            let next = symbol_button(body, delegate, selector, "chevron.down", "Next page", -5, rect(w - 42.0, 7.0, 30.0, 30.0))
+            Mac.enabled(prev, f.offset > 0)
+            Mac.enabled(next, end < total)
+        }
+    }
+    adapt_widget(body, state.style.background)
+    Mac.content(f.panel, root)
+}
+
+priv fn load_folder(mut state: App) needs { Mac, objc.BlockSys } {
+    let .Some(f) = std.mem.take(mut state.folder) else { return }
+    release_listing(f.listing)
+    f.listing = .None
+    f.offset = 0
+    cancel_read(mut f)
+    f.waiting = Mac.operations(state.folders) >= 4
+    f.slow = false
+    f.denied = false
+    if f.waiting {
+        state.folder = .Some(move f)
+        draw_folder(mut state)
+        return
+    }
+    let job = create(c"NSOperation")
+    f.job = .Some(Mac.retain(job))
+    f.deadline = now() + 0.15
+    let url = Mac.retain(f.trail[f.trail.len() - 1])
+    let hidden = f.hidden
+    let initial = f.drawn == 0.0
+    state.folder = .Some(move f)
+    if initial { draw_folder(mut state) }
+    let token = key(state.delegate)
+    let task = Mac.task() {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        defer Mac.release(url)
+        if Mac.cancelled(job) { Mac.release(job); return }
+        let denied = false
+        let result = list_folder(url, hidden, job, mut denied)
+        let done = Mac.task() {
+            defer Mac.release(job)
+            let applied = std.hot.try_with_box_mut<App, bool>(token) { current =>
+                if Mac.cancelled(job) { return false }
+                let .Some(panel) = std.mem.take(mut current.folder) else { return false }
+                if panel.job != .Some(job) { current.folder = .Some(move panel); return false }
+                Mac.release(job)
+                panel.job = .None
+                panel.denied = denied
+                panel.listing = result
+                current.folder = .Some(move panel)
+                draw_folder(mut current)
+                true
+            }
+            if applied != .Some(true) { release_listing(result) }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), done)
+        objc.release(move done)
+    }
+    Mac.enqueue(state.folders, task)
+    objc.release(move task)
+}
+
+priv fn folder_geometry(icon: Rect, b: Bounds, rows: u64) -> Layout {
+    let frame = rect(0.0, 0.0, std.f64.min(340.0, b.right - b.left), 88.0 + rows.to_f64() * 30.0)
+    place_panel(move Layout { frame, gap: EMPTY, columns: 1, tile_w: 0.0, tile_h: 0.0, grid_h: 0.0 }, b, icon)
+}
+
+// A magnified stack can extend past the bottom corner of a vertical Dock.
+// Use the list's axis for both placement and the auto-hide event tap.
+priv fn folder_edge(icon: Rect, screen: Rect, list: Rect) -> Edge {
+    if list.w <= 0.0 || list.h <= 0.0 || list.w == list.h { return edge_for(icon, screen) }
+    if list.w > list.h { return .Bottom }
+    if center(icon).x < center(screen).x { .Left } else { .Right }
+}
+
+priv fn show_folder(mut state: App, url: Obj, icon: Rect, screen: Obj, edge: Edge) needs { Mac, objc.BlockSys } {
+    let b = bounds_on_edge(icon, edge, Mac.visible_frame(screen), magnification())
+    if b.right - b.left < 230.0 || b.top - b.bottom < 118.0 { return }
+    let capacity = std.num.min(8, ((b.top - b.bottom - 88.0) / 30.0).to_u64())
+    let rows = std.num.min(3, capacity)
+    let g = folder_geometry(icon, b, rows)
+    let panel = floating_panel(g.frame)
+    Mac.inactive_tooltips(panel, true)
+    state.folder = .Some(FolderPanel { panel, gap: g.gap, rows, capacity, bounds: b, icon, trail: [Mac.retain(url)] })
+    load_folder(mut state)
+    Mac.show(panel)
+    state.reveal = start_reveal(edge, screen)
+}
+
+priv fn folder_action(mut state: App, sender: Obj) needs { Mac, objc.BlockSys } {
+    let .Some(f) = std.mem.take(mut state.folder) else { return }
+    if Mac.event_window(sender) != .Some(f.panel) || !Mac.is_enabled(sender) {
+        state.folder = .Some(move f)
+        return
+    }
+    let reload = false
+    if f.job.is_none() || f.slow {
+        let tag = Mac.get_tag(sender)
+        if tag == -6 && f.denied { permissions_page("FilesAndFolders") }
+        else if tag == -1 && f.trail.len() > 1 {
+            if (try f.trail.pop()) is .Ok(old) { Mac.release(old) }
+            reload = true
+        } else if tag == -2 { f.ascending = !f.ascending; f.offset = 0 }
+        else if tag == -3 { f.hidden = !f.hidden; reload = true }
+        else if f.listing is .Some(items) {
+            if tag == -4 && f.offset >= f.rows { f.offset -= f.rows }
+            else if tag == -5 && f.offset + f.rows < Mac.count(items.files) { f.offset += f.rows }
+            else if tag >= 0 && tag.to_u64() < Mac.count(items.files) {
+                if Mac.app_event(app()) is .Some(event) && Mac.event_window(event) == .Some(f.panel)
+                    && (Mac.event_type(event) == 1 || Mac.event_type(event) == 2)
+                    && (Mac.click_count(event) > 1 || Mac.event_time(event) < f.drawn) {
+                    state.folder = .Some(move f)
+                    return
+                }
+                let file = Mac.at(items.files, tag.to_u64())
+                if Mac.has(items.directories, file) { f.trail.push(Mac.retain(file)); reload = true }
+            }
+        }
+    }
+    state.folder = .Some(move f)
+    if reload { load_folder(mut state) } else if state.folder is .Some(panel) && panel.job.is_none() { draw_folder(mut state) }
+}

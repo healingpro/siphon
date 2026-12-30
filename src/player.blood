@@ -1,0 +1,272 @@
+namespace siphon
+
+// Music and TV publish the same track, artwork and transport codes in their
+// scripting dictionaries. Use a running PID so a read cannot launch a player.
+priv fn media_source(application: Obj) -> bool needs { Mac } {
+    let .Some(id) = Mac.bundle_id(application) else { return false }
+    Mac.equal(id, ns("com.apple.Music")) || Mac.equal(id, ns("com.apple.TV"))
+}
+
+priv fn fourcc(code: str) -> u32 {
+    code.byte(0).to_u32() << 24 | code.byte(1).to_u32() << 16 | code.byte(2).to_u32() << 8 | code.byte(3).to_u32()
+}
+
+priv fn descriptor() -> Obj needs { Mac } { Mac.class_named(c"NSAppleEventDescriptor") }
+
+priv fn specifier(parent: Obj, kind: str, form: str, value: Obj) -> Option<Obj> needs { Mac } {
+    let record = Mac.record(descriptor())
+    Mac.field(record, Mac.ae_type(descriptor(), fourcc(kind)), fourcc("want"))
+    Mac.field(record, Mac.ae_enum(descriptor(), fourcc(form)), fourcc("form"))
+    Mac.field(record, value, fourcc("seld"))
+    Mac.field(record, parent, fourcc("from"))
+    Mac.coerce(record, fourcc("obj "))
+}
+
+priv fn property(parent: Obj, code: str) -> Option<Obj> needs { Mac } {
+    specifier(parent, "prop", "prop", Mac.ae_type(descriptor(), fourcc(code)))
+}
+
+priv fn read_property(address: Obj, parent: Obj, code: str) -> Option<Obj> needs { Mac } {
+    let .Some(spec) = property(parent, code) else { return .None }
+    let event = Mac.apple_event(descriptor(), fourcc("core"), fourcc("getd"), address, -1, 0)
+    Mac.set_parameter(event, spec, fourcc("----"))
+    // Wait for a reply without interaction or permission prompts.
+    let .Some(reply) = Mac.send_apple_event(event, 0x20013, 0.3, 0) else { return .None }
+    Mac.parameter(reply, fourcc("----"))
+}
+
+priv fn track_text(address: Obj, track: Obj, code: str) -> Option<Obj> needs { Mac } {
+    let .Some(value) = read_property(address, track, code) else { return .None }
+    let .Some(text) = Mac.ae_string(value) else { return .None }
+    if Mac.length(text) == 0 { return .None }
+    .Some(text)
+}
+
+priv fn artwork(address: Obj, track: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(first) = specifier(track, "cArt", "indx", Mac.ae_int(descriptor(), 1)) else { return .None }
+    let .Some(raw) = read_property(address, first, "pRaw") else { return .None }
+    let data = Mac.ae_data(raw)
+    if Mac.length(data) == 0 || Mac.length(data) > 16777216 { return .None }
+    let source = Mac.image_source(data, 0)
+    if source == 0 { return .None }
+    defer Mac.cf_release(source)
+    let options = Mac.autorelease(create(c"NSMutableDictionary"))
+    Mac.save(options, number(144), ns("kCGImageSourceThumbnailMaxPixelSize"))
+    Mac.save(options, flag(true), ns("kCGImageSourceCreateThumbnailFromImageAlways"))
+    Mac.save(options, flag(true), ns("kCGImageSourceCreateThumbnailWithTransform"))
+    let raw_image = Mac.thumbnail(source, 0, options)
+    if raw_image == 0 { return .None }
+    defer Mac.cf_release(raw_image)
+    .Some(Mac.autorelease(frame_image(raw_image)))
+}
+
+@derive(Copy, Eq)
+priv enum Transport { Poll, Connect, Previous, Toggle, Next }
+
+@derive(Copy)
+priv enum Playback { Connect, Denied, Unavailable, Stopped, Track(Obj, Obj, Option<Obj>, bool) }
+
+priv fn read_player(address: Obj, command: Transport, job: Obj, permission: i32) -> Playback needs { Mac } {
+    if Mac.cancelled(job) { return .Unavailable }
+    if permission == -1744 { return .Connect }
+    if permission == -1743 { return .Denied }
+    if permission != 0 { return .Unavailable }
+    let code = match command {
+        .Previous => "Prev", .Toggle => "PlPs", .Next => "Next", _ => ""
+    }
+    if !code.is_empty() {
+        let event = Mac.apple_event(descriptor(), fourcc("hook"), fourcc(code), address, -1, 0)
+        // A timeout does not establish whether the player acted. Never resend.
+        let _ = Mac.send_apple_event(event, 0x20013, 0.4, 0)
+    }
+    let root = Mac.null_desc(descriptor())
+    let .Some(status) = read_property(address, root, "pPlS") else { return .Unavailable }
+    let state = Mac.enum_code(status)
+    let playing = state == fourcc("kPSP") || state == fourcc("kPSF") || state == fourcc("kPSR")
+    if state == fourcc("kPSS") { return .Stopped }
+    if !playing && state != fourcc("kPSp") { return .Unavailable }
+    // Radio and streaming sources can have transport state but no current track.
+    let basic = Playback.Track(ns(if playing { "Playing" } else { "Paused" }), ns(""), .None, playing)
+    let .Some(track) = property(root, "pTrk") else { return basic }
+    let id = track_text(address, track, "pPIS")
+    let .Some(title) = track_text(address, track, "pnam") else { return basic }
+    if Mac.cancelled(job) { return .Unavailable }
+    let artist = track_text(address, track, "pArt") ?? ns("")
+    // The job belongs to one live panel and PID. Only its serial worker
+    // touches the cache, which goes away with the panel.
+    let track_key = Mac.sel(c"siphonTrack")
+    let art_key = Mac.sel(c"siphonArtwork")
+    let same = id is .Some(key) && Mac.associated(job, track_key) is .Some(old) && Mac.equal(old, key)
+    let art = if same { Mac.associated(job, art_key) } else { artwork(address, track) }
+    // A track can change between separate Apple event replies.
+    let field = if id.is_some() { "pPIS" } else { "pnam" }
+    let .Some(after) = track_text(address, track, field) else { return basic }
+    if !Mac.equal(after, id ?? title) { return basic }
+    if !same && id is .Some(key) && art is .Some(image) {
+        Mac.associate(job, track_key, key, 1)
+        Mac.associate(job, art_key, image, 1)
+    }
+    .Track(title, artist, art, playing)
+}
+
+priv struct Player {
+    strip: Obj, job: Obj, cover: Obj, title: Obj, artist: Obj, previous: Obj, toggle: Obj, next: Obj, connect: Obj
+    due: f64 = 0.0, request: u64 = 0, pending: bool = false, denied: bool = false, misses: u64 = 0, active: bool = false
+}
+
+priv fn player_frame(g: Layout) -> Rect {
+    rect(8.0, g.frame.h - content_top(g), 272.0, PLAYER_HEIGHT)
+}
+
+priv fn add_player(delegate: Obj, root: Obj, g: Layout, icon: Option<Obj>) -> Player needs { Mac } {
+    let width = 272.0
+    let strip = view(c"NSView", player_frame(g))
+    let job = Mac.autorelease(create(c"NSOperation"))
+    Mac.associate(strip, Mac.sel(c"siphonPlayer"), job, 1)
+    Mac.add(root, strip)
+    let body = if g.style.background == .Transparent { widget_body(strip, .Frosted) } else { strip }
+    let cover = image_view(rect(8.0, 10.0, 72.0, 72.0), icon)
+    Mac.scaling(cover, 3)
+    rounded(cover, 9.0)
+    Mac.add(body, cover)
+    let title = label(ns("Playback"), rect(94.0, 60.0, width - 104.0, 20.0), 14.0)
+    let artist = label(ns(""), rect(94.0, 40.0, width - 104.0, 18.0), 12.0)
+    Mac.color(artist, Mac.secondary(Mac.class_named(c"NSColor")))
+    Mac.add(body, title)
+    Mac.add(body, artist)
+    let selector = c"playerAction:"
+    let previous = symbol_button(body, delegate, selector, "backward.fill", "Previous track", 1, rect(88.0, 6.0, 36.0, 32.0))
+    let toggle = symbol_button(body, delegate, selector, "play.fill", "Play", 2, rect(132.0, 6.0, 36.0, 32.0))
+    let next = symbol_button(body, delegate, selector, "forward.fill", "Next track", 3, rect(176.0, 6.0, 36.0, 32.0))
+    let connect = button("Enable playback", delegate, selector, rect(88.0, 6.0, 162.0, 32.0))
+    Mac.add(body, connect)
+    adapt_widget(body, g.style.background)
+    for control in [previous, toggle, next, connect] { Mac.hidden(control, true) }
+    Player { strip, job, cover, title, artist, previous, toggle, next, connect }
+}
+
+priv fn display_player(mut player: Player, result: Playback, icon: Option<Obj>) needs { Mac } {
+    // A single timeout need not interrupt an otherwise healthy session.
+    // Permission changes always clear the previous metadata immediately.
+    player.pending = false
+    if result is .Unavailable && player.active && player.misses < 2 {
+        player.misses += 1
+        player.due = now() + 1.0
+        return
+    }
+    player.misses = 0
+    let active = result is .Track(_, _, _, _)
+    player.active = active
+    let playing = result is .Track(_, _, _, true)
+    let connect = result is .Connect || result is .Denied
+    player.denied = result is .Denied
+    let title = match result {
+        .Connect => ns("Playback controls"), .Denied => ns("Automation disabled")
+        .Unavailable => ns("Playback unavailable"), .Stopped => ns("Nothing playing")
+        .Track(name, _, _, _) => name
+    }
+    let artist = if result is .Track(_, text, _, _) { text } else { ns("") }
+    let picture = icon
+    if result is .Track(_, _, .Some(image), _) { picture = .Some(image) }
+    if Mac.get_image(player.cover) != picture {
+        if picture is .Some(image) { Mac.image(player.cover, image) } else { Mac.clear_image(player.cover, 0) }
+    }
+    if !Mac.equal(Mac.value(player.title), title) {
+        Mac.text(player.title, title)
+        Mac.tooltip(player.title, title)
+    }
+    if !Mac.equal(Mac.value(player.artist), artist) {
+        Mac.text(player.artist, artist)
+        Mac.tooltip(player.artist, artist)
+    }
+    Mac.hidden(player.connect, !connect)
+    Mac.title(player.connect, ns(if player.denied { "Open Settings" } else { "Enable playback" }))
+    Mac.hidden(player.previous, !active)
+    Mac.hidden(player.next, !active)
+    Mac.hidden(player.toggle, !active && !(result is .Stopped))
+    let label = ns(if playing { "Pause" } else { "Play" })
+    let symbol = ns(if playing { "pause.fill" } else { "play.fill" })
+    if !Mac.equal(Mac.read_label(player.toggle) ?? ns(""), label) {
+        if Mac.symbol(Mac.class_named(c"NSImage"), symbol, label) is .Some(image) { Mac.image(player.toggle, image) }
+        Mac.accessibility(player.toggle, label)
+        Mac.tooltip(player.toggle, label)
+    }
+    player.due = if connect { std.f64.MAX } else { now() + (if result is .Unavailable { 3.0 } else { 1.0 }) }
+}
+
+priv fn request_player(mut state: App, command: Transport) needs { Mac, objc.BlockSys } {
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    defer { state.preview = .Some(move preview) }
+    if Mac.terminated(preview.application) { return }
+    let .Some(player) = std.mem.take(mut preview.player) else { return }
+    player.request += 1
+    player.pending = true
+    if command == .Connect {
+        Mac.hidden(player.connect, true)
+        Mac.text(player.title, ns("Waiting for permission…"))
+    }
+    let job = Mac.retain(player.job)
+    let request = player.request
+    preview.player = .Some(move player)
+    let token = key(state.delegate)
+    let application = Mac.retain(preview.application)
+    let task = Mac.task() {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        defer Mac.release(application)
+        if Mac.cancelled(job) || Mac.terminated(application) { Mac.release(job); return }
+        let address = Mac.address(descriptor(), Mac.pid(application))
+        let any = fourcc("****")
+        let permission = Mac.permission(Mac.ae_desc(address), any, any, command == .Connect)
+        let result = read_player(address, command, job, permission)
+        if result is .Track(title, artist, art, _) {
+            let _ = Mac.retain(title)
+            let _ = Mac.retain(artist)
+            if art is .Some(data) { let _ = Mac.retain(data) }
+        }
+        let done = Mac.task() {
+            defer Mac.release(job)
+            defer {
+                if result is .Track(title, artist, art, _) {
+                    Mac.release(title)
+                    Mac.release(artist)
+                    if art is .Some(data) { Mac.release(data) }
+                }
+            }
+            let _ = std.hot.try_with_box_mut<App, ()>(token) { current =>
+                if Mac.cancelled(job) { return }
+                let .Some(live) = std.mem.take(mut current.preview) else { return }
+                if live.player is .Some(saved) && saved.job == job && saved.request == request && !Mac.terminated(live.application) {
+                    let view = saved.clone()
+                    display_player(mut view, result, Mac.icon(live.application))
+                    live.player = .Some(move view)
+                }
+                current.preview = .Some(move live)
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), done)
+        objc.release(move done)
+    }
+    let tv = Mac.bundle_id(application) is .Some(bundle) && Mac.equal(bundle, ns("com.apple.TV"))
+    Mac.enqueue(if tv { state.tv } else { state.players }, task)
+    objc.release(move task)
+}
+
+priv fn refresh_player(mut state: App, time: f64) needs { Mac, objc.BlockSys } {
+    if state.preview is .Some(p) && p.player is .Some(player) && !player.pending && time >= player.due {
+        request_player(mut state, .Poll)
+    }
+}
+
+priv fn player_action(mut state: App, sender: Obj) needs { Mac, objc.BlockSys } {
+    let .Some(p) = state.preview else { return }
+    let .Some(player) = p.player else { return }
+    if Mac.event_window(sender) != .Some(p.panel) || Mac.is_hidden(sender) || Mac.terminated(p.application) { return }
+    if sender == player.connect && player.denied { permissions_page("Automation"); return }
+    let command: Transport = if sender == player.previous { .Previous }
+        else if sender == player.toggle { .Toggle }
+        else if sender == player.next { .Next }
+        else if sender == player.connect { .Connect }
+        else { return }
+    request_player(mut state, command)
+}

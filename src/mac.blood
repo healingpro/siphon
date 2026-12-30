@@ -13,6 +13,41 @@ priv struct MediaTime { value: i64, scale: i32, flags: u32, epoch: i64 }
 priv struct OSVersion { major: i64, minor: i64 = 0, patch: i64 = 0 }
 
 priv extern service Mac {
+    @objc("clickCount") fn click_count(event: Obj) -> i64
+    @objc("setAccessibilityElement:") fn accessible(view: Obj, enabled: bool)
+    @objc("domain") fn error_domain(error: Obj) -> Obj
+    @objc("code") fn error_code(error: Obj) -> i64
+    @objc("pathExtension") fn suffix(url: Obj) -> Obj
+
+    @objc("cancel") fn cancel(job: Obj)
+    @objc("isCancelled") fn cancelled(job: Obj) -> bool
+    @objc("operationCount") fn operations(queue: Obj) -> i64
+    @objc("URLByResolvingSymlinksInPath") fn resolved(url: Obj) -> Obj
+    fn image_source(data: Obj, options: u64) -> u64 = "CGImageSourceCreateWithData"
+    fn thumbnail(source: u64, index: u64, options: Obj) -> u64 = "CGImageSourceCreateThumbnailAtIndex"
+
+    @objc("isFileURL") fn file_url(obj: Obj) -> bool
+    @objc("lastPathComponent") fn basename(obj: Obj) -> Obj
+    @objc("contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") fn contents(manager: Obj, url: Obj, keys: Obj, options: u64, mut error: u64) -> Option<Obj>
+    @objc("getResourceValue:forKey:error:") fn resource(url: Obj, mut result: u64, key: Obj, error: u64) -> bool
+    @objc("sortDescriptorWithKey:ascending:selector:") fn sort_descriptor(cls: Obj, key: Obj, ascending: bool, selector: u64) -> Obj
+    @objc("sortedArrayUsingDescriptors:") fn sorted(obj: Obj, descriptors: Obj) -> Obj
+    @objc("descriptorWithProcessIdentifier:") fn address(cls: Obj, pid: i32) -> Obj
+    @objc("aeDesc") fn ae_desc(obj: Obj) -> u64
+    fn permission(address: u64, kind: u32, id: u32, ask: bool) -> i32 = "AEDeterminePermissionToAutomateTarget"
+    @objc("descriptorWithTypeCode:") fn ae_type(cls: Obj, code: u32) -> Obj
+    @objc("descriptorWithEnumCode:") fn ae_enum(cls: Obj, code: u32) -> Obj
+    @objc("descriptorWithInt32:") fn ae_int(cls: Obj, n: i32) -> Obj
+    @objc("recordDescriptor") fn record(cls: Obj) -> Obj
+    @objc("nullDescriptor") fn null_desc(cls: Obj) -> Obj
+    @objc("setDescriptor:forKeyword:") fn field(obj: Obj, value: Obj, keyword: u32)
+    @objc("coerceToDescriptorType:") fn coerce(obj: Obj, kind: u32) -> Option<Obj>
+    @objc("appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:") fn apple_event(cls: Obj, kind: u32, id: u32, address: Obj, reply: i16, transaction: i32) -> Obj
+    @objc("setParamDescriptor:forKeyword:") fn set_parameter(event: Obj, value: Obj, keyword: u32)
+    @objc("sendEventWithOptions:timeout:error:") fn send_apple_event(event: Obj, options: u64, timeout: f64, error: u64) -> Option<Obj>
+    @objc("stringValue") fn ae_string(obj: Obj) -> Option<Obj>
+    @objc("data") fn ae_data(obj: Obj) -> Obj
+
     fn class_named(name: std.ffi.CStr) -> Obj = "objc_getClass"
     fn optional_class(name: std.ffi.CStr) -> Option<Obj> = "objc_lookUpClass"
     @objc("isOperatingSystemAtLeastVersion:") fn at_least(info: Obj, move version: OSVersion) -> bool

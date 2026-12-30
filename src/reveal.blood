@@ -58,16 +58,15 @@ priv fn listen(source: u64, on: bool) needs { Mac } {
     }
 }
 
-priv fn start_reveal(target: Target) -> u64 needs { Mac } {
+priv fn start_reveal(edge: Edge, display_screen: Obj) -> u64 needs { Mac } {
     if !dock_flag("autohide") || !Mac.can_post() { return 0 }
     let .Some(dock) = desktop_dock() else { return 0 }
     let pid = Mac.pid(dock)
     let .Some(list) = dock_list(pid) else { return 0 }
     let dock_rect = bounds(list)
     if dock_rect.w <= 0.0 || dock_rect.h <= 0.0 { return 0 }
-    let screen = Mac.frame(target.screen)
+    let screen = Mac.frame(display_screen)
     let display = flip(screen, screen_top())
-    let edge = edge_for(target.icon, screen)
     let .Ok(context) = std.hot.try_box_new(move Reveal { pid, edge, display }) else { return 0 }
     let port = Mac.make_tap(pid, 1, 0, 1 << EXIT_EVENT.to_u64(), Mac.exit_handler(), context)
     if port == 0 {

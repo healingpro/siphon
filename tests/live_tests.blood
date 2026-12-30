@@ -329,6 +329,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     if auto_hide { wait_for_dock(first, "hide") { frame => !inside(center(frame), screen) } }
     let result = if auto_hide { "stayed under the pointer and hid after it left" } else { "stayed in place" }
     std.sys.Stdio.eprintln("The Dock $result. Pointer past the Dock's frame: $beyond")
+    cross_folder(token, list, edge, screen, first, icon, mode)
 }
 
 @timeout(ms: 45000)
@@ -546,7 +547,7 @@ priv fn restore_default(pref: Obj, saved: Option<Obj>) needs { Mac } {
 priv fn step_icon(token: u64, target: Target, p: Point) -> f64 needs { Mac, Private, Ax, objc.BlockSys } {
     let began = now()
     std.hot.with_box_mut<App, ()>(token) { state =>
-        tick_at(mut state, p, now(), false) { at => if inside(at, target.icon) { .Some(target) } else { .None } }
+        tick_at(mut state, p, now(), false) { at => if inside(at, target.icon) { .Some(.AppIcon(target)) } else { .None } }
     }
     now() - began
 }

@@ -4,6 +4,12 @@
 
 Hover over a running app in the macOS Dock to see its windows. Once the panel opens, move to another app to switch previews immediately. Hover over a live thumbnail to see the window at full size without changing focus. Click the thumbnail to bring that window forward. Scroll to see additional rows. The most recently focused windows come first, and the active window has a colored outline. Minimized and hidden windows are dimmed and labeled. A window with native macOS tabs gets one preview. With more than one Space, each preview shows its desktop number, **Full Screen** or **All Desktops**, and clicking it switches to that Space.
 
+## Music, TV and folders
+
+Hover over Music or TV to see playback controls above the window previews. Choose **Enable playback** to let macOS ask for Automation access to that player. You can change access in System Settings → Privacy & Security → Automation. The controls target the running app under the pointer. Missing artwork falls back to its icon. Window previews stay available if the player stops responding or access is denied.
+
+Hover over a folder in the Dock to browse it. Select a subfolder to go inside, use the back arrow to return, and use the page arrows for longer lists. The sort arrow reverses name order and the eye shows or hides hidden items. Each visit starts in the original folder with hidden items concealed. macOS may ask for permission to read a protected location. If a folder is unavailable, move to another Dock icon to continue.
+
 ## Window actions
 
 Hover over a thumbnail to show its controls: close, minimize (or restore), maximize and full screen. Controls a window doesn't support are dimmed. Right-click or Control-click a thumbnail for the same actions, plus **Minimize All Windows** and **Close All Windows**. These act on every window in the panel, so windows you have filtered out are left alone.

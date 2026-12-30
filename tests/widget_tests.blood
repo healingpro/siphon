@@ -1,0 +1,425 @@
+namespace siphon
+
+test "media strip leaves the window grid reachable on each Dock edge" {
+    let screen = rect(-1024.0, 0.0, 1024.0, 680.0)
+    for icon in [rect(-540.0, 0.0, 48.0, 48.0), rect(-1024.0, 215.0, 48.0, 48.0), rect(-48.0, 215.0, 48.0, 48.0)] {
+        for count in [0u64, 1, 20] {
+            let .Some(g) = dock_layout(icon, screen, screen, 128.0, count, Appearance {}, true) else { assert false; return }
+            assert g.player && inside(center(g.frame), screen)
+            assert overlap(g.frame, icon) == 0.0
+            if count > 0 {
+                let first = tile_rect(g, 0)
+                assert first.y + first.h == g.frame.y + g.frame.h - content_top(g)
+                let last = tile_rect_at(g, count - 1, max_scroll(g))
+                assert last.y >= g.frame.y + 8.0
+            }
+        }
+    }
+    assert fourcc("PlPs") == 0x506c5073
+}
+
+test "magnified Dock folders at a screen corner leave the neighboring app reachable" {
+    let screen = rect(0.0, 0.0, 1024.0, 768.0)
+    // AX frames from the 15 and 26 runners. The last stack on a vertical
+    // Dock can extend below the screen even though the Dock itself does not.
+    for left in [true, false] {
+        let list = rect(if left { 5.0 } else { 975.0 }, 5.0, 44.0, 740.0)
+        for frame in [rect(5.0, 636.03, 139.0, 130.0), rect(10.0, 639.30, 142.0, 130.0)] {
+            let x = if left { frame.x } else { screen.w - frame.x - frame.w }
+            let icon = flip(rect(x, frame.y, frame.w, frame.h), screen.h)
+            let edge = folder_edge(icon, screen, list)
+            assert edge == (if left { Edge.Left } else { Edge.Right })
+            let b = bounds_on_edge(icon, edge, screen, 128.0)
+            let g = folder_geometry(icon, b, 3)
+            assert overlap(g.frame, list) == 0.0
+            assert !inside(Point { x: center(icon).x, y: screen.h - 608.0 }, g.frame)
+        }
+    }
+}
+
+priv fn ready_folder(token: u64, panel: i64) -> FolderPanel needs { Mac } {
+    let until = now() + 3.0
+    loop {
+        pump_events(0.025)
+        let current = std.hot.with_box<App, Option<FolderPanel>>(token) { state => state.folder.clone() }
+        let .Some(f) = current else { assert false; continue }
+        assert Mac.window_number(f.panel) == panel && Mac.visible(f.panel)
+        if f.job.is_none() { return move f }
+        assert now() < until
+    }
+}
+
+priv fn press_folder(f: FolderPanel, tag: i64) needs { Mac } {
+    let body = panel_contents(Mac.content_view(f.panel), Appearance {})
+    let children = Mac.subviews(body)
+    for i in 0..Mac.count(children) {
+        let control = Mac.at(children, i)
+        if Mac.kind(control, Mac.class_named(c"NSButton")) && Mac.get_tag(control) == tag {
+            assert Mac.is_enabled(control) && !Mac.is_hidden(control)
+            Mac.click(control, 0)
+            return
+        }
+    }
+    assert false
+}
+
+priv fn entries(f: FolderPanel, style: Appearance) -> Vec<str> needs { Mac } {
+    let .Some(items) = f.listing else { assert false; return [] }
+    // Check what AppKit actually displays, independent of the model's sort flag.
+    let material = if style.background == .Transparent { Appearance {} } else { style }
+    let children = Mac.subviews(panel_contents(Mac.content_view(f.panel), material))
+    let names: Vec<str> = []
+    let height = Mac.frame(f.panel).h
+    let y = height
+    for i in 0..Mac.count(children) {
+        let field = Mac.at(children, i)
+        if !Mac.kind(field, Mac.class_named(c"NSTextField")) { continue }
+        let frame = Mac.frame(field)
+        // Row labels sit between the folder title and footer.
+        if frame.y >= height - 40.0 || frame.y < 40.0 { continue }
+        let name = string_value(Mac.value(field))
+        if Mac.count(items.files) == 0 { assert name == "Empty folder"; continue }
+        assert frame.y < y && !Mac.is_hidden(field)
+        y = frame.y
+        names.push(move name)
+    }
+    assert names.len() == std.num.min(f.rows, Mac.count(items.files) - f.offset)
+    move names
+}
+
+priv fn fixture_folder(token: u64, target: Target, url: Obj) -> i64 needs { Mac, objc.BlockSys } {
+    std.hot.with_box_mut<App, i64>(token) { state =>
+        dismiss(mut state)
+        state.style = Appearance {}
+        show_folder(mut state, url, target.icon, target.screen, .Bottom)
+        let .Some(f) = state.folder else { assert false; return 0 }
+        Mac.window_number(f.panel)
+    }
+}
+
+priv extern service TestPlayer {
+    @c_symbol("siphon_test_player") fn handler() -> std.ffi.CFn<fn(Obj, u64, Obj, Obj) -> ()>
+    @objc("setEventHandler:andSelector:forEventClass:andEventID:") fn install(manager: Obj, handler: Obj, selector: u64, kind: u32, id: u32)
+    @objc("descriptorForKeyword:") fn field(obj: Obj, keyword: u32) -> Option<Obj>
+    @objc("int32Value") fn int_value(obj: Obj) -> i32
+    @objc("typeCodeValue") fn type_code(obj: Obj) -> u32
+    @objc("descriptorWithString:") fn text(cls: Obj, value: Obj) -> Obj
+    @objc("descriptorWithDescriptorType:data:") fn data(cls: Obj, kind: u32, value: Obj) -> Obj
+}
+
+// A local Apple event recipient lets CI exercise the real PID, command and
+// reply path without a media library or permission to automate another app.
+@c_fn("siphon_test_player")
+pub fn test_player(owner: Obj, _selector: u64, event: Obj, reply: Obj) {
+    provide { Mac, TestPlayer } {
+        let id = Mac.event_id(event)
+        let paused = Mac.sel(c"fixturePaused")
+        let second = Mac.sel(c"fixtureSecond")
+        let is_paused = Mac.associated(owner, paused).is_some() && Mac.boolean(Mac.associated(owner, paused) ?? owner)
+        if id == fourcc("PlPs") { Mac.associate(owner, paused, flag(!is_paused), 1); return }
+        if id == fourcc("Prev") || id == fourcc("Next") { Mac.associate(owner, second, flag(id == fourcc("Next")), 1); return }
+        let .Some(spec) = Mac.parameter(event, fourcc("----")) else { return }
+        let .Some(field) = TestPlayer.field(spec, fourcc("seld")) else { return }
+        let code = TestPlayer.type_code(field)
+        let later = if Mac.associated(owner, second) is .Some(value) { Mac.boolean(value) } else { false }
+        let cls = descriptor()
+        let mode = Mac.associated(owner, Mac.sel(c"fixtureMode")) ?? ns("")
+        let .Some(want) = TestPlayer.field(spec, fourcc("want")) else { return }
+        let .Some(form) = TestPlayer.field(spec, fourcc("form")) else { return }
+        if TestPlayer.type_code(want) != fourcc("prop") || Mac.enum_code(form) != fourcc("prop") { return }
+        if code != fourcc("pPlS") {
+            let .Some(container) = TestPlayer.field(spec, fourcc("from")) else { return }
+            if code == fourcc("pRaw") {
+                let .Some(kind) = TestPlayer.field(container, fourcc("want")) else { return }
+                let .Some(index) = TestPlayer.field(container, fourcc("seld")) else { return }
+                let .Some(by) = TestPlayer.field(container, fourcc("form")) else { return }
+                if TestPlayer.type_code(kind) != fourcc("cArt") || Mac.enum_code(by) != fourcc("indx") || TestPlayer.int_value(index) != 1 { return }
+                let .Some(parent) = TestPlayer.field(container, fourcc("from")) else { return }
+                container = parent
+            }
+            let .Some(current) = TestPlayer.field(container, fourcc("seld")) else { return }
+            if TestPlayer.type_code(current) != fourcc("pTrk") || Mac.equal(mode, ns("radio")) { return }
+        }
+        let state = if Mac.length(mode) == 4 { string_value(mode) } else if is_paused { "kPSp" } else { "kPSP" }
+        let result = if code == fourcc("pPlS") { Mac.ae_enum(cls, fourcc(state)) }
+            else if code == fourcc("pPIS") {
+                if Mac.equal(mode, ns("changing")) { Mac.associate(owner, Mac.sel(c"fixtureMode"), ns("changed"), 1) }
+                TestPlayer.text(cls, ns(if Mac.equal(mode, ns("changed")) { "3" } else if later { "2" } else { "1" }))
+            }
+            else if code == fourcc("pRaw") {
+                if later { return }
+                let .Some(art) = Mac.associated(owner, Mac.sel(c"fixtureArt")) else { return }
+                TestPlayer.data(cls, fourcc("tdta"), art)
+            } else if code == fourcc("pArt") { TestPlayer.text(cls, ns("Siphon fixture")) }
+            else if code == fourcc("pnam") { TestPlayer.text(cls, ns(if later { "No artwork" } else { "Sunset" })) }
+            else { return }
+        Mac.set_parameter(reply, result, fourcc("----"))
+    }
+}
+
+priv fn install_player() -> Obj needs { Mac, TestPlayer, Bitmap } {
+    let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonTestPlayer", 0)
+    let sel = Mac.sel(c"handle:reply:")
+    assert Mac.method(cls, sel, TestPlayer.handler().raw(), c"v@:@@")
+    Mac.register(cls)
+    let owner = Mac.autorelease(Mac.new(cls))
+    Mac.associate(owner, Mac.sel(c"fixtureArt"), Bitmap.tiff(sample_image(false)), 1)
+    let manager = Mac.event_manager(Mac.class_named(c"NSAppleEventManager"))
+    TestPlayer.install(manager, owner, sel, fourcc("core"), fourcc("getd"))
+    for code in ["Prev", "PlPs", "Next"] { TestPlayer.install(manager, owner, sel, fourcc("hook"), fourcc(code)) }
+    owner
+}
+
+priv fn ready_player(token: u64, panel: i64, expected: str) -> Player needs { Mac, objc.BlockSys, std.sys.Stdio } {
+    let until = now() + 4.0
+    loop {
+        pump_events(0.03)
+        let .Some(p) = live_panel(token) else { assert false; continue }
+        assert Mac.window_number(p.panel) == panel && Mac.visible(p.panel)
+        let .Some(player) = p.player else { assert false; continue }
+        let title = string_value(Mac.value(player.title))
+        if !player.pending && title == expected { return player.clone() }
+        let time = now()
+        if time >= until {
+            std.sys.Stdio.eprintln("Expected $expected, last player title $title, pending=${player.pending}")
+            assert false
+        }
+        // The main thread also answers Apple events. Use the normal polling
+        // interval to recover from a stalled read without repeating any input.
+        if !player.pending && time >= player.due {
+            std.hot.with_box_mut<App, ()>(token) { state => refresh_player(mut state, time) }
+        }
+    }
+}
+
+test "AppKit widgets navigate folders and control a local player" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, Launch, TestPlayer, Bitmap } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        defer finish_test_captures(token)
+        let screen = Mac.at(screens(), 0)
+        let icon = rect(Mac.frame(screen).w / 2.0, 0.0, 48.0, 48.0)
+        let target = Target { application: Mac.current(Mac.class_named(c"NSRunningApplication")), icon, screen }
+        let dir = std.test.TempDir.with_prefix("siphon-widget")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let nested = dir.join("Albums")?
+        std.sys.Fs.make_dir_all(nested)?
+        for name in ["Photo 10.jpg", "Photo 2.jpg", ".secret"] { std.sys.write_text(dir.join(name)?, "")? }
+        for i in 0..11 { std.sys.write_text(dir.join("Albums/Track $i")?, "")? }
+        let url = Launch.file_url(Mac.class_named(c"NSURL"), ns(dir.path()))
+        let number = fixture_folder(token, target, url)
+        let folder = ready_folder(token, number)
+        assert entries(folder, Appearance {}) == ["Albums", "Photo 2.jpg", "Photo 10.jpg"]
+        press_folder(folder, 0)
+        let child = ready_folder(token, number)
+        assert child.trail.len() == 2 && entries(child, Appearance {}) == ["Track $i" for i in 0..child.rows]
+        press_folder(child, -5)
+        let page = ready_folder(token, number)
+        assert page.offset == page.rows && entries(page, Appearance {}) == ["Track $i" for i in page.offset..11]
+        press_folder(page, -4)
+        let first = ready_folder(token, number)
+        assert first.offset == 0
+        press_folder(first, -1)
+        let parent = ready_folder(token, number)
+        assert parent.trail.len() == 1
+        press_folder(parent, -2)
+        let sorted = ready_folder(token, number)
+        assert entries(sorted, Appearance {}) == ["Photo 10.jpg", "Photo 2.jpg", "Albums"]
+        press_folder(sorted, -3)
+        let hidden = ready_folder(token, number)
+        assert entries(hidden, Appearance {}).contains(".secret")
+        press_folder(hidden, -3)
+        assert entries(ready_folder(token, number), Appearance {}).len() == 3
+        // The magnifying Dock may report a neighboring stack at the old
+        // pointer position just as the pointer moves into our panel.
+        let neighbor = Launch.file_url(Mac.class_named(c"NSURL"), ns(nested))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            let old = center(icon)
+            let root = string_value(Mac.path(url) ?? ns(""))
+            state.folder_candidate = root.clone()
+            state.hover = Hover { candidate: -1, attempted: true, last: old, probe: now() }
+            let item = state.system
+            tick_at(mut state, old, now(), false) { _ => .Some(.Folder(neighbor, item, screen)) }
+            assert state.folder_candidate == root && state.hover.candidate == -1
+            assert state.folder is .Some(same) && Mac.window_number(same.panel) == number
+        }
+        // A tap can open the native stack entirely between two timer ticks.
+        // At the same point in the gap an ordinary crossing must stay open.
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            let .Some(live) = state.folder else { assert false; return }
+            let point = center(live.gap)
+            assert inside(point, live.gap) && !inside(point, Mac.frame(live.panel))
+            let time = now()
+            tick_at(mut state, point, time, false) { _ => .None }
+            assert state.folder.is_some()
+            tick_at(mut state, point, time + 0.05, false) { _ => .Some(.OpenStack) }
+            assert state.folder.is_none()
+        }
+        let missing = Launch.file_url(Mac.class_named(c"NSURL"), ns(dir.join("Missing")?))
+        let unavailable = fixture_folder(token, target, missing)
+        assert ready_folder(token, unavailable).listing.is_none()
+        let empty = dir.join("Empty")?
+        std.sys.Fs.make_dir_all(empty)?
+        let empty_url = Launch.file_url(Mac.class_named(c"NSURL"), ns(empty))
+        let _ = fixture_folder(token, target, url)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            expire_folder(mut state, now() + 5.0)
+            assert state.folder is .Some(f) && f.job.is_some() && f.slow && f.listing.is_none()
+        }
+        let empty_panel = fixture_folder(token, target, empty_url)
+        assert entries(ready_folder(token, empty_panel), Appearance {}).is_empty()
+        let fd = std.sys.Fs.open(empty, .Read)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        defer { std.sys.set_file_mode(fd, 0o700) ?? () }
+        std.sys.set_file_mode(fd, 0)?
+        assert (try std.sys.Fs.list(empty)).is_err()
+        let denied = fixture_folder(token, target, empty_url)
+        let rejected = ready_folder(token, denied)
+        assert rejected.listing.is_none() && rejected.denied
+        std.sys.set_file_mode(fd, 0o700)?
+        assert std.sys.Fs.list(empty)?.is_empty()
+        let ordinary = Window { element: .None, id: 0, title: ns("After denial"), frame: EMPTY, status: .Open, active: false, spot: NOWHERE }
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            dismiss(mut state)
+            open_preview(mut state, target, [ordinary.clone()])
+        }
+        let .Some(recovered) = live_panel(token) else { assert false; return }
+        assert Mac.visible(recovered.panel) && tile_at(recovered, center(tile_screen_rect(recovered, 0))) == .Some(0)
+        live_passed("folder navigation")
+        let owner = install_player()
+        let .Some(g) = dock_layout(icon, Mac.frame(screen), Mac.visible_frame(screen), 0.0, 1, Appearance {}, true) else { assert false; return }
+        let window = Window { element: .None, id: 0, title: ns("Fixture window"), frame: EMPTY, status: .Open, active: false, spot: NOWHERE }
+        std.hot.with_box_mut<App, ()>(token) { state => dismiss(mut state) }
+        let preview = present(delegate, target, [move window], g)
+        let panel = Mac.window_number(preview.panel)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            state.preview = .Some(preview.clone())
+            refresh_player(mut state, now())
+        }
+        let playing = ready_player(token, panel, "Sunset")
+        std.sys.Stdio.eprintln("Initial fixture playback: ${string_value(Mac.value(playing.title))}")
+        assert Mac.equal(Mac.value(playing.title), ns("Sunset")) && Mac.equal(Mac.value(playing.artist), ns("Siphon fixture"))
+        let .Some(art) = Mac.get_image(playing.cover) else { assert false; return }
+        assert Mac.image_size(art).x == 144.0
+        assert Mac.read_label(playing.toggle) is .Some(pause) && Mac.equal(pause, ns("Pause"))
+        Mac.click(playing.toggle, 0)
+        let paused = ready_player(token, panel, "Sunset")
+        assert Mac.read_label(paused.toggle) is .Some(play) && Mac.equal(play, ns("Play"))
+        Mac.click(paused.next, 0)
+        let next = ready_player(token, panel, "No artwork")
+        assert Mac.equal(Mac.value(next.title), ns("No artwork"))
+        assert Mac.get_image(next.cover) != .Some(art)
+        Mac.click(next.previous, 0)
+        let previous = ready_player(token, panel, "Sunset")
+        assert Mac.equal(Mac.value(previous.title), ns("Sunset"))
+        assert Mac.get_image(previous.cover) == .Some(art)
+        let mode = Mac.sel(c"fixtureMode")
+        for value in ["radio", "changing", "kPSF", "kPSR", "kPSS"] {
+            Mac.associate(owner, mode, ns(value), 1)
+            std.hot.with_box_mut<App, ()>(token) { state => request_player(mut state, .Poll) }
+            let expected = if value == "radio" || value == "changing" { "Paused" } else if value == "kPSS" { "Nothing playing" } else { "Sunset" }
+            let refreshed = ready_player(token, panel, expected)
+            assert !Mac.is_hidden(refreshed.toggle)
+            if value == "radio" || value == "changing" {
+                assert Mac.equal(Mac.value(refreshed.title), ns("Paused"))
+                assert Mac.get_image(refreshed.cover) != .Some(art)
+            } else if value == "kPSS" {
+                assert Mac.is_hidden(refreshed.next) && Mac.equal(Mac.value(refreshed.title), ns("Nothing playing"))
+            } else {
+                assert Mac.read_label(refreshed.toggle) is .Some(label) && Mac.equal(label, ns("Pause"))
+            }
+        }
+        Mac.associate(owner, mode, ns(""), 1)
+        // Refill while the new result is still in flight.
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            request_player(mut state, .Poll)
+            let .Some(current) = std.mem.take(mut state.preview) else { assert false; return }
+            state.generation += 1
+            state.preview = .Some(update_panel(delegate, move current, target, [ordinary.clone()], g, 0.0))
+        }
+        let view = ready_player(token, panel, "Sunset")
+        assert view.strip == previous.strip && Mac.equal(Mac.value(view.title), ns("Sunset"))
+        let address = Mac.address(descriptor(), Mac.pid(target.application))
+        assert read_player(address, .Poll, view.job, -1744) is .Connect
+        assert read_player(address, .Poll, view.job, -1743) is .Denied
+        assert read_player(address, .Poll, view.job, -600) is .Unavailable
+        display_player(mut view, .Unavailable, .None)
+        assert !Mac.is_hidden(view.toggle) && Mac.equal(Mac.value(view.title), ns("Sunset"))
+        for status in [Playback.Connect, .Denied, .Unavailable] {
+            display_player(mut view, status, .None)
+            assert Mac.is_hidden(view.toggle) && Mac.get_image(view.cover).is_none()
+            let .Some(live) = live_panel(token) else { assert false; return }
+            assert Mac.window_number(live.panel) == panel && tile_at(live, center(tile_rect(g, 0))) == .Some(0)
+        }
+        live_passed("media playback")
+    } }
+}
+
+// The harness pins a disposable stack. Never enumerate an arbitrary personal
+// folder just because it is already in the Dock.
+priv fn cross_folder(token: u64, list: Obj, edge: Edge, screen: Rect, app_icon: Obj, app_point: Point, mode: str)
+        needs { std.sys.Host, Mac, Pointer } {
+    let .Some(path) = std.sys.Env.var("SIPHON_DOCK_FOLDER") else { return }
+    let .Some(items) = ax(list, "AXChildren") else { assert false; return }
+    let system = std.hot.with_box<App, Obj>(token) { state => state.system }
+    for i in 0..Mac.count(items) {
+        let item = Mac.at(items, i)
+        if !attr_is(item, "AXSubrole", "AXFolderDockItem") { continue }
+        let .Some(url) = ax(item, "AXURL") else { continue }
+        if !Mac.kind(url, Mac.class_named(c"NSURL")) || !Mac.equal(Mac.path(url) ?? ns(""), ns(path)) { continue }
+        if dock_flag("autohide") { reveal_dock_icon(edge, screen, item) }
+        // The prior app can still be magnified as the pointer leaves it.
+        // Its expansion displaces a stack near the end of the Dock by several
+        // icon widths. Start from a settled frame, then confirm the hit URL.
+        if magnification() > 0.0 {
+            wait_for_dock(item, "settle before folder hover") { frame => dock_shown(edge, screen, frame) }
+        }
+        std.sys.Stdio.eprintln("Approaching fixture folder on ${std.text.show(edge)} at ${std.text.show(bounds(item))}")
+        hover_dock_icon(edge, screen, item, center(bounds(item)))
+        assert dock_target(system, mouse()) is .Some(.Folder(hit, _, _)) && Mac.equal(hit, url)
+        let until = now() + 2.0
+        let panel: i64 = 0
+        while now() < until && panel == 0 {
+            pump(0.05)
+            panel = std.hot.with_box<App, i64>(token) { s =>
+                if s.folder is .Some(f) && f.job.is_none() { Mac.window_number(f.panel) } else { 0 }
+            }
+        }
+        assert panel > 0
+        let folder = ready_folder(token, panel)
+        let style = std.hot.with_box<App, Appearance>(token) { s => s.style }
+        assert Mac.equal(folder.trail[0], url) && entries(folder, style).contains("Siphon fixture")
+        let frame = Mac.frame(folder.panel)
+        std.sys.Stdio.eprintln("Folder edge=${std.text.show(folder.bounds.edge)} panel=${std.text.show(frame)} return point=${std.text.show(app_point)}")
+        assert folder.bounds.edge == edge && !inside(app_point, flip(frame, screen_top()))
+        move_pointer(center(flip(frame, screen_top())), 0.2)
+        assert inside(mouse(), frame)
+        let held = ready_folder(token, panel)
+        assert Mac.frame(held.panel) == frame
+        let .Some(expected) = ax(app_icon, "AXURL") else { assert false; return }
+        // Auto-hide holds the magnified stack open, displacing the app.
+        // Reuse the point already proven to reveal this app before the switch.
+        hover_dock_icon(edge, screen, app_icon, app_point)
+        assert dock_target(system, mouse()) is .Some(.AppIcon(target)) && Mac.bundle_url(target.application) is .Some(bundle) && Mac.equal(bundle, expected)
+        let switched = now() + 2.0
+        while live_panel(token).is_none() && now() < switched { pump(0.05) }
+        let .Some(preview) = live_panel(token) else { assert false; return }
+        assert Mac.bundle_url(preview.application) is .Some(actual) && Mac.equal(actual, expected)
+        assert std.hot.with_box<App, bool>(token) { s => s.folder.is_none() }
+        move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 0.05)
+        let away = now() + 1.5
+        while live_panel(token).is_some() && now() < away { pump(0.05) }
+        assert live_panel(token).is_none()
+        if dock_flag("autohide") { wait_for_dock(item, "hide") { r => !inside(center(r), screen) } }
+        live_passed("Dock folder, $mode timing")
+        return
+    }
+    std.sys.Stdio.eprintln("The fixture folder was absent from the Dock Accessibility list")
+    assert false
+}

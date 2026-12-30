@@ -5,6 +5,24 @@ Package {
     deps: [Dep { name: "objc", allow_ffi: true }, Dep { name: "fuzzy", source: .Blood }]
     ffi: Ffi {
         symbols: [
+            "clickCount", "setAccessibilityElement:", "domain",
+            "code", "pathExtension",
+
+            "cancel", "isCancelled", "operationCount",
+            "URLByResolvingSymlinksInPath", "CGImageSourceCreateWithData", "CGImageSourceCreateThumbnailAtIndex",
+
+            "siphon_test_player", "setEventHandler:andSelector:forEventClass:andEventID:", "descriptorForKeyword:",
+            "int32Value", "typeCodeValue", "descriptorWithString:", "descriptorWithDescriptorType:data:",
+
+            "isFileURL", "lastPathComponent", "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:",
+            "getResourceValue:forKey:error:", "sortDescriptorWithKey:ascending:selector:", "sortedArrayUsingDescriptors:",
+            "descriptorWithProcessIdentifier:", "aeDesc", "AEDeterminePermissionToAutomateTarget",
+            "descriptorWithTypeCode:", "descriptorWithEnumCode:", "descriptorWithInt32:",
+            "recordDescriptor", "nullDescriptor", "setDescriptor:forKeyword:",
+            "coerceToDescriptorType:", "appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:", "setParamDescriptor:forKeyword:",
+            "sendEventWithOptions:timeout:error:", "data",
+            "localizedStandardCompare:",
+
             "lineBreakMode", "font", "pointSize", "accessibilityLabel",
             "addItemWithTitle:", "iconForFile:", "initWithSize:", "lockFocus", "unlockFocus",
             "colorWithSRGBRed:green:blue:alpha:", "initWithStartingColor:endingColor:",
@@ -114,7 +132,7 @@ Package {
         ]
         macos: Link {
             frameworks: ["AppKit", "ApplicationServices", "ScreenCaptureKit", "CoreGraphics",
-                         "CoreFoundation", "Foundation", "ServiceManagement", "CoreMedia", "VideoToolbox"]
+                         "CoreFoundation", "Foundation", "ServiceManagement", "CoreMedia", "VideoToolbox", "ImageIO"]
         }
     }
 }
