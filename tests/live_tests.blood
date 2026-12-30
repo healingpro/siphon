@@ -536,6 +536,44 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     false
 }
 
+// The target can stop answering after focus and identity were established.
+// Freeze only the fixture, immediately after its matching ID was read.
+priv layer FreezeBeforeRaise(pid: i32, expected: u32): Ax needs { Mac, Private, Mover } {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
+        Mac.attribute(element, name, mut raw)
+    }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        let fp = symbol(c"_AXUIElementGetWindow")
+        if fp == 0 { return -25208 }
+        let error = Private.read_id(fp, element, mut result)
+        if error == 0 && result == expected { send_signal(pid, SIGSTOP) }
+        error
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 { Mac.timeout(element, seconds) }
+    fn clock() -> f64 { now() }
+}
+
+priv fn recovered_raise(token: u64, pid: i32, id: u32, began: f64) -> bool needs { std.sys.Stdio, Mac, Private, Mover, Ax } {
+    let elapsed = now() - began
+    let owner = Mac.later(Mac.ax_app(pid))
+    let paused = std.hot.with_box<App, bool>(token) { state =>
+        state.jump is .Some(j) && j.id == id && j.pause > began && j.step == .Resign
+    }
+    let raw: u64 = 0
+    let frozen = Mac.timeout(owner, 0.05) == 0 && Mac.attribute(owner, ns("AXHidden"), mut raw) == AX_CANNOT_COMPLETE
+    if raw != 0 { Mac.cf_release(raw) }
+    send_signal(pid, SIGCONT)
+    let until = now() + 2.5
+    while now() < until && (std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }) {
+        pump(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+    }
+    let arrived = std.hot.with_box<App, bool>(token) { state => state.jump.is_none() && state.jump_end == .Arrived }
+    let same = focused_window(owner) is .Some(current) && window_id(current) == id && front_pid() == pid
+    std.sys.Stdio.eprintln("Freeze before raise: window=$id frozen=$frozen paused=$paused elapsed=${(elapsed * 1000.0).round()} ms arrived=$arrived same=$same")
+    frozen && paused && elapsed <= 0.4 && arrived && same
+}
+
 priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private, Ax } {
     let slowest = 0.0
     let until = now() + seconds
@@ -796,6 +834,18 @@ priv fn check_frozen_current_space(h: FrozenHover, mut failed: Vec<str>)
     }
 }
 
+priv struct HoverPeak { seconds: f64 = 0.0, phase: str = "", pending: bool = false }
+
+priv fn hover_pending(token: u64) -> bool {
+    std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }
+}
+
+priv fn record_hover(mut peak: HoverPeak, token: u64, phase: str, seconds: f64) {
+    if seconds > peak.seconds {
+        peak = HoverPeak { seconds, phase: phase.clone(), pending: hover_pending(token) }
+    }
+}
+
 priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     needs { std.sys.Stdio, Mac, Private, Ax, Mover, Pointer, objc.BlockSys } {
     let token = h.token
@@ -804,7 +854,9 @@ priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     let icon_pt = center(target.icon)
     freeze_at_icon(h, false)
     defer send_signal(pid, SIGCONT)
-    let slowest = step_icon(token, target, icon_pt)
+    let peak = HoverPeak {}
+    record_hover(mut peak, token, "panel-open", step_icon(token, target, icon_pt))
+    let started_a = hover_pending(token)
     let initial = live_panel(token)
     let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
     if initial is .Some(p) {
@@ -813,31 +865,39 @@ priv fn check_frozen_expiry(h: FrozenHover, mut failed: Vec<str>)
     let stop_until = now() + 3.1
     while now() < stop_until {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_live(token))
+        record_hover(mut peak, token, "panel-retry", step_live(token))
     }
+    let expired_a = !hover_pending(token)
     send_signal(pid, SIGCONT)
     let quiet_until = now() + 0.7
     while now() < quiet_until {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_live(token))
+        record_hover(mut peak, token, "panel-thawed", step_live(token))
     }
     let after_a = live_panel(token)
-    let stopped_a = if after_a is .Some(p) { p.tiles.len() == 1 && Mac.window_number(p.panel) == panel_id } else { false }
+    let stopped_a = if after_a is .Some(p) && p.tiles.len() == 1 {
+        started_a && expired_a && panel_id != 0 && Mac.window_number(p.panel) == panel_id
+            && Mac.equal(p.tiles[0].title, ns("siphon far"))
+    } else { false }
 
     freeze_at_icon(h, true)
-    slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+    record_hover(mut peak, token, "empty-open", step_icon(token, target, icon_pt))
+    let started_b = hover_pending(token) && live_panel(token).is_none()
     let stop_until_b = now() + 3.1
     while now() < stop_until_b {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        record_hover(mut peak, token, "empty-retry", step_icon(token, target, icon_pt))
     }
+    let expired_b = !hover_pending(token)
     send_signal(pid, SIGCONT)
     let quiet_until_b = now() + 0.7
     while now() < quiet_until_b {
         pump(0.05)
-        slowest = std.f64.max(slowest, step_icon(token, target, icon_pt))
+        record_hover(mut peak, token, "empty-thawed", step_icon(token, target, icon_pt))
     }
-    let stopped_b = live_panel(token).is_none()
+    let stopped_b = started_b && expired_b && live_panel(token).is_none()
+    let slowest = peak.seconds
+    std.sys.Stdio.eprintln("Frozen hover peak phase=${peak.phase} pending=${peak.pending} panel_started=$started_a panel_expired=$expired_a empty_started=$started_b empty_expired=$expired_b")
     std.sys.Stdio.eprintln("Frozen hover throughout: panel_stopped=$stopped_a empty_stopped=$stopped_b slowest=${(slowest * 1000.0).round()} ms")
     if !stopped_a || !stopped_b || slowest > 0.4 {
         failed.push("frozen hover that never recovers")
@@ -1065,6 +1125,18 @@ test "live Dock previews switch Spaces" {
                 std.sys.Stdio.eprintln("Expected $title first: newest=$newest, listed ${std.text.show(seen)}")
             }
         }
+        let fixture_pid = Mac.pid(application)
+        let owner = Mac.later(Mac.ax_app(fixture_pid))
+        let id = if focused_window(owner) is .Some(focused) { window_id(focused) } else { 0 }
+        if id != 0 && front_pid() == fixture_pid {
+            std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, id) }
+            defer send_signal(fixture_pid, SIGCONT)
+            let began = now()
+            provide { FreezeBeforeRaise(fixture_pid, id) } {
+                std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+            }
+            if !recovered_raise(token, fixture_pid, id, began) { failed.push("freeze between focus and raise") }
+        } else { failed.push("missing focus before raise") }
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
         pump(0.15)
         if !click_frozen(token, target, "siphon near", .AtFocus, 0.6) { failed.push("click an app that freezes on focus") }

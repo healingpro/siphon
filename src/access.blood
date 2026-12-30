@@ -175,20 +175,41 @@ priv fn dock_target(system: Obj, p: Point) -> Option<DockHit> needs { Mac } {
 
 priv fn flag(value: bool) -> Obj needs { Mac } { Mac.flag(Mac.class_named(c"NSNumber"), value) }
 
-// macOS can refuse an activation request from an app that wasn't clicked, so ask
-// through Accessibility during a drag.
-priv fn raise_window(application: Obj, element: Obj, dragging: bool) needs { Mac } {
-    if ax(element, "AXMinimized") is .Some(value) && Mac.boolean(value) {
-        let _ = Mac.set_attribute(element, ns("AXMinimized"), flag(false))
+// A target can stop responding between a successful focus lookup and the
+// first window message. Share one budget across the read and all writes.
+priv const RAISE_BUDGET: f64 = 0.15
+
+priv fn set_raise_timeout(element: Obj, deadline: f64) -> bool needs { Mac } {
+    let remaining = deadline - now()
+    remaining > 0.005 && Mac.timeout(element, remaining.to_f32()) == 0
+}
+
+priv fn raise_before(application: Obj, element: Obj, dragging: bool, deadline: f64) -> bool needs { Mac } {
+    if !set_raise_timeout(element, deadline) { return false }
+    defer { let _ = Mac.timeout(element, 0.0) }
+    let raw: u64 = 0
+    let error = Mac.attribute(element, ns("AXMinimized"), mut raw)
+    defer { if raw != 0 { Mac.cf_release(raw) } }
+    if error == AX_CANNOT_COMPLETE { return false }
+    if error == 0 && raw != 0 && Mac.boolean(Obj { raw }) {
+        if !set_raise_timeout(element, deadline) { return false }
+        if Mac.set_attribute(element, ns("AXMinimized"), flag(false)) == AX_CANNOT_COMPLETE { return false }
     }
     let _ = Mac.unhide(application)
-    let _ = Mac.set_attribute(element, ns("AXMain"), flag(true))
+    if !set_raise_timeout(element, deadline) { return false }
+    if Mac.set_attribute(element, ns("AXMain"), flag(true)) == AX_CANNOT_COMPLETE { return false }
+    // macOS can refuse activation from an app that wasn't clicked during a drag.
     if dragging {
         let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
-        let _ = Mac.timeout(owner, 0.25)
-        let _ = Mac.set_attribute(owner, ns("AXFrontmost"), flag(true))
+        if !set_raise_timeout(owner, deadline) { return false }
+        if Mac.set_attribute(owner, ns("AXFrontmost"), flag(true)) == AX_CANNOT_COMPLETE { return false }
     } else { let _ = Mac.activate_app(application, 0) }
-    let _ = Mac.perform(element, ns("AXRaise"))
+    if !set_raise_timeout(element, deadline) { return false }
+    Mac.perform(element, ns("AXRaise")) != AX_CANNOT_COMPLETE
+}
+
+priv fn raise_window(application: Obj, element: Obj, dragging: bool) needs { Mac } {
+    let _ = raise_before(application, element, dragging, now() + RAISE_BUDGET)
 }
 
 priv fn defaults() -> Obj needs { Mac } { Mac.defaults(Mac.class_named(c"NSUserDefaults")) }
