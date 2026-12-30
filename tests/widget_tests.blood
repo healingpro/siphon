@@ -236,6 +236,19 @@ test "AppKit widgets navigate folders and control a local player" {
         assert entries(hidden, Appearance {}).contains(".secret")
         press_folder(hidden, -3)
         assert entries(ready_folder(token, number), Appearance {}).len() == 3
+        // The magnifying Dock may report a neighboring stack at the old
+        // pointer position just as the pointer moves into our panel.
+        let neighbor = Launch.file_url(Mac.class_named(c"NSURL"), ns(nested))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            let old = center(icon)
+            let root = string_value(Mac.path(url) ?? ns(""))
+            state.folder_candidate = root.clone()
+            state.hover = Hover { candidate: -1, attempted: true, last: old, probe: now() }
+            let item = state.system
+            tick_at(mut state, old, now(), false) { _ => .Some(.Folder(neighbor, item, screen)) }
+            assert state.folder_candidate == root && state.hover.candidate == -1
+            assert state.folder is .Some(same) && Mac.window_number(same.panel) == number
+        }
         // A tap can open the native stack entirely between two timer ticks.
         // At the same point in the gap an ordinary crossing must stay open.
         std.hot.with_box_mut<App, ()>(token) { state =>

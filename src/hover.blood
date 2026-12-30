@@ -367,6 +367,7 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
     } else { false }
     let idle = (state.hover.candidate == displayed || state.hover.attempted) && !pending_due
     if idle && state.folder.is_none() && p == state.hover.last && time - state.hover.probe < 0.5 { return }
+    let stationary = p == state.hover.last && state.hover.probe >= 0.0 && state.hover.candidate == displayed
     state.hover.last = p
     state.hover.probe = time
     let hit = probe(p)
@@ -376,6 +377,12 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
         if displayed != 0 || state.pending.is_some() { dismiss(mut state) }
         state.hover = Hover {}
         return
+    }
+    if state.folder is .Some(folder) {
+        // As magnification collapses, AX can return the neighboring stack at
+        // the last point on this icon. Only pointer movement can switch it.
+        if stationary && inside(p, folder.icon) && hit is .Some(.Folder(_, _, _)) { return }
+        if live && inside(mouse(), Mac.frame(folder.panel)) { return }
     }
     if hit.is_none() && inside(p, gap) {
         state.hover.candidate = displayed
