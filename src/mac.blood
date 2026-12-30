@@ -59,6 +59,19 @@ priv extern service Mac {
     @objc("window") fn event_window(obj: Obj) -> Option<Obj>
     @objc("type") fn event_type(obj: Obj) -> u64
     @objc("timestamp") fn event_time(obj: Obj) -> f64
+    @objc("locationInWindow") fn event_location(obj: Obj) -> Point
+    @objc("buttonNumber") fn button_number(obj: Obj) -> i64
+    @objc("phase") fn event_phase(obj: Obj) -> u64
+    @objc("hasPreciseScrollingDeltas") fn precise(obj: Obj) -> bool
+    @objc("isDirectionInvertedFromDevice") fn natural(obj: Obj) -> bool
+    @objc("scrollingDeltaX") fn scroll_x(obj: Obj) -> f64
+    @objc("scrollingDeltaY") fn scroll_y(obj: Obj) -> f64
+    @objc("nextResponder") fn next_responder(obj: Obj) -> Option<Obj>
+    @objc("scrollWheel:") fn scroll_wheel(obj: Obj, event: Obj)
+    @objc("pasteboardWithName:") fn pasteboard(obj: Obj, name: Obj) -> Obj
+    @objc("changeCount") fn changes(obj: Obj) -> i64
+    @objc("availableTypeFromArray:") fn available_type(obj: Obj, kinds: Obj) -> Option<Obj>
+    fn beep() = "NSBeep"
     @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(obj: Obj, delay: f64, target: Obj, sel: u64, info: u64, repeats: bool) -> Obj
     @objc("addTimer:forMode:") fn add_timer(obj: Obj, timer: Obj, mode: Obj)
     @c_symbol("siphon_handle") fn handler() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
@@ -73,6 +86,9 @@ priv extern service Mac {
     fn attribute(element: Obj, name: Obj, mut result: u64) -> i32 = "AXUIElementCopyAttributeValue"
     fn ax_value(value: Obj, kind: u32, mut result: Point) -> bool = "AXValueGetValue"
     fn set_attribute(element: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue"
+    fn settable(element: Obj, name: Obj, mut result: bool) -> i32 = "AXUIElementIsAttributeSettable"
+    fn make_value(kind: u32, mut value: Point) -> Obj = "AXValueCreate"
+    @objc("dataWithBytes:length:") fn data(obj: Obj, bytes: [u8]) -> Obj
     fn perform(element: Obj, action: Obj) -> i32 = "AXUIElementPerformAction"
     fn cf_release(value: u64) = "CFRelease"
     fn cf_retain(value: u64) -> u64 = "CFRetain"
@@ -232,6 +248,13 @@ priv extern service Mac {
     @objc("hitTest:") fn hit_test(obj: Obj, move point: Point) -> Option<Obj>
     @objc("performClick:") fn click(obj: Obj, sender: u64)
     @c_symbol("siphon_flipped") fn flipped() -> std.ffi.CFn<fn(Obj, u64) -> bool>
+    @c_symbol("siphon_context_menu") fn menu_handler() -> std.ffi.CFn<fn(Obj, u64, Obj) -> u64>
+    @c_symbol("siphon_middle_click") fn middle_handler() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @c_symbol("siphon_scroll") fn scroll_handler() -> std.ffi.CFn<fn(Obj, u64, Obj) -> ()>
+    @objc("configurationWithPointSize:weight:") fn symbol_size(obj: Obj, size: f64, weight: f64) -> Obj
+    @objc("imageWithSymbolConfiguration:") fn with_symbol(obj: Obj, config: Obj) -> Option<Obj>
+    @objc("setContentTintColor:") fn content_tint(obj: Obj, color: Obj)
+    @objc("setAllowsToolTipsWhenApplicationIsInactive:") fn inactive_tooltips(obj: Obj, value: bool)
 
     @objc("iconForFile:") fn file_icon(obj: Obj, path: Obj) -> Obj
     @objc("initWithSize:") fn init_size(obj: Obj, move size: Point) -> Obj

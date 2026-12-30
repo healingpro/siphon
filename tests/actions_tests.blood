@@ -1,0 +1,299 @@
+namespace siphon
+
+test "swipes toward the Dock minimize and away from it maximize" {
+    assert swipe_command(.Bottom, 0.0, 60.0) == .Some(.Minimize)
+    assert swipe_command(.Bottom, 0.0, -60.0) == .Some(.Maximize)
+    assert swipe_command(.Left, -60.0, 0.0) == .Some(.Minimize)
+    assert swipe_command(.Left, 60.0, 0.0) == .Some(.Maximize)
+    assert swipe_command(.Right, 60.0, 0.0) == .Some(.Minimize)
+    assert swipe_command(.Right, -60.0, 0.0) == .Some(.Maximize)
+}
+
+test "short, diagonal and cross-axis swipes do nothing" {
+    assert swipe_command(.Bottom, 0.0, 49.0).is_none()
+    assert swipe_command(.Bottom, 40.0, 60.0).is_none()
+    assert swipe_command(.Bottom, 90.0, 0.0).is_none()
+    assert swipe_command(.Left, 0.0, 90.0).is_none()
+    assert swipe_command(.Right, -60.0, 45.0).is_none()
+}
+
+test "windows belong to the display they overlap most" {
+    let window = rect(900.0, 0.0, 400.0, 100.0)
+    assert overlap(window, rect(0.0, 0.0, 1000.0, 800.0)) == 10000.0
+    assert overlap(window, rect(1000.0, 0.0, 1000.0, 800.0)) == 30000.0
+    assert overlap(window, rect(0.0, 100.0, 1000.0, 800.0)) == 0.0
+    assert overlap(window, rect(1300.0, 0.0, 100.0, 100.0)) == 0.0
+}
+
+test "controls follow the window state and what it supports" {
+    let open = choices(false, false)
+    assert [c.command for c in open] == [Command.Close, Command.Minimize, Command.Maximize, Command.FullScreen]
+    assert choices(true, false)[1].command == .Restore
+    assert choices(false, true)[3].title == "Exit Full Screen"
+    let fixed = Abilities { maximize: false, full: false }
+    assert allows(fixed, .Close) && allows(fixed, .Minimize) && !allows(fixed, .Maximize) && !allows(fixed, .FullScreen)
+    assert allows(Abilities { minimize: false }, .Restore)
+}
+
+priv extern service Document {
+    @objc("initWithWindow:") fn init_controller(obj: Obj, window: Obj) -> Obj
+    @objc("addWindowController:") fn add_controller(obj: Obj, controller: Obj)
+    @objc("updateChangeCount:") fn change(obj: Obj, kind: u64)
+    @objc("attachedSheet") fn sheet_of(window: Obj) -> Option<Obj>
+    @objc("endSheet:") fn end_sheet(window: Obj, sheet: Obj)
+    @objc("declareTypes:owner:") fn declare(board: Obj, kinds: Obj, owner: u64) -> i64
+}
+
+// Use a private pasteboard so a real drag can't interfere.
+priv fn check_drags() needs { Mac, Document } {
+    let board = Mac.pasteboard(Mac.class_named(c"NSPasteboard"), ns("siphon drag test"))
+    let array = Mac.class_named(c"NSArray")
+    let file = Mac.array_of(array, ns("public.file-url"))
+    let _ = Document.declare(board, file, 0)
+    // A finished file drag stays on the pasteboard and must not look like a new one.
+    let drag = Drag {}
+    track_drag(mut drag, board, false, 10.0)
+    track_drag(mut drag, board, true, 10.05)
+    assert !drag.active
+    let _ = Document.declare(board, file, 0)
+    track_drag(mut drag, board, true, 10.1)
+    assert drag.active
+    track_drag(mut drag, board, false, 10.15)
+    assert !drag.active
+    let _ = Document.declare(board, file, 0) // A whole drag that no tick saw.
+    track_drag(mut drag, board, false, 11.2)
+    track_drag(mut drag, board, true, 11.25)
+    assert !drag.active
+    let _ = Document.declare(board, Mac.array_of(array, ns("public.utf8-plain-text")), 0)
+    track_drag(mut drag, board, true, 11.3)
+    assert !drag.active
+}
+
+@derive(Copy)
+priv struct ActionFixture { token: u64, target: Target }
+
+priv fn show_actions(f: ActionFixture) needs { Mac, Private, Ax, objc.BlockSys } {
+    std.hot.with_box_mut<App, ()>(f.token) { state =>
+        dismiss(mut state)
+        show_preview(mut state, f.target)
+    }
+    finish_scan(f.token, f.target)
+}
+
+// A stalled first scan can run out of time before it reads any window, and then no
+// panel opens. siphon's timer continues that scan. These tests have no timer.
+priv fn finish_scan(token: u64, target: Target) needs { Mac, Private, Ax, objc.BlockSys } {
+    let until = now() + 3.0
+    while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) && now() < until {
+        pump_events(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            continue_preview(mut state, center(target.icon), false) { _ => .Some(target) }
+        }
+    }
+}
+
+// List every window, however many scans that takes. Fail rather than return a partial
+// list, which would make open windows look closed.
+priv fn all_windows(application: Obj, minimized: bool, here_only: bool) -> Vec<Window> needs { Mac, Private, Ax } {
+    let scan = Scan {}
+    let until = now() + 5.0
+    let listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
+    while !listed.complete && now() < until {
+        listed = scan_windows(mut scan, application, [], minimized, here_only, 0.2)
+    }
+    release_scan(move scan)
+    assert listed.complete
+    listed.windows
+}
+
+priv fn window_tile(f: ActionFixture, window: Obj) -> Option<Tile> needs { Mac } {
+    let .Some(preview) = live_panel(f.token) else { return .None }
+    let id = Mac.window_number(window).to_u32()
+    let .Some(i) = preview.tiles.find_index({ tile => tile.id == id }) else { return .None }
+    .Some(preview.tiles[i].clone())
+}
+
+priv fn press_control(f: ActionFixture, window: Obj, index: u64) needs { Mac } {
+    let .Some(tile) = window_tile(f, window) else {
+        assert false
+        return
+    }
+    let .Some(bar) = tile.controls else {
+        assert false
+        return
+    }
+    Mac.click(Mac.at(Mac.subviews(bar), index), 0)
+}
+
+priv fn sender(f: ActionFixture, window: Obj) -> u64 needs { Mac } {
+    let .Some(tile) = window_tile(f, window) else {
+        assert false
+        return 0
+    }
+    tile.button.raw
+}
+
+// AppKit can round a frame by a point when a window leaves the Dock.
+priv fn close_to(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() <= 2.0 && (a.y - b.y).abs() <= 2.0 && (a.w - b.w).abs() <= 2.0 && (a.h - b.h).abs() <= 2.0
+}
+
+priv fn fills(window: Obj, screen: Obj) -> bool needs { Mac } { close_to(Mac.frame(window), Mac.visible_frame(screen)) }
+
+// Keep the pointer over a tile while the panel looks for the result.
+priv fn follow_up(f: ActionFixture, seconds: f64) needs { Mac, Private, Ax, objc.BlockSys } {
+    let until = now() + seconds
+    while now() < until {
+        pump_events(0.05)
+        std.hot.with_box_mut<App, ()>(f.token) { state =>
+            let .Some(preview) = state.preview else { return }
+            let p = center(Mac.frame(preview.panel))
+            let target = f.target
+            tick_at(mut state, p, now(), false) { _ => .Some(target) }
+        }
+    }
+}
+
+@timeout(ms: 60000)
+test "AppKit actions reach the intended window" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Document, objc.BlockSys } {
+        if std.sys.Env.var("SIPHON_GUI") != .Some("first") { std.test.skip("run make test") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 0)
+        Mac.finish_launching(app())
+        clear_appearance()
+        check_drags()
+        for pref in [minimized_key(), space_key()] { Mac.remove_key(defaults(), pref) }
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        let screen = Mac.at(screens(), 0)
+        let frame = Mac.frame(screen)
+        let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+        let f = ActionFixture {
+            token, target: Target { application: me, icon: rect(frame.x + frame.w / 2.0, frame.y, 48.0, 48.0), screen }
+        }
+        // The same title and frame leave only the window identity to tell them apart.
+        let twins = [test_window("Twin", 420.0, false), test_window("Twin", 420.0, false), test_window("Twin", 420.0, false)]
+        let fixed = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move rect(60.0, 200.0, 320.0, 200.0), 3, 2, false)
+        Mac.release_on_close(fixed, false)
+        Mac.title(fixed, ns("Fixed"))
+        for window in twins { Mac.show(window) }
+        Mac.show(fixed)
+        pump_events(0.5)
+
+        show_actions(f)
+        assert window_tile(f, fixed).is_some()
+        if window_tile(f, fixed) is .Some(tile) {
+            assert abilities(tile) == Abilities { minimize: false, maximize: false, full: false }
+            show_controls(tile, true)
+            if tile.controls is .Some(bar) {
+                assert !Mac.is_hidden(bar)
+                let enabled = [Mac.is_enabled(Mac.at(Mac.subviews(bar), i)) for i in 0u64..4]
+                assert enabled == [true, false, false, false]
+            }
+            let menu = tile_menu(delegate, tile)
+            assert Mac.count_items(menu) == 4 // Close, separator and both bulk actions
+        }
+        if window_tile(f, twins[0]) is .Some(tile) { assert abilities(tile) == Abilities {} }
+
+        press_control(f, twins[1], 0)
+        follow_up(f, 0.8)
+        assert Mac.visible(twins[0]) && !Mac.visible(twins[1]) && Mac.visible(twins[2])
+        // The panel belongs to this process too, so it can appear as an extra tile.
+        assert window_tile(f, twins[1]).is_none()
+        for window in [twins[0], twins[2], fixed] { assert window_tile(f, window).is_some() }
+
+        if !stage_manager() {
+            press_control(f, twins[2], 1)
+            follow_up(f, 1.5)
+            assert Mac.is_minimized(twins[2]) && !Mac.is_minimized(twins[0])
+            let .Some(small) = window_tile(f, twins[2]) else {
+                assert false
+                return
+            }
+            assert small.status == .Minimized
+            press_control(f, twins[2], 1)
+            follow_up(f, 1.5)
+            assert !Mac.is_minimized(twins[2])
+            assert live_panel(token).is_some()
+
+            // Maximizing a minimized window restores it first.
+            Mac.miniaturize(twins[2], 0)
+            wait_for([twins[2]], true)
+            show_actions(f)
+            press_control(f, twins[2], 2)
+            wait_for([twins[2]], false)
+            pump_events(0.5)
+            assert !Mac.is_minimized(twins[2]) && live_panel(token).is_none()
+            assert fills(twins[2], screen)
+            assert Mac.frame(twins[0]) != Mac.frame(twins[2])
+        }
+
+        show_actions(f)
+        let before = Mac.frame(twins[0])
+        press_control(f, twins[0], 2)
+        pump_events(0.5)
+        assert live_panel(token).is_none()
+        assert fills(twins[0], screen) && Mac.frame(twins[0]) != before
+
+        // A stale sender, such as an open menu for a refilled panel, does nothing.
+        show_actions(f)
+        let stale = item(Mac.autorelease(create(c"NSMenu")), "Close", c"closeWindow:", "", delegate)
+        link(stale, delegate)
+        for name in [c"closeWindow:", c"minimizeAll:", c"closeAll:"] { handle(delegate, Mac.sel(name), stale.raw) }
+        pump_events(0.2)
+        assert Mac.visible(twins[0]) && Mac.visible(twins[2]) && Mac.visible(fixed)
+        assert !Mac.is_minimized(twins[0]) && !Mac.is_minimized(twins[2])
+
+        // A window that closed on its own leaves the panel after an action fails.
+        let gone = test_window("Twin", 420.0, false)
+        Mac.show(gone)
+        pump_events(0.3)
+        show_actions(f)
+        assert window_tile(f, gone).is_some()
+        Mac.close(gone)
+        press_control(f, gone, 0)
+        let gone_until = now() + 2.4 // An action's result is watched for 2.5 s.
+        while window_tile(f, gone).is_some() && now() < gone_until { follow_up(f, 0.1) }
+        assert live_panel(token).is_some()
+        assert window_tile(f, gone).is_none()
+        for window in [twins[0], twins[2], fixed] { assert Mac.visible(window) }
+
+        let document = create(c"NSDocument")
+        let paper = test_window("Twin", 420.0, false)
+        let controller = Document.init_controller(Mac.alloc(Mac.class_named(c"NSWindowController")), paper)
+        Document.add_controller(document, controller)
+        Document.change(document, 0)
+        Mac.show(paper)
+        pump_events(0.4)
+        show_actions(f)
+        press_control(f, paper, 0)
+        follow_up(f, 1.0)
+        assert Mac.visible(paper)
+        let sheet = Document.sheet_of(paper)
+        assert sheet.is_some()
+        for other in [twins[0], twins[2], fixed] { assert Mac.visible(other) && Document.sheet_of(other).is_none() }
+        std.sys.Stdio.eprintln("Closing an edited document kept it open and showed its save prompt")
+        if sheet is .Some(prompt) { Document.end_sheet(paper, prompt) }
+        pump_events(0.5)
+
+        if !stage_manager() {
+            show_actions(f)
+            handle(delegate, Mac.sel(c"minimizeAll:"), sender(f, fixed))
+            wait_for([twins[0], twins[2]], true)
+            assert !Mac.is_minimized(fixed)
+        }
+        show_actions(f)
+        handle(delegate, Mac.sel(c"closeAll:"), sender(f, fixed))
+        follow_up(f, 1.5)
+        for window in [twins[0], twins[2], fixed] { assert !Mac.visible(window) && !Mac.is_minimized(window) }
+        assert Document.sheet_of(paper).is_some()
+        if Document.sheet_of(paper) is .Some(prompt) { Document.end_sheet(paper, prompt) }
+        Document.change(document, 2)
+        Mac.close(paper)
+        std.hot.with_box_mut<App, ()>(token) { state => assert shutdown_captures(mut state) }
+        std.sys.Stdio.eprintln("Close, minimize, restore, maximize and bulk actions reached the right windows")
+    } }
+}

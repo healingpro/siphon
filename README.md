@@ -4,6 +4,16 @@
 
 Hover over a running app in the macOS Dock to see its windows. Once the panel opens, move to another app to switch previews immediately. Hover over a live thumbnail to see the window at full size without changing focus. Click the thumbnail to bring that window forward. Scroll to see additional rows. The most recently focused windows come first, and the active window has a colored outline. Minimized and hidden windows are dimmed and labeled. A window with native macOS tabs gets one preview. With more than one Space, each preview shows its desktop number, **Full Screen** or **All Desktops**, and clicking it switches to that Space.
 
+## Window actions
+
+Hover over a thumbnail to show its controls: close, minimize (or restore), maximize and full screen. Controls a window doesn't support are dimmed. Right-click or Control-click a thumbnail for the same actions, plus **Minimize All Windows** and **Close All Windows**. These act on every window in the panel, so windows you have filtered out are left alone.
+
+- **Middle-click** closes a window without focusing it.
+- **Swipe** with two fingers toward the Dock to minimize a window, or away from it to maximize. With the Dock at the bottom, a panel with more rows than fit scrolls instead.
+- **Drag a file** to an app's Dock icon, then hold it over a preview for about half a second to bring that window forward. Keep dragging into the window to drop the file.
+
+Close, minimize and restore keep the panel open and never change focus. Closing a document with unsaved changes shows its usual save prompt in that window. Maximize fills the screen around the menu bar and Dock and, like full screen, brings the window forward. You hear the system alert sound if an action can't be done.
+
 ## Build and run
 
 On Apple Silicon with macOS 15 or later, install Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) (tested with 0.0.26).
@@ -50,6 +60,8 @@ siphon optionally resolves the private macOS function `_AXUIElementGetWindow` to
 
 macOS has no public way to list windows on other Spaces, so siphon asks the window server through private functions. They supply those windows, their Space and their images. For windows on other Spaces, a background worker refreshes visible thumbnails at up to 10 fps. It scales images down for the cache and keeps the original resolution for the full-size preview. Clicking one makes it the key window of its app, waits for Accessibility to report it, then raises it, which switches Spaces. siphon looks these functions up at run time. If a macOS release removes them, previews show the current Space only. They were tested on macOS 15.8 and 27.4 with one display.
 
+Actions check the window ID first, so windows with identical titles are never confused. For a window on another Space, siphon finds its Accessibility element through the private function `_AXUIElementCreateWithRemoteToken` and acts without switching. macOS only provides that element once Accessibility has seen the window, for example while its Space was the current one. Otherwise siphon switches to the window first, then acts. **Close All Windows** and **Minimize All Windows** skip those windows and play the alert sound. During a drag, siphon reads the types on the drag pasteboard to recognize files, never their contents.
+
 Titles of windows on other Spaces need Screen Recording access. If you turn off “When switching to an application, switch to a Space with open windows for the application” in System Settings → Desktop & Dock, clicking a window on another Space focuses it without switching to it. If the clicked app is busy, siphon keeps trying for 2.5 seconds, then brings the app forward unless you have switched to another one.
 
 ## Verify
@@ -60,7 +72,7 @@ On pull requests and pushes to `main`, CI runs Blood checks, lint and tests on m
 
 The **Graphical regression** workflow runs nightly at 08:17 UTC, on tag pushes and from the Actions tab. It exercises both macOS versions with AppKit, Spaces, Stage Manager and all three Dock edges, including every combination of auto-hide and magnification. Before publishing a release, push the tag and confirm the workflow passed for that commit.
 
-For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration.
+For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration. `make test-actions` runs only the preview action checks: it opens four windows with the same title across two desktops, then closes, minimizes, restores, maximizes and full-screens them using middle-clicks, swipes and the thumbnail controls. It doesn't cover dragging files, so check that by hand.
 
 Checks that need live window frames print `Live coverage passed: …` or `Live coverage skipped: …` with the reason. Without Screen Recording access, the window, settings and Dock checks still run, but the Space checks are skipped because macOS hides the window titles they need. Set `SIPHON_CAPTURE=off` to leave out only the live-frame checks. Previews may still capture during that run, but it makes no claim about them. To require coverage, save the output and pass the names you need, as CI does: `tests/require-live.sh test.log "window frames"`.
 

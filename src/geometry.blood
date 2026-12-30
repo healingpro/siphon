@@ -13,6 +13,11 @@ priv fn inside(p: Point, r: Rect) -> bool {
     p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h
 }
 priv fn flip(r: Rect, top: f64) -> Rect { Rect { y: top - r.y - r.h, ..r } }
+priv fn overlap(a: Rect, b: Rect) -> f64 {
+    let w = std.f64.min(a.x + a.w, b.x + b.w) - std.f64.max(a.x, b.x)
+    let h = std.f64.min(a.y + a.h, b.y + b.h) - std.f64.max(a.y, b.y)
+    if w <= 0.0 || h <= 0.0 { 0.0 } else { w * h }
+}
 priv fn center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
 priv const EMPTY: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 

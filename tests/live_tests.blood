@@ -54,28 +54,49 @@ priv fn finish_test_captures(token: u64) needs { Mac, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(token) { state => assert shutdown_captures(mut state) }
 }
 
-priv fn reveal_dock_icon(edge: Edge, screen: Rect, item: Obj) needs { Mac, Pointer } {
-    let trigger = edge_point(edge, screen, center(bounds(item)))
-    move_pointer(trigger, 0.05)
-    let show_until = now() + 1.2
-    while !inside(center(bounds(item)), screen) && now() < show_until { pump(0.05) }
-    let prev = bounds(item)
-    let settle_until = now() + 0.5
-    while now() < settle_until {
-        pump(0.08)
-        let cur = bounds(item)
-        if cur == prev { break }
-        prev = cur
+// A hidden Dock keeps its icons' frames just past the screen edge, and a magnified
+// one can still reach the pointer, so check the edge itself.
+priv fn dock_shown(edge: Edge, screen: Rect, frame: Rect) -> bool {
+    if frame == EMPTY { return false }
+    match edge {
+        .Bottom => frame.y + frame.h <= screen.y + screen.h + 1.0
+        .Left => frame.x >= screen.x - 1.0
+        .Right => frame.x + frame.w <= screen.x + screen.w + 1.0
     }
 }
 
+// An icon's center leaves the screen before the Dock finishes hiding. Returning
+// to the edge during that slide can leave the Dock hidden under the pointer.
+priv fn wait_for_dock(item: Obj, phase: str, ready: Rect -> bool) needs { Mac, std.sys.Stdio } {
+    let until = now() + 2.0
+    let previous = EMPTY
+    while now() < until {
+        let frame = bounds(item)
+        if frame != EMPTY && frame == previous && ready(frame) { return }
+        previous = frame
+        pump(0.08)
+    }
+    std.sys.Stdio.eprintln("Dock did not $phase: pointer=${std.text.show(cg_mouse())}, frame=${std.text.show(previous)}")
+    assert false
+}
+
+priv fn reveal_dock_icon(edge: Edge, screen: Rect, item: Obj) needs { Mac, Pointer, std.sys.Stdio } {
+    move_pointer(edge_point(edge, screen, center(bounds(item))), 0.05)
+    wait_for_dock(item, "appear") { frame => dock_shown(edge, screen, frame) }
+}
+
 // Magnification can shift the icon after the move. Require two consecutive
-// hits on the same frame before starting the hover observation.
-priv fn hover_dock_icon(item: Obj, target: Point) needs { std.sys.Host, Mac, Pointer } {
+// hits on the same frame before starting the hover observation. Never follow an
+// icon off the screen.
+priv fn hover_dock_icon(edge: Edge, screen: Rect, item: Obj, target: Point) needs { std.sys.Host, Mac, Pointer } {
     let until = now() + 1.2
     move_pointer(target, 0.1)
     while now() < until {
         let frame = bounds(item)
+        if !dock_shown(edge, screen, frame) {
+            pump(0.05)
+            continue
+        }
         if inside(cg_mouse(), frame) {
             pump(0.05)
             if bounds(item) == frame && inside(cg_mouse(), frame) { return }
@@ -97,6 +118,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
             s.style = Appearance {}
         }
     }
+    Mac.remove_key(defaults(), excluded_key()) // A failed run can leave its app excluded.
     let instant = mode == "instant"
     Mac.save_integer(defaults(), if instant { 0 } else { 250 }, delay_key(true))
     Mac.save_integer(defaults(), if instant { 0 } else { 350 }, delay_key(false))
@@ -106,18 +128,10 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     let first = icons[std.num.min(2, icons.len() - 2)]
     let auto_hide = dock_flag("autohide")
     move_pointer(center(screen), 0.15)
-    let settle_until = now() + 1.0
     if auto_hide {
-        while inside(center(bounds(first)), screen) && now() < settle_until { pump(0.05) }
-        pump(0.1)
+        wait_for_dock(first, "hide") { frame => !inside(center(frame), screen) }
     } else if magnification() > 0.0 {
-        let prev = bounds(list)
-        while now() < settle_until {
-            pump(0.08)
-            let cur = bounds(list)
-            if cur == prev { break }
-            prev = cur
-        }
+        wait_for_dock(list, "settle") { _ => true }
     }
     let edge = edge_for(flip(bounds(list), screen_top()), screen)
     let other = icons[icons.len() - 1]
@@ -203,13 +217,17 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, captured=$frame, image ${size.x} × ${size.y}")
     }
     let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
-    hover_dock_icon(other, point)
-    let switch_until = now() + 1.2
+    hover_dock_icon(edge, screen, other, point)
+    let switch_from = now()
+    let switch_until = switch_from + 3.0
     while now() < switch_until {
         if live_panel(token) is .Some(panel) && Mac.pid(panel.application) != first_pid { break }
         pump(0.05)
     }
+    std.sys.Stdio.eprintln("Switched apps after ${((now() - switch_from) * 1000.0).round()} ms")
     let .Some(switched) = live_panel(token) else {
+        let hover = std.hot.with_box<App, str>(token) { state => "candidate=${state.hover.candidate} attempted=${state.hover.attempted} pending=${state.pending.is_some()}" }
+        std.sys.Stdio.eprintln("No preview after switching: $hover pointer=${std.text.show(cg_mouse())} icon=${std.text.show(bounds(other))}")
         assert false
         return
     }
@@ -224,7 +242,25 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         assert std.hot.try_with_box<Reveal, bool>(pin) { _ => true }.is_none()
     }
     let second = Mac.window_number(switched.panel)
-    move_pointer(center(flip(Mac.frame(switched.panel), screen_top())), hold_wait)
+    // A magnified icon extends past the Dock's own frame. The Dock must stay
+    // while the pointer rests there.
+    let rest_until = now() + 0.6
+    while auto_hide && now() < rest_until {
+        pump(0.1)
+        let resting = bounds(other)
+        if !dock_shown(edge, screen, resting) || !inside(cg_mouse(), resting) {
+            std.sys.Stdio.eprintln("The Dock moved under a resting pointer: pointer=${std.text.show(cg_mouse())} icon=${std.text.show(resting)}")
+            assert false
+        }
+    }
+    // The panel may have closed during the wait, so look it up again.
+    let .Some(rested) = live_panel(token) else {
+        std.sys.Stdio.eprintln("The preview closed under a resting pointer")
+        assert false
+        return
+    }
+    assert Mac.window_number(rested.panel) == second
+    move_pointer(center(flip(Mac.frame(rested.panel), screen_top())), hold_wait)
     assert inside(center(bounds(other)), screen)
     let .Some(held) = live_panel(token) else {
         assert false
@@ -236,14 +272,13 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     let dismiss_until = now() + 1.5
     while now() < dismiss_until {
         let gone = live_panel(token).is_none() && std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
-        let hidden = !auto_hide || !inside(center(bounds(first)), screen)
-        if gone && hidden { break }
+        if gone { break }
         pump(0.05)
     }
     assert !inside(mouse(), panel_frame) && !inside(mouse(), held.gap)
     assert live_panel(token).is_none()
     assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
-    if auto_hide { assert !inside(center(bounds(first)), screen) }
+    if auto_hide { wait_for_dock(other, "hide") { frame => !inside(center(frame), screen) } }
 
     let .Some(excluded) = app_at(other_url) else {
         assert false
@@ -258,12 +293,32 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     defer toggle_excluded(bundle)
     let generation = std.hot.with_box<App, u64>(token) { state => state.generation }
     if auto_hide { reveal_dock_icon(edge, screen, other) }
-    hover_dock_icon(other, point)
+    hover_dock_icon(edge, screen, other, point)
     pump(if instant { 0.25 } else { 0.45 })
-    assert inside(cg_mouse(), bounds(other))
+    let hovered = bounds(other)
+    assert dock_shown(edge, screen, hovered) && inside(cg_mouse(), hovered)
+    let system = std.hot.with_box<App, Obj>(token) { state => state.system }
+    assert element_at(system, cg_mouse()) is .Some(hit) && ax(hit, "AXURL") is .Some(url) && Mac.equal(url, other_url)
     assert live_panel(token).is_none()
     assert std.hot.with_box<App, u64>(token) { state => state.generation } == generation
     std.sys.Stdio.eprintln("Excluded app opened no preview")
+
+    // Closing a preview under a resting pointer, as a click does, keeps the Dock open.
+    // The Dock still hides once the pointer leaves it.
+    hover_dock_icon(edge, screen, first, icon)
+    let reopen_until = now() + 2.0
+    while live_panel(token).is_none() && now() < reopen_until { pump(0.05) }
+    assert live_panel(token).is_some()
+    std.hot.with_box_mut<App, ()>(token) { state => dismiss(mut state) }
+    pump(0.6)
+    assert live_panel(token).is_none()
+    let first_frame = bounds(first)
+    assert dock_shown(edge, screen, first_frame) && inside(cg_mouse(), first_frame)
+    let beyond = !inside(cg_mouse(), bounds(list))
+    move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 0.05)
+    if auto_hide { wait_for_dock(first, "hide") { frame => !inside(center(frame), screen) } }
+    let result = if auto_hide { "stayed under the pointer and hid after it left" } else { "stayed in place" }
+    std.sys.Stdio.eprintln("The Dock $result. Pointer past the Dock's frame: $beyond")
 }
 
 @timeout(ms: 45000)

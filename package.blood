@@ -100,6 +100,13 @@ Package {
             "fileURLWithPath:", "configuration", "setCreatesNewApplicationInstance:",
             "setActivates:", "setAddsToRecentItems:", "setArguments:",
             "openApplicationAtURL:configuration:completionHandler:", "terminate", "forceTerminate",
+            "AXUIElementIsAttributeSettable", "NSBeep", "dataWithBytes:length:", "locationInWindow",
+            "buttonNumber", "phase", "hasPreciseScrollingDeltas", "isDirectionInvertedFromDevice",
+            "scrollingDeltaX", "scrollingDeltaY", "nextResponder", "scrollWheel:",
+            "pasteboardWithName:", "changeCount", "declareTypes:owner:", "availableTypeFromArray:", "configurationWithPointSize:weight:", "imageWithSymbolConfiguration:", "setContentTintColor:",
+            "setAllowsToolTipsWhenApplicationIsInactive:", "siphon_context_menu", "siphon_middle_click", "siphon_scroll",
+            "CGEventCreateScrollWheelEvent2", "CGEventSetIntegerValueField",
+            "initWithWindow:", "addWindowController:", "updateChangeCount:", "attachedSheet", "endSheet:",
             "UTF8String", "greenComponent", "blueComponent",
         ]
         macos: Link {

@@ -95,6 +95,16 @@ priv fn start_reveal(target: Target) -> u64 needs { Mac } {
     context
 }
 
+// A magnified icon extends past the Dock list's own frame, so also ask the Dock
+// what is under the pointer.
+priv fn over_dock(pid: i32, list: Obj, p: Point) -> bool needs { Mac } {
+    if inside(p, bounds(list)) { return true }
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 0.08)
+    let .Some(item) = element_at(owner, p) else { return false }
+    attr_is(item, "AXRole", "AXDockItem") && inside(p, bounds(item))
+}
+
 priv fn stop_reveal(context: u64) needs { Mac } {
     if context == 0 { return }
     let .Some(pin) = std.hot.try_box_into_inner<Reveal>(context) else { return }
@@ -107,7 +117,7 @@ priv fn stop_reveal(context: u64) needs { Mac } {
     if Mac.pid(dock) != pin.pid { return }
     let .Some(list) = dock_list(pin.pid) else { return }
     let p = cg_mouse()
-    if !inside(p, bounds(list)) {
+    if !over_dock(pin.pid, list, p) {
         let _ = dock_event(pin.pid, EXIT_EVENT, pin.last ?? p)
     }
 }

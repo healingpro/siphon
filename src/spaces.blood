@@ -5,6 +5,7 @@ namespace siphon
 // run time. If one is missing, previews cover the current Space as before.
 priv extern service Private {
     @indirect fn read_id(fp: u64, element: Obj, mut result: u32) -> i32
+    @indirect fn remote(fp: u64, token: Obj) -> Option<Obj>
     @indirect fn connection(fp: u64) -> i32
     @indirect fn displays(fp: u64, connection: i32) -> Option<Obj>
     @indirect fn spaces_of(fp: u64, connection: i32, mask: i32, windows: Obj) -> Option<Obj>
@@ -225,6 +226,7 @@ priv struct Jump {
     step: Step = .Resign, retry: f64 = 0.0, settled: f64 = 0.0
     pause: f64 = 0.0
     previous_lookup_failed: bool = false
+    then: Option<Command> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -282,16 +284,19 @@ priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
     state.jump_end = why
 }
 
-priv fn moved_on(jump: Jump) -> bool needs { Mac } {
+priv fn moved_on(jump: Jump, dragging: bool) -> bool needs { Mac } {
     let front = front_pid()
-    let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from
-    switched || Mac.buttons(Mac.class_named(c"NSEvent")) != 0
+    // macOS activates siphon while a dragged file rests on the panel.
+    let own = dragging && front == Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication")))
+    let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from && !own
+    switched || !dragging && Mac.buttons(Mac.class_named(c"NSEvent")) != 0
 }
 
 priv fn give_up(mut state: App, jump: Jump, why: JumpEnd) needs { Mac } {
     let front = front_pid()
     if front == jump.from || front == 0 { let _ = Mac.activate_app(jump.application, 0) }
     end_jump(mut state, why)
+    if jump.then.is_some() { Mac.beep() }
 }
 
 priv fn front_pid() -> i32 needs { Mac } {
@@ -310,7 +315,7 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
         end_jump(mut state, .Quit)
         return
     }
-    if moved_on(jump) {
+    if moved_on(jump, state.drag.active) {
         end_jump(mut state, .MovedOn)
         return
     }
@@ -336,7 +341,7 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     }
     if hidden == .Some(true) { return }
     let focused = focused_window(owner)
-    if moved_on(jump) {
+    if moved_on(jump, state.drag.active) {
         end_jump(mut state, .MovedOn)
         return
     }
@@ -346,16 +351,19 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     let ready = current == jump.id
     if ready && jump.step == .Raise && place.here {
         if front == pid && jump.settled != 0.0 {
-            if time >= jump.settled { end_jump(mut state, .Arrived) }
+            if time >= jump.settled {
+                end_jump(mut state, .Arrived)
+                if jump.then is .Some(command) && focused is .Some(window) && !run(window, command) { Mac.beep() }
+            }
             return
         }
-        if front != pid && focused is .Some(window) { raise_window(jump.application, window) }
+        if front != pid && focused is .Some(window) { raise_window(jump.application, window, state.drag.active) }
         state.jump = .Some(Jump { settled: time + 0.4, ..jump })
         return
     }
     if time < jump.retry && !(ready && jump.step != .Raise) { return }
     if ready {
-        if focused is .Some(window) { raise_window(jump.application, window) }
+        if focused is .Some(window) { raise_window(jump.application, window, state.drag.active) }
         state.jump = .Some(Jump { step: .Raise, retry: time + 0.6, ..jump })
     } else if jump.step != .Key && front == pid && current != 0 {
         change_key(pid, current, false)

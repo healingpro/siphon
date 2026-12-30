@@ -88,6 +88,12 @@ jobs:
           if grep -E "(were|was) skipped" spaces.log; then exit 1; fi
           tests/require-live.sh spaces.log "Space preview frames" "frozen-app frames"
 
+      - name: Test preview actions across Spaces
+        if: ${{ !cancelled() && matrix.check == 'spaces' }}
+        run: |
+          make test-actions 2>&1 | tee actions.log
+          tests/require-live.sh actions.log "preview actions"
+
       - name: Test with tabs preferred and windows minimizing into their app icon
         if: ${{ !cancelled() && matrix.check == 'gui' }}
         run: |

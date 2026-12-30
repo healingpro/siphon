@@ -1,0 +1,452 @@
+namespace siphon
+
+@derive(Copy, Eq, Show)
+priv enum Command { Close, Minimize, Restore, Maximize, FullScreen }
+
+@derive(Copy, Eq, Show)
+priv struct Abilities { close: bool = true, minimize: bool = true, maximize: bool = true, full: bool = true }
+
+priv fn allows(can: Abilities, command: Command) -> bool {
+    match command {
+        .Close => can.close
+        .Minimize => can.minimize
+        .Restore => true
+        .Maximize => can.maximize
+        .FullScreen => can.full
+    }
+}
+
+priv const ACTION_TIMEOUT: f32 = 0.25
+
+priv fn can_set(element: Obj, name: str, mut busy: bool) -> bool needs { Mac } {
+    if busy { return true }
+    let result = false
+    let error = Mac.settable(element, ns(name), mut result)
+    if error == AX_CANNOT_COMPLETE { busy = true }
+    busy || error == 0 && result
+}
+
+// A busy app keeps every control. The action itself reports any failure.
+priv fn abilities(tile: Tile) -> Abilities needs { Mac } {
+    if tile.place == .FullScreen { return Abilities { minimize: false, maximize: false } }
+    let .Some(element) = tile.element else { return Abilities {} }
+    let _ = Mac.timeout(element, 0.05)
+    defer { let _ = Mac.timeout(element, 0.0) }
+    let raw: u64 = 0
+    let error = Mac.attribute(element, ns("AXCloseButton"), mut raw)
+    if raw != 0 { Mac.cf_release(raw) }
+    let busy = error == AX_CANNOT_COMPLETE
+    Abilities {
+        close: busy || raw != 0
+        minimize: can_set(element, "AXMinimized", mut busy)
+        maximize: can_set(element, "AXSize", mut busy)
+        full: can_set(element, "AXFullScreen", mut busy)
+    }
+}
+
+// A timed-out message still reaches the app, which may be showing a save prompt.
+priv fn sent(error: i32) -> bool { error == 0 || error == AX_CANNOT_COMPLETE }
+
+priv fn set_flag(element: Obj, name: str, value: bool) -> bool needs { Mac } {
+    sent(Mac.set_attribute(element, ns(name), flag(value)))
+}
+
+priv fn set_pair(element: Obj, name: str, kind: u32, x: f64, y: f64) -> bool needs { Mac } {
+    let pair = Point { x, y }
+    sent(Mac.set_attribute(element, ns(name), Mac.later(Mac.make_value(kind, mut pair))))
+}
+
+priv fn screen_for(window: Rect) -> Obj needs { Mac } {
+    let displays = screens()
+    let best = Mac.at(displays, 0)
+    let most = 0.0
+    for i in 0..Mac.count(displays) {
+        let screen = Mac.at(displays, i)
+        let shared = overlap(window, Mac.frame(screen))
+        if shared > most {
+            most = shared
+            best = screen
+        }
+    }
+    best
+}
+
+priv fn fill_screen(element: Obj) -> bool needs { Mac } {
+    // Don't move a window that can't be resized or whose display is unknown.
+    let busy = false
+    if !can_set(element, "AXSize", mut busy) || busy { return false }
+    let frame = bounds(element)
+    if frame.w <= 0.0 || frame.h <= 0.0 { return false }
+    let top = screen_top()
+    let area = flip(Mac.visible_frame(screen_for(flip(frame, top))), top)
+    // Moving first lets the app size the window for the right display.
+    // Move again in case resizing shifted it.
+    let _ = set_pair(element, "AXPosition", 1, area.x, area.y)
+    let sized = set_pair(element, "AXSize", 2, area.w, area.h)
+    let _ = set_pair(element, "AXPosition", 1, area.x, area.y)
+    sized
+}
+
+priv fn run(element: Obj, command: Command) -> bool needs { Mac } {
+    let _ = Mac.timeout(element, ACTION_TIMEOUT)
+    defer { let _ = Mac.timeout(element, 0.0) }
+    match command {
+        .Close => {
+            let .Some(button) = ax(element, "AXCloseButton") else { return false }
+            let _ = Mac.timeout(button, ACTION_TIMEOUT)
+            sent(Mac.perform(button, ns("AXPress")))
+        }
+        .Minimize => set_flag(element, "AXMinimized", true)
+        .Restore => set_flag(element, "AXMinimized", false)
+        .Maximize => fill_screen(element)
+        .FullScreen => {
+            let .Some(on) = ax(element, "AXFullScreen") else { return false }
+            set_flag(element, "AXFullScreen", !Mac.boolean(on))
+        }
+    }
+}
+
+// Accessibility only lists windows on the current Space, but an element for one it
+// has already met can be built from its owner and an element number. Numbers start
+// near zero, so try them in order until every window is found or time runs out.
+// The caller releases the elements.
+priv fn remote_windows(pid: i32, ids: Vec<u32>) -> Vec<Focus> needs { Mac, Private } {
+    let found: Vec<Focus> = []
+    let make = symbol(c"_AXUIElementCreateWithRemoteToken")
+    if ids.is_empty() || pid <= 0 || make == 0 || symbol(c"_AXUIElementGetWindow") == 0 { return found }
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let until = now() + 0.3
+    let token: Vec<u8> = Vec.filled(20, 0)
+    token.put_u32_le(0, pid.to_u32())
+    token.put_u32_le(8, 0x636f636f)
+    for i in 0u32..20000 {
+        if found.len() == ids.len() || now() >= until { break }
+        token.put_u32_le(12, i)
+        let .Some(made) = Private.remote(make, Mac.data(Mac.class_named(c"NSData"), token)) else { continue }
+        let element = Mac.later(made)
+        let _ = Mac.timeout(element, 0.05)
+        let id = window_id(element)
+        if !ids.contains(id) || found.any({ known => known.id == id }) { continue }
+        if !attr_is(element, "AXRole", "AXWindow") { continue }
+        found.push(Focus { element: Mac.retain(element), id })
+    }
+    found
+}
+
+// Whether an element still belongs to a window. None means the app isn't responding.
+priv fn still_window(element: Obj, id: u32) -> Option<bool> needs { Mac, Private } {
+    let fp = symbol(c"_AXUIElementGetWindow")
+    if fp == 0 || id == 0 { return .Some(true) }
+    let _ = Mac.timeout(element, ACTION_TIMEOUT)
+    defer { let _ = Mac.timeout(element, 0.0) }
+    let current: u32 = 0
+    let error = Private.read_id(fp, element, mut current)
+    if error == AX_CANNOT_COMPLETE { return .None }
+    .Some(error == 0 && current == id)
+}
+
+// Match by window ID as well as element, so identical titles never matter. Stop
+// at the first timeout so that a frozen app with many windows can't block siphon.
+// The caller releases the elements.
+priv fn action_elements(tiles: Vec<Tile>, pid: i32) -> Vec<Option<Obj>> needs { Mac, Private } {
+    let distant: Vec<u32> = []
+    for tile in tiles {
+        if tile.element.is_none() && tile.id != 0 { distant.push(tile.id) }
+    }
+    let remote = remote_windows(pid, distant)
+    let result: Vec<Option<Obj>> = []
+    let frozen = false
+    for tile in tiles {
+        if tile.element is .Some(element) {
+            let same: Option<bool> = if frozen { .None } else { still_window(element, tile.id) }
+            if same.is_none() { frozen = true }
+            result.push(if same == .Some(true) { .Some(Mac.retain(element)) } else { .None })
+            continue
+        }
+        let match_at = remote.find_index({ window => window.id == tile.id })
+        result.push(if match_at is .Some(i) { .Some(Mac.retain(remote[i].element)) } else { .None })
+    }
+    for window in remote { Mac.release(window.element) }
+    result
+}
+
+// Look for the result of an action until the app has had time to finish.
+priv fn watch_result(mut state: App) needs { Mac } {
+    clear_pending(mut state)
+    let .Some(preview) = state.preview else { return }
+    let time = now()
+    state.pending = .Some(Pending {
+        scan: Scan {}
+        application: Mac.retain(preview.application), icon: preview.icon, screen: Mac.retain(preview.screen)
+        pause: time + 0.1, until: time + 2.5, repeat: true
+    })
+}
+
+priv fn act(mut state: App, index: u64, command: Command) needs { Mac, Private, objc.BlockSys } {
+    let .Some(preview) = state.preview else { return }
+    if Mac.terminated(preview.application) {
+        dismiss(mut state)
+        return
+    }
+    let tile = preview.tiles[index]
+    if command == .Minimize && tile.minimized { return }
+    if !allows(abilities(tile), command) {
+        // The window may have closed since the panel opened.
+        Mac.beep()
+        watch_result(mut state)
+        return
+    }
+    let .Some(element) = action_elements([tile.clone()], Mac.pid(preview.application))[0] else {
+        if tile.element.is_some() || tile.here || tile.minimized || tile.id == 0 {
+            // The app is frozen or the panel is out of date.
+            Mac.beep()
+            watch_result(mut state)
+            return
+        }
+        // Accessibility hasn't met this window yet. Switch to it, then act.
+        open_tile(mut state, index)
+        if state.jump is .Some(jump) { state.jump = .Some(Jump { then: .Some(command), ..jump }) } else { Mac.beep() }
+        return
+    }
+    defer Mac.release(element)
+    let forward = command == .Maximize || command == .FullScreen
+    // Change a minimized window before its restore animation starts, and one on
+    // another Space before switching to it.
+    let near = tile.here && !tile.minimized
+    if forward && near { open_tile(mut state, index) }
+    let done = run(element, command)
+    if !done { Mac.beep() }
+    if forward && !near && done { open_tile(mut state, index) }
+    if !forward { watch_result(mut state) }
+}
+
+priv fn act_on_all(mut state: App, command: Command) needs { Mac, Private, objc.BlockSys } {
+    let .Some(preview) = state.preview else { return }
+    if Mac.terminated(preview.application) {
+        dismiss(mut state)
+        return
+    }
+    let tiles = preview.tiles.filter { tile => command != .Minimize || !tile.minimized && tile.place != .FullScreen }
+    let failed = false
+    for target in action_elements(tiles, Mac.pid(preview.application)) {
+        if target is .Some(element) {
+            if !run(element, command) { failed = true }
+            Mac.release(element)
+        } else { failed = true }
+    }
+    if failed { Mac.beep() }
+    watch_result(mut state)
+}
+
+priv fn command_for(selector: u64) -> Option<Command> needs { Mac } {
+    if selector == Mac.sel(c"closeWindow:") { return .Some(.Close) }
+    if selector == Mac.sel(c"minimizeWindow:") { return .Some(.Minimize) }
+    if selector == Mac.sel(c"restoreWindow:") { return .Some(.Restore) }
+    if selector == Mac.sel(c"maximizeWindow:") { return .Some(.Maximize) }
+    if selector == Mac.sel(c"fullScreenWindow:") { return .Some(.FullScreen) }
+    .None
+}
+
+priv const CONTROL_SIZE: f64 = 19.0
+
+priv struct Choice { command: Command, title: str, symbol: str, action: std.ffi.CStr }
+
+priv fn choices(minimized: bool, full: bool) -> Vec<Choice> {
+    [
+        Choice { command: .Close, title: "Close", symbol: "xmark", action: c"closeWindow:" }
+        if minimized { Choice { command: .Restore, title: "Restore", symbol: "arrow.up", action: c"restoreWindow:" } }
+        else { Choice { command: .Minimize, title: "Minimize", symbol: "minus", action: c"minimizeWindow:" } }
+        Choice { command: .Maximize, title: "Maximize", symbol: "plus", action: c"maximizeWindow:" }
+        Choice {
+            command: .FullScreen, title: if full { "Exit Full Screen" } else { "Enter Full Screen" }
+            symbol: if full { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
+            action: c"fullScreenWindow:"
+        }
+    ]
+}
+
+priv fn link(control: Obj, tile_button: Obj) needs { Mac } {
+    Mac.associate(control, Mac.sel(c"siphonTile"), tile_button, 1)
+}
+
+priv fn add_controls(delegate: Obj, container: Obj, tile_button: Obj, window: Window, h: f64) -> Obj needs { Mac } {
+    let options = choices(window.status == .Minimized, window.spot.place == .FullScreen)
+    let colors = Mac.class_named(c"NSColor")
+    let bar = view(c"NSView", rect(14.0, h - 14.0 - CONTROL_SIZE, CONTROL_SIZE * options.len().to_f64(), CONTROL_SIZE))
+    rounded(bar, CONTROL_SIZE / 2.0)
+    Mac.background(Mac.layer(bar), Mac.cg_color(Mac.alpha(Mac.black(colors), 0.7)))
+    for i in 0..options.len() {
+        let option = options[i]
+        let control = view(c"SiphonTile", rect(i.to_f64() * CONTROL_SIZE, 0.0, CONTROL_SIZE, CONTROL_SIZE))
+        let title = ns(option.title)
+        Mac.bordered(control, false)
+        Mac.title(control, ns(""))
+        if Mac.symbol(Mac.class_named(c"NSImage"), ns(option.symbol), title) is .Some(icon) {
+            let small = Mac.symbol_size(Mac.class_named(c"NSImageSymbolConfiguration"), 10.0, 0.3)
+            Mac.image(control, Mac.with_symbol(icon, small) ?? icon)
+        }
+        Mac.image_position(control, 1)
+        Mac.scaling(control, 0)
+        Mac.content_tint(control, Mac.white(colors))
+        Mac.tooltip(control, title)
+        Mac.accessibility(control, title)
+        Mac.target(control, delegate)
+        Mac.action(control, Mac.sel(option.action))
+        link(control, tile_button)
+        Mac.associate(control, Mac.sel(c"siphonState"), number(key(delegate)), 1)
+        Mac.add(bar, control)
+    }
+    Mac.hidden(bar, true)
+    Mac.add(container, bar)
+    bar
+}
+
+priv fn show_controls(tile: Tile, visible: bool) needs { Mac } {
+    let .Some(bar) = tile.controls else { return }
+    if visible {
+        let can = abilities(tile)
+        let options = choices(tile.minimized, tile.place == .FullScreen)
+        for i in 0..options.len() { Mac.enabled(Mac.at(Mac.subviews(bar), i), allows(can, options[i].command)) }
+    }
+    Mac.hidden(bar, !visible)
+}
+
+priv fn tile_menu(delegate: Obj, tile: Tile) -> Obj needs { Mac } {
+    let menu = Mac.autorelease(create(c"NSMenu"))
+    let can = abilities(tile)
+    for option in choices(tile.minimized, tile.place == .FullScreen) {
+        if !allows(can, option.command) { continue }
+        link(item(menu, option.title, option.action, "", delegate), tile.button)
+    }
+    separator(menu)
+    link(item(menu, "Minimize All Windows", c"minimizeAll:", "", delegate), tile.button)
+    link(item(menu, "Close All Windows", c"closeAll:", "", delegate), tile.button)
+    menu
+}
+
+priv fn event_point(preview: Preview, event: Obj) -> Point needs { Mac } {
+    let frame = Mac.frame(preview.panel)
+    let p = Mac.event_location(event)
+    Point { x: frame.x + p.x, y: frame.y + p.y }
+}
+
+priv fn button_under(state: App, event: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(preview) = state.preview else { return .None }
+    let .Some(index) = tile_at(preview, event_point(preview, event)) else { return .None }
+    .Some(preview.tiles[index].button)
+}
+
+// Returning the menu lets AppKit track it after the app state is released.
+@c_fn("siphon_context_menu")
+pub fn context_menu(view: Obj, _cmd: u64, event: Obj) -> u64 {
+    provide { Mac } {
+        let menu = std.hot.try_with_box<App, u64>(key(view)) { state =>
+            let .Some(button) = button_under(state, event) else { return 0 }
+            let .Some(index) = pick(state, button) else { return 0 }
+            let .Some(preview) = state.preview else { return 0 }
+            tile_menu(state.delegate, preview.tiles[index]).raw
+        }
+        menu ?? 0
+    }
+}
+
+priv fn middle_click(mut state: App, event: Obj) needs { Mac, Private, objc.BlockSys } {
+    if Mac.button_number(event) != 2 { return }
+    let pressed = std.mem.take(mut state.pressed)
+    let under = button_under(state, event)
+    if Mac.event_type(event) == 25 {
+        state.pressed = under
+        return
+    }
+    let .Some(button) = under else { return }
+    if pressed != .Some(button) { return }
+    if pick(state, button) is .Some(index) { act(mut state, index, .Close) }
+}
+
+@c_fn("siphon_middle_click")
+pub fn middle_button(grid: Obj, _cmd: u64, event: Obj) {
+    provide { std.Unsafe } {
+        provide { Mac, Private, objc.BlockSys } {
+            let _ = std.hot.try_with_box_mut<App, ()>(key(grid)) { state => middle_click(mut state, event) }
+        }
+    }
+}
+
+// Distance the fingers moved: right and down are positive.
+@derive(Copy)
+priv struct Swipe { button: Obj, x: f64 = 0.0, y: f64 = 0.0 }
+
+priv const SWIPE_DISTANCE: f64 = 50.0
+
+priv fn swipe_command(edge: Edge, x: f64, y: f64) -> Option<Command> {
+    let (toward, across) = match edge {
+        .Bottom => (y, x)
+        .Left => (-x, y)
+        .Right => (x, y)
+    }
+    if toward.abs() < SWIPE_DISTANCE || toward.abs() < across.abs() * 2.0 { return .None }
+    .Some(if toward > 0.0 { .Minimize } else { .Maximize })
+}
+
+// A vertical swipe scrolls when the grid has more rows than fit.
+priv fn scrolls(preview: Preview) -> bool needs { Mac } {
+    let last = Mac.frame(preview.tiles[preview.tiles.len() - 1].container)
+    last.y + last.h > Mac.doc_visible(preview.scroll).h + 1.0
+}
+
+priv fn track_swipe(mut state: App, event: Obj) needs { Mac, Private, objc.BlockSys } {
+    let phase = Mac.event_phase(event)
+    if phase == 0 || !Mac.precise(event) { return }
+    if phase == 1 {
+        state.swipe = if button_under(state, event) is .Some(button) { .Some(Swipe { button }) } else { .None }
+    }
+    let .Some(swipe) = state.swipe else { return }
+    let sign = if Mac.natural(event) { 1.0 } else { -1.0 }
+    swipe.x += Mac.scroll_x(event) * sign
+    swipe.y += Mac.scroll_y(event) * sign
+    state.swipe = if phase == 8 || phase == 16 { .None } else { .Some(swipe) }
+    if phase != 8 { return }
+    let .Some(preview) = state.preview else { return }
+    let edge = edge_for(preview.icon, Mac.frame(preview.screen))
+    if edge == .Bottom && scrolls(preview) { return }
+    let .Some(command) = swipe_command(edge, swipe.x, swipe.y) else { return }
+    if pick(state, swipe.button) is .Some(index) { act(mut state, index, command) }
+}
+
+@c_fn("siphon_scroll")
+pub fn scroll(grid: Obj, _cmd: u64, event: Obj) {
+    provide { std.Unsafe } {
+        provide { Mac, Private, objc.BlockSys } {
+            let token = key(grid)
+            // An action can close the panel, so let it scroll first.
+            if Mac.next_responder(grid) is .Some(next) { Mac.scroll_wheel(next, event) }
+            let _ = std.hot.try_with_box_mut<App, ()>(token) { state => track_swipe(mut state, event) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Drag { count: i64 = 0, down: bool = false, active: bool = false, checked: f64 = 0.0 }
+
+priv const DRAG_DELAY: f64 = 0.5
+
+priv fn drag_board() -> Obj needs { Mac } {
+    Mac.pasteboard(Mac.class_named(c"NSPasteboard"), ns("Apple CFPasteboard drag"))
+}
+
+// Every drag writes to the shared drag pasteboard. A change while a button is
+// down means something is being dragged. Read only its types, never its contents.
+// Recheck the count while idle, in case a whole drag happened between ticks.
+priv fn track_drag(mut drag: Drag, board: Obj, down: bool, time: f64) needs { Mac } {
+    if !down {
+        if drag.down || time >= drag.checked + 1.0 { drag = Drag { count: Mac.changes(board), checked: time } }
+        return
+    }
+    drag.down = true
+    if drag.active { return }
+    if Mac.changes(board) == drag.count { return }
+    let kinds = Mac.autorelease(create(c"NSMutableArray"))
+    for kind in ["public.file-url", "com.apple.pasteboard.promised-file-url"] { Mac.add_object(kinds, ns(kind)) }
+    drag.active = Mac.available_type(board, kinds).is_some()
+}

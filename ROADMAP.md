@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 4 are complete. Phase 5 is in progress. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive.
+**Current state.** Phases 1 through 4 are complete. Phases 5 and 6 are in progress. The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
 "Investigate first" means API support is unconfirmed. Check feasibility and report the result before building.
 
@@ -95,14 +95,16 @@ See `AGENTS.md` for the app description, working rules and scope.
 
 **Goal:** act on windows directly from the panel.
 
-- [ ] **Window buttons:** close, minimize, maximize and full screen.
-- [ ] **Embedded controls:** buttons sit on the thumbnails.
-- [ ] **Middle-click:** closes a window without focusing it.
-- [ ] **Right-click menu:** offers preview actions.
-- [ ] **Drag-and-drop activation:** dragging a file over a preview brings its window forward.
-- [ ] **Bulk actions:** close all or minimize all windows of the previewed app.
-- [ ] **Swipe to minimize:** swipe a thumbnail toward the Dock.
-- [ ] **Swipe to maximize:** swipe a thumbnail away from the Dock.
+- [x] **Window buttons:** close, minimize, maximize and full screen.
+- [x] **Embedded controls:** buttons sit on the thumbnails.
+- [x] **Middle-click:** closes a window without focusing it.
+- [x] **Right-click menu:** offers preview actions.
+- [x] **Drag-and-drop activation:** dragging a file over a preview brings its window forward.
+- [x] **Bulk actions:** close all or minimize all windows of the previewed app.
+- [x] **Swipe to minimize:** swipe a thumbnail toward the Dock.
+- [x] **Swipe to maximize:** swipe a thumbnail away from the Dock.
+
+**Verification:** on macOS 27, automated tests confirmed that window actions reach the intended window among identically titled ones, that closing and maximizing also work across Spaces, and that closing an edited document shows its save prompt. File dragging and opening the right-click menu were checked by hand. Phase 6 remains open until the graphical workflow passes on macOS 15 and 26.
 
 **Done when:** every action hits the intended window, even with identical titles, and closing a document still shows its normal save prompt.
 
