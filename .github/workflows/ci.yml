@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     needs: changes
@@ -58,6 +62,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       graphical: ${{ steps.diff.outputs.graphical }}
+      graphical_checks: ${{ steps.diff.outputs.graphical_checks }}
       app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
@@ -70,9 +75,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
+          all_checks='["windows","dock-bottom","dock-left","dock-right"]'
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "No comparison base. Running all checks."
             echo "graphical=true" >> "$GITHUB_OUTPUT"
+            echo "graphical_checks=$all_checks" >> "$GITHUB_OUTPUT"
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -83,29 +90,58 @@ jobs:
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
             echo "graphical=false" >> "$GITHUB_OUTPUT"
+            echo "graphical_checks=$all_checks" >> "$GITHUB_OUTPUT"
             echo "app=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # Exclude only byte-for-byte renames. A move with edits counts as a change.
-          inputs=$(git diff --name-only --find-renames=100% --diff-filter=r "$BASE" HEAD -- \
-            '*.blood' ':!.agents/**' package.lock native/ tests/ .github/workflows/ci.yml)
-          # The Makefile and this workflow name these files, so moving one is a change too.
-          inputs+=$(git diff --name-only --no-renames "$BASE" HEAD -- native/ 'tests/*.sh')
-          # The graphical jobs use the test targets, not the app bundling rules.
-          tests=$(git diff --name-only -G 'GUI_TEST|SIPHON_(GUI|LIVE)|(^|[[:space:]])test[:-]|blood test' \
-            "$BASE" HEAD -- Makefile)
-          if [[ -n "$inputs$tests" ]]; then
-            echo "graphical=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "graphical=false" >> "$GITHUB_OUTPUT"
+          app=false
+          graphical_windows=false
+          graphical_dock=false
+
+          # Exclude only byte-for-byte renames for Blood sources and workflow inputs.
+          # Any source file outside the known leaf test suites fails open to every check.
+          shared=$(git diff --name-only --find-renames=100% --diff-filter=r "$BASE" HEAD -- \
+            '*.blood' ':!.agents/**' \
+            ':!tests/timing_tests.blood' ':!tests/spaces_tests.blood' \
+            ':!tests/app_tests.blood' ':!tests/gui_tests.blood' \
+            package.lock .github/workflows/ci.yml)
+          if [[ -n "$shared" ]]; then
+            app=true
+            graphical_windows=true
+            graphical_dock=true
           fi
-          # Any Makefile rule can change how the app is bundled and signed.
-          if [[ -n "$inputs" ]] || ! git diff --quiet "$BASE" HEAD -- Makefile; then
-            echo "app=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "app=false" >> "$GITHUB_OUTPUT"
+
+          # Leaf test files and native bundle metadata only affect the suites that execute them.
+          if ! git diff --quiet --find-renames=100% --diff-filter=r "$BASE" HEAD -- tests/app_tests.blood || \
+             ! git diff --quiet --no-renames "$BASE" HEAD -- native/ || \
+             ! git diff --quiet "$BASE" HEAD -- Makefile; then
+            app=true
           fi
+          if ! git diff --quiet --find-renames=100% --diff-filter=r "$BASE" HEAD -- tests/gui_tests.blood; then
+            graphical_windows=true
+          fi
+          if ! git diff --quiet --no-renames "$BASE" HEAD -- 'tests/*.sh' || \
+             [[ -n "$(git diff --name-only -G 'GUI_TEST|SIPHON_(GUI|LIVE)|(^|[[:space:]])test[:-]|blood test' "$BASE" HEAD -- Makefile)" ]]; then
+            graphical_windows=true
+            graphical_dock=true
+          fi
+
+          checks=()
+          if [[ "$graphical_windows" == true ]]; then checks+=('"windows"'); fi
+          if [[ "$graphical_dock" == true ]]; then checks+=('"dock-bottom"' '"dock-left"' '"dock-right"'); fi
+          if (( ${#checks[@]} > 0 )); then
+            graphical=true
+            graphical_checks="[$(IFS=,; echo "${checks[*]}")]"
+          else
+            graphical=false
+            # Keep a non-empty JSON vector so GitHub never rejects matrix parsing when skipped.
+            graphical_checks='["windows"]'
+          fi
+
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "graphical=$graphical" >> "$GITHUB_OUTPUT"
+          echo "graphical_checks=$graphical_checks" >> "$GITHUB_OUTPUT"
 
   # Launch the signed bundle itself. The graphical jobs run its code inside the tests.
   app:
@@ -173,7 +209,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-        check: [windows, dock-bottom, dock-left, dock-right]
+        check: ${{ fromJSON(needs.changes.outputs.graphical_checks) }}
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
