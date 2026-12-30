@@ -172,7 +172,8 @@ test "live Dock crossings" {
         assert image.is_some()
         if image is .Some(result) {
             let size = Mac.image_size(result)
-            std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, captured=${captured.is_some()}, image ${size.x} × ${size.y}")
+            let frame = if blocked.is_some() { "unchecked" } else if captured.is_some() { "yes" } else { "no" }
+            std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, captured=$frame, image ${size.x} × ${size.y}")
         }
         // Magnification follows the real pointer as it re-enters. Aim for
         // the second item's resting position along the Dock's axis.
@@ -372,6 +373,8 @@ priv fn set_window(application: Obj, title: str, name: str, value: bool) needs {
 test "live Space windows" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { std.test.skip("run make test-spaces") }
+        // The test beside this one can't use these windows without access either.
+        if !Mac.recording() { std.test.skip("Screen Recording permission is missing") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
         let _ = Mac.policy(app(), 0)
@@ -746,6 +749,12 @@ test "live Dock previews switch Spaces" {
             std.sys.Stdio.eprintln("Only one desktop, so switching was skipped")
             for name in ["Space preview frames", "frozen-app frames"] { live_skipped(name, "there is only one desktop") }
             return
+        }
+        if !Mac.recording() {
+            // macOS hides the titles this test uses to find windows on another Space.
+            let reason = "Screen Recording permission is missing"
+            for name in ["Space preview frames", "frozen-app frames"] { live_skipped(name, reason) }
+            std.test.skip(reason)
         }
         let fixture: Option<Obj> = .None
         let elsewhere: Option<Obj> = .None

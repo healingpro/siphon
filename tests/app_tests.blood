@@ -115,12 +115,6 @@ priv fn launch_bundle(bundle: str, mut started: Option<Obj>) -> Obj needs { Mac,
     while now() < until && Mac.associated(reply, app_key).is_none() && Mac.associated(reply, error_key).is_none() { pump(0.05) }
     if Mac.associated(reply, error_key) is .Some(reason) { fail Problem { what: "Launch Services couldn't start $bundle: ${string_of(reason)}" } }
     let .Some(found) = Mac.associated(reply, app_key) else {
-        // Hand over a copy that started without an answer, so cleanup still stops it.
-        let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns(BUNDLE_ID))
-        for i in 0..Mac.count(apps) {
-            let late = Mac.at(apps, i)
-            if !earlier.contains(Mac.pid(late)) && bundle_path(late) == bundle { started = .Some(Mac.retain(late)) }
-        }
         fail Problem { what: "Launch Services didn't answer within 30 seconds. If siphon appears later, quit it." }
     }
     let pid = Mac.pid(found)
@@ -693,6 +687,8 @@ priv fn denied(bundle: str, token: u64, mut session: Session)
     let _ = Mac.timeout(owner, 2.0)
     hover_icon(icon, away)
     let first = wait_panel(application, owner, title, "on the first hover")?
+    // The tile's button is named after the window even when its caption is missing.
+    if static_text(first.window, string_of(title)).is_none() { fail Problem { what: "the preview shows no window title. Turn on Show window titles if it is off" } }
     watch_pixels(pid, first.id, 3.0, "on the first hover")?
     let .Some(shot) = shoot(first.id) else { fail Problem { what: "siphon's preview closed early" } }
     let shown = swatch(shot, icon_area(bounds(first.tile), reference.style, reference.side), bounds(first.window))

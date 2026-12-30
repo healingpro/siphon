@@ -135,7 +135,8 @@ priv fn live_skipped(name: str, reason: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Live coverage skipped: $name ($reason)")
 }
 
-// Set SIPHON_CAPTURE=off to run only the checks that work without live frames.
+// Set SIPHON_CAPTURE=off to leave out every live-frame check. The pointer and
+// Space tests may still start captures, but they don't check or claim them.
 priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
     let mode = std.sys.Env.var("SIPHON_CAPTURE") ?? "on"
     assert mode == "on" || mode == "off"
