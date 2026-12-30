@@ -1,6 +1,5 @@
 namespace siphon
 
-// Only the first preview needs a dwell. Switch directly while a panel is open.
 @derive(Copy)
 @repr(u8)
 pub enum Action { Wait, Show, Hide }

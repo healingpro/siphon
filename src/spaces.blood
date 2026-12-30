@@ -41,7 +41,6 @@ priv fn server() -> Option<Server> needs { Mac, Private } {
         tags: symbol(c"SLSWindowIteratorGetTags")
         attributes: symbol(c"SLSWindowIteratorGetAttributes")
     }
-    // Listing a window that can't be identified or clicked is worse than leaving it out.
     let needed: Vec<u64> = [
         s.spaces_of, s.query, s.results, s.advance, s.row_id, s.parent, s.tags, s.attributes
         symbol(c"SLSCopyManagedDisplaySpaces"), symbol(c"_AXUIElementGetWindow"), symbol(c"GetProcessForPID")
@@ -62,7 +61,6 @@ priv struct Spot { place: Place, here: bool }
 
 priv const NOWHERE: Spot = Spot { place: .Unknown, here: true }
 
-// Mission Control numbers desktops in order and leaves out full-screen Spaces.
 priv fn all_spaces(s: Server) -> Vec<Space> needs { Mac, Private } {
     let found: Vec<Space> = []
     let list = symbol(c"SLSCopyManagedDisplaySpaces")
@@ -95,7 +93,6 @@ priv fn space_id(space: Obj) -> u64 needs { Mac } {
     Mac.unsigned(id)
 }
 
-// None means the window is on no Space, which is how background tabs look.
 priv fn spot(ids: Vec<u64>, spaces: Vec<Space>) -> Option<Spot> {
     let result: Option<Spot> = .None
     for space in spaces {
@@ -136,13 +133,11 @@ priv fn is_previewable(parent: u32, tags: u64, attributes: u64, hidden: bool) ->
     attributes & 2 != 0 || hidden && tags & HIDDEN_TAG != 0
 }
 
-// The caller owns the result. Any thread may call this.
 priv fn grab_image(id: u32, full: bool) -> u64 needs { Mac, Private } {
     let connect = symbol(c"SLSMainConnectionID")
     let grab = symbol(c"SLSHWCaptureWindowList")
     if connect == 0 || grab == 0 || id == 0 { return 0 }
     let window = id
-    // Ignore screen clipping. Only thumbnails request one pixel per point.
     let options: u32 = if full { 0x800 } else { 0xa00 }
     let .Some(images) = Private.grab(grab, Private.connection(connect), mut window, 1, options) else { return 0 }
     let image = if Mac.count(images) > 0 { Mac.cf_retain(Mac.at(images, 0).raw) } else { 0 }
@@ -186,7 +181,6 @@ priv fn attached_helpers(s: Server, windows: Vec<Window>, busy: bool) -> Vec<u32
     helpers
 }
 
-// Windows Accessibility left out because they are on another Space.
 priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -> Vec<Window> needs { Mac, Private } {
     let found: Vec<Window> = []
     let .Some(copied) = Mac.window_list(16, 0) else { return found }
@@ -196,7 +190,6 @@ priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -
     for i in 0..Mac.count(list) {
         let row = Mac.at(list, i)
         if number_at(row, "kCGWindowOwnerPID") != pid.to_f64() || number_at(row, "kCGWindowLayer") != 0.0 { continue }
-        // Some apps keep an invisible helper window open.
         if number_at(row, "kCGWindowAlpha") == 0.0 { continue }
         let .Some(id) = Mac.get(row, ns("kCGWindowNumber")) else { continue }
         rows.push(row)
@@ -226,20 +219,15 @@ priv fn distant_windows(s: Server, spaces: Vec<Space>, pid: i32, hidden: bool) -
     found
 }
 
-// A click on a window from another Space finishes over the next few ticks.
 @derive(Copy)
 priv struct Jump {
     application: Obj, id: u32, until: f64
-    // The app in front when the window was clicked.
     from: i32
     step: Step = .Resign, retry: f64 = 0.0, settled: f64 = 0.0
-    // Don't ask the app anything before this time.
     pause: f64 = 0.0
-    // The last lookup found the window on no Space.
     lost: bool = false
 }
 
-// Why the last jump stopped.
 @derive(Copy, Eq, Show)
 priv enum JumpEnd { Arrived, Replaced, Quit, MovedOn, Closed, Expired, Refused }
 
@@ -254,8 +242,6 @@ priv fn event_record(kind: u8, id: u32) -> Vec<u8> {
     record
 }
 
-// An app that is already active keeps its key window until told to give it up.
-// It ignores the new window if that arrives in the same instant.
 priv fn change_key(pid: i32, id: u32, gain: bool) needs { Mac, Private } {
     let find = symbol(c"GetProcessForPID")
     let post = symbol(c"SLPSPostEventRecordTo")
@@ -266,8 +252,6 @@ priv fn change_key(pid: i32, id: u32, gain: bool) needs { Mac, Private } {
     let _ = Private.post_record(post, mut serial, record)
 }
 
-// Make the window key inside its app. Accessibility then reports it as the
-// focused window, even from another Space, and raising it switches there.
 priv fn make_key(pid: i32, id: u32) -> bool needs { Mac, Private } {
     let find = symbol(c"GetProcessForPID")
     let bring = symbol(c"_SLPSSetFrontProcessWithOptions")
@@ -276,7 +260,6 @@ priv fn make_key(pid: i32, id: u32) -> bool needs { Mac, Private } {
     let serial: u64 = 0
     if Private.process(find, pid, mut serial) != 0 { return false }
     if Private.bring_front(bring, mut serial, id, 0x200) != 0 { return false }
-    // A click at no particular point: button down, then up.
     let clicks: Vec<u8> = [1, 2]
     for kind in clicks {
         let record = event_record(kind, id)
@@ -300,15 +283,12 @@ priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
     state.jump_end = why
 }
 
-// The user clicked or switched to another app. While Spaces change, macOS can
-// bring another app forward by itself, so don't count that.
 priv fn moved_on(jump: Jump) -> bool needs { Mac } {
     let front = front_pid()
     let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from
     switched || Mac.buttons(Mac.class_named(c"NSEvent")) != 0
 }
 
-// The window can't be reached, so settle for its app unless another took over.
 priv fn give_up(mut state: App, jump: Jump, why: JumpEnd) needs { Mac } {
     let front = front_pid()
     if front == jump.from || front == 0 { let _ = Mac.activate_app(jump.application, 0) }
@@ -320,14 +300,11 @@ priv fn front_pid() -> i32 needs { Mac } {
     Mac.pid(front)
 }
 
-// None once the window closes.
 priv fn find_window(id: u32) -> Option<Spot> needs { Mac, Private } {
     let .Some(s) = server() else { return .None }
     locate(s, all_spaces(s), id)
 }
 
-// macOS ignores these requests while it is unhiding an app or sliding between
-// Spaces, so check that the window arrived and ask again if it didn't.
 priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     let .Some(jump) = state.jump else { return }
     if Mac.terminated(jump.application) {
@@ -344,7 +321,6 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     }
     if now() < jump.pause { return }
     let .Some(place) = find_window(jump.id) else {
-        // One failed lookup doesn't mean the window closed.
         if jump.lost { give_up(mut state, jump, .Closed) }
         else { state.jump = .Some(Jump { lost: true, pause: now() + 0.2, ..jump }) }
         return
@@ -356,13 +332,11 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     let _ = Mac.timeout(owner, 0.1)
     let hidden = hidden_state(owner)
     if hidden.is_none() {
-        // The app is busy. Each question blocks siphon too, so space them out.
         state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
         return
     }
     if hidden == .Some(true) { return }
     let focused = focused_window(owner)
-    // These answers can be slow, so check again before acting on them.
     if moved_on(jump) {
         end_jump(mut state, .MovedOn)
         return
@@ -372,7 +346,6 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     let current: u32 = if focused is .Some(window) { window_id(window) } else { 0 }
     let ready = current == jump.id
     if ready && jump.step == .Raise && place.here {
-        // Another app can take focus just after the Space appears.
         if front == pid && jump.settled != 0.0 {
             if time >= jump.settled { end_jump(mut state, .Arrived) }
             return

@@ -23,9 +23,6 @@ runs:
     - id: blood
       uses: anomalyco/blood/.github/actions/setup-blood@dev
 
-    # Restore compiled object files and workspace store entries from main.
-    # Ephemeral locks and tmp directories are excluded. Only pushes to main
-    # save this cache so pull requests never evict shared entries.
     - id: restore
       uses: actions/cache/restore@v4
       with:

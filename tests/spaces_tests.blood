@@ -21,7 +21,6 @@ test "a window's Space comes from the Spaces it is on" {
     assert spot([4], spaces) == .Some(Spot { place: .Desktop(2), here: false })
     assert spot([1044], spaces) == .Some(Spot { place: .FullScreen, here: false })
     assert spot([4, 3], spaces) == .Some(Spot { place: .All, here: true })
-    // Background tabs are on no Space, and a Space can vanish between calls.
     assert spot([], spaces).is_none()
     assert spot([99], spaces).is_none()
     assert place_label(.Desktop(2)) == "Desktop 2" && place_label(.Unknown) == ""

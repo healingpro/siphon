@@ -1,7 +1,5 @@
 namespace siphon
 
-// Apple Silicon macOS bindings. Obj is borrowed unless the method follows
-// the alloc/new/copy/retain convention. Nullable results use Option or raw C pointers.
 @derive(Copy, Eq)
 @repr(transparent)
 priv struct Obj { priv raw: u64 }
@@ -15,7 +13,6 @@ priv struct MediaTime { value: i64, scale: i32, flags: u32, epoch: i64 }
 priv struct OSVersion { major: i64, minor: i64 = 0, patch: i64 = 0 }
 
 priv extern service Mac {
-    // Runtime
     fn class_named(name: std.ffi.CStr) -> Obj = "objc_getClass"
     fn optional_class(name: std.ffi.CStr) -> Option<Obj> = "objc_lookUpClass"
     @objc("isOperatingSystemAtLeastVersion:") fn at_least(info: Obj, move version: OSVersion) -> bool
@@ -48,7 +45,6 @@ priv extern service Mac {
     @objc("arguments") fn args(obj: Obj) -> Obj
     @objc("systemUptime") fn uptime(obj: Obj) -> f64
 
-    // AppKit
     @objc("sharedApplication") fn application(obj: Obj) -> Obj
     @objc("setActivationPolicy:") fn policy(obj: Obj, value: i64) -> bool
     @objc("setDelegate:") fn delegate(obj: Obj, value: Obj)
@@ -68,7 +64,6 @@ priv extern service Mac {
     @c_symbol("siphon_handle") fn handler() -> std.ffi.CFn<fn(Obj, u64, u64) -> ()>
     @c_symbol("siphon_reopen") fn reopen() -> std.ffi.CFn<fn(Obj, u64, Obj, bool) -> bool>
 
-    // Accessibility and running apps
     fn trusted() -> bool = "AXIsProcessTrusted"
     fn prompt(options: Obj) -> bool = "AXIsProcessTrustedWithOptions"
     fn system() -> Obj = "AXUIElementCreateSystemWide"
@@ -103,7 +98,6 @@ priv extern service Mac {
     @objc("standardUserDefaults") fn defaults(obj: Obj) -> Obj
     @objc("persistentDomainForName:") fn domain(obj: Obj, name: Obj) -> Option<Obj>
 
-    // Window focus and excluded apps
     @objc("frontmostApplication") fn frontmost(obj: Obj) -> Option<Obj>
     @objc("isActive") fn active(obj: Obj) -> bool
     @objc("notificationCenter") fn notifications(obj: Obj) -> Obj
@@ -125,7 +119,6 @@ priv extern service Mac {
     @objc("defaultManager") fn file_manager(obj: Obj) -> Obj
     @objc("displayNameAtPath:") fn display_name(obj: Obj, path: Obj) -> Obj
 
-    // Dock event tap
     fn can_post() -> bool = "CGPreflightPostEventAccess"
     fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
     @c_symbol("siphon_dock_exit") fn exit_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
@@ -141,7 +134,6 @@ priv extern service Mac {
     fn set_type(event: u64, kind: u32) = "CGEventSetType"
     fn post(pid: i32, event: u64) = "CGEventPostToPid"
 
-    // Windows and controls
     @objc("removeFromSuperview") fn remove_view(obj: Obj)
     @objc("addItemWithTitle:") fn add_choice(obj: Obj, title: Obj)
     @objc("indexOfSelectedItem") fn selected(obj: Obj) -> i64
@@ -241,7 +233,6 @@ priv extern service Mac {
     @objc("performClick:") fn click(obj: Obj, sender: u64)
     @c_symbol("siphon_flipped") fn flipped() -> std.ffi.CFn<fn(Obj, u64) -> bool>
 
-    // Local artwork for the Settings sample
     @objc("iconForFile:") fn file_icon(obj: Obj, path: Obj) -> Obj
     @objc("initWithSize:") fn init_size(obj: Obj, move size: Point) -> Obj
     @objc("lockFocus") fn lock_focus(obj: Obj)
@@ -253,7 +244,6 @@ priv extern service Mac {
     @objc("setFill") fn set_fill(obj: Obj)
     @objc("fill") fn fill(obj: Obj)
 
-    // ScreenCaptureKit
     fn recording() -> bool = "CGPreflightScreenCaptureAccess"
     fn request_recording() -> bool = "CGRequestScreenCaptureAccess"
     @objc_block("once") fn completion(f: (u64, u64) -> ()) -> objc.OnceBlock<fn(u64, u64) -> ()>
@@ -310,7 +300,6 @@ priv extern service Mac {
     @objc("initWithCGImage:size:") fn init_image(obj: Obj, image: u64, move size: Point) -> Obj
     @objc("processID") fn owner_pid(obj: Obj) -> i32
 
-    // Menu and settings
     @objc("systemStatusBar") fn status_bar(obj: Obj) -> Obj
     @objc("statusItemWithLength:") fn status_item(obj: Obj, length: f64) -> Obj
     @objc("setAutosaveName:") fn autosave_name(obj: Obj, value: Obj)
@@ -366,7 +355,6 @@ priv extern service Mac {
     @objc("setInformativeText:") fn detail(obj: Obj, text: Obj)
     @objc("beginSheetModalForWindow:completionHandler:") fn sheet(obj: Obj, window: Obj, block: u64)
 
-    // Test windows
     @objc("flush") fn flush(obj: Obj)
     @objc("lineBreakMode") fn break_mode(obj: Obj) -> u64
     @objc("font") fn get_font(obj: Obj) -> Obj
@@ -391,7 +379,6 @@ priv extern service Mac {
     @objc("borderWidth") fn get_border(obj: Obj) -> f64
     @objc("alphaValue") fn get_opacity(obj: Obj) -> f64
 
-    // Run loop
     @objc("currentRunLoop") fn current_loop(obj: Obj) -> Obj
     @objc("dateWithTimeIntervalSinceNow:") fn date(obj: Obj, interval: f64) -> Obj
     @objc("runUntilDate:") fn until(obj: Obj, date: Obj)

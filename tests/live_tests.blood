@@ -1,7 +1,5 @@
 namespace siphon
 
-// Opt-in only. Requires an unlocked desktop, Accessibility and running apps.
-// Drive real pointer motion without clicking or changing the user's Dock preferences.
 priv extern service Pointer {
     fn post_input(tap: u32, event: u64) = "CGEventPost"
 }
@@ -61,7 +59,6 @@ priv fn reveal_dock_icon(edge: Edge, screen: Rect, item: Obj) needs { Mac, Point
     move_pointer(trigger, 0.05)
     let show_until = now() + 1.2
     while !inside(center(bounds(item)), screen) && now() < show_until { pump(0.05) }
-    // Wait for the Dock slide-in animation to settle so the icon frame stops moving.
     let prev = bounds(item)
     let settle_until = now() + 0.5
     while now() < settle_until {
@@ -108,7 +105,6 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
     let first = icons[std.num.min(2, icons.len() - 2)]
     let auto_hide = dock_flag("autohide")
-    // Move away and wait for auto-hide or magnification to settle before reading resting Dock geometry.
     move_pointer(center(screen), 0.15)
     let settle_until = now() + 1.0
     if auto_hide {
@@ -131,7 +127,6 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     assert inside(icon, screen)
     std.hot.with_box_mut<App, ()>(token) { s =>
         s.trusted = true
-        // Exercise a compact panel with no header or title padding.
         if instant {
             let background: Background = if glass_class().is_some() { .Glass } else { .Transparent }
             s.style = Appearance { background, size: thumbnail_size(75), header: false, titles: false }
@@ -175,11 +170,8 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     assert inside(cg_mouse(), flip(frame, screen_top()))
     if auto_hide {
         assert std.hot.with_box<Reveal, bool>(pin) { r => Mac.port_valid(r.port) }
-        // Set only when the tap's callback has handled the pointer leaving.
         assert std.hot.with_box<Reveal, bool>(pin) { r => r.last.is_some() }
     }
-    // An app icon or a still from another Space also fills a tile. Only a
-    // stream that delivered a frame proves live capture.
     let frames = "Dock frames, $mode timing"
     let blocked = frames_blocked()
     let staging = stage_manager()
@@ -210,8 +202,6 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         let frame = if blocked.is_some() { "unchecked" } else if captured.is_some() { "yes" } else { "no" }
         std.sys.Stdio.eprintln("Crossed ${std.text.show(edge)}, auto-hide=$auto_hide, zoom=${magnification()}, mode=$mode, captured=$frame, image ${size.x} × ${size.y}")
     }
-    // Magnification follows the real pointer as it re-enters. Aim for
-    // the second item's resting position along the Dock's axis.
     let point = if edge == .Bottom { Point { x: rest.x, y: icon.y } } else { Point { x: icon.x, y: rest.y } }
     hover_dock_icon(other, point)
     let switch_until = now() + 1.2
@@ -241,8 +231,6 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         return
     }
     assert Mac.window_number(held.panel) == second
-    // A wide grid can cover screen center. The top margin stays clear
-    // on every Dock edge, even when the panel fills the visible area.
     let panel_frame = Mac.frame(held.panel)
     move_pointer(Point { x: center(screen).x, y: screen.y + 4.0 }, 0.05)
     let dismiss_until = now() + 1.5
@@ -257,7 +245,6 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     assert std.hot.with_box<App, u64>(token) { state => state.reveal } == 0
     if auto_hide { assert !inside(center(bounds(first)), screen) }
 
-    // An excluded app never opens a panel, so it never starts a capture.
     let .Some(excluded) = app_at(other_url) else {
         assert false
         return
@@ -310,7 +297,6 @@ test "live Dock crossings" {
     }
 }
 
-// The window server's focus changes arrive as events, which only NSApp handles.
 priv fn pump_events(seconds: f64) needs { Mac } {
     let until = Mac.date(Mac.class_named(c"NSDate"), seconds)
     while Mac.next_event(app(), 0xffffffffffffffff, until, ns("kCFRunLoopDefaultMode"), true) is .Some(event) {
@@ -318,7 +304,6 @@ priv fn pump_events(seconds: f64) needs { Mac } {
     }
 }
 
-// When to stop the clicked app from answering, as a busy app does.
 @derive(Copy, Eq)
 priv enum Freeze { Never, AtClick, AtFocus }
 
@@ -331,7 +316,6 @@ priv fn click_through(token: u64, target: Target, title: str) -> bool needs { st
     click_frozen(token, target, title, .Never, 0.0)
 }
 
-// Click a preview the way a user does, then wait for its window to arrive.
 priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, lasting: f64) -> bool needs { std.sys.Stdio, Mac, Private, Ax, Mover, objc.BlockSys } {
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
@@ -383,12 +367,10 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
             trace.push("  ${((now() - start) * 1000.0).round()} ms jump ended: $ended")
         }
         trace.push("  ${((now() - start) * 1000.0).round()} ms $step front=${front_pid()} frozen=${thaw > 0.0}")
-        // Asking a moving app anything here would change the timing under test.
         let waiting = freeze == .AtFocus && thaw == 0.0
         if step != "done" && !waiting || thaw > 0.0 { continue }
         let focused = if focused_window(owner) is .Some(window) { window_id(window) } else { 0 }
         if waiting && focused == id {
-            // Its focus notification is still queued here, so siphon reads it from a frozen app.
             send_signal(pid, SIGSTOP)
             thaw = now() + lasting
             continue
@@ -401,7 +383,6 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     }
     if thaw > 0.0 { send_signal(pid, SIGCONT) }
     if freeze != .Never { std.sys.Stdio.eprintln("Frozen click on $title: arrived=$arrived switched=$jumped froze=${thaw != 0.0} ended=$ended slowest=${(slowest * 1000.0).round()} ms") }
-    // Without a freeze during a Space switch, this proves nothing.
     if freeze != .Never && (thaw == 0.0 || !jumped) { return false }
     if slowest > 0.4 { trace.push("  siphon stopped for ${(slowest * 1000.0).round()} ms") }
     if arrived && slowest <= 0.4 { return true }
@@ -409,7 +390,6 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     false
 }
 
-// Run a jump that is already under way, and time siphon's slowest step.
 priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private, Ax } {
     let slowest = 0.0
     let until = now() + seconds
@@ -441,7 +421,6 @@ priv fn set_window(application: Obj, title: str, name: str, value: bool) needs {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
     }
-    // Wait for full-screen or minimize transitions to complete instead of sleeping a fixed 2 s.
     let until = now() + 2.5
     while now() < until {
         pump(0.1)
@@ -456,13 +435,10 @@ priv fn set_window(application: Obj, title: str, name: str, value: bool) needs {
     pump(if name == "AXFullScreen" { 0.4 } else { 0.2 })
 }
 
-// Run beside the next test, as a separate app with a window on two desktops.
-// It ends when the first window closes.
 @timeout(ms: 120000)
 test "live Space windows" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
         if std.sys.Env.var("SIPHON_LIVE") != .Some("windows") { std.test.skip("run make test-spaces") }
-        // The test beside this one can't use these windows without access either.
         if !Mac.recording() { std.test.skip("Screen Recording permission is missing") }
         let pool = Mac.pool()
         defer Mac.drain(pool)
@@ -484,7 +460,6 @@ test "live Space windows" {
         Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
         for _ in 0..1100 {
             pump_events(0.1)
-            // Hiding the app hides its windows too, but they are still open.
             if !Mac.visible(near) && !Mac.app_hidden(app()) { break }
         }
     } }
@@ -543,7 +518,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
     let away_cg = Point { x: away_cocoa.x, y: screen_top() - away_cocoa.y }
     let icon_pt = center(target.icon)
 
-    // 1. Freeze that ends (windows on both desktops, pointer inside panel).
     Mac.save_integer(defaults(), 0, space_key())
     reset_hover(token)
     move_pointer(away_cg, 0.05)
@@ -557,7 +531,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
         let panel_id: i64 = if initial is .Some(p) { Mac.window_number(p.panel) } else { 0 }
         if initial is .Some(p) {
             let pf = Mac.frame(p.panel)
-            // Left quarter of the first tile: re-centering without anchoring would put siphon near here.
             let hover_cocoa = Point { x: pf.x + 8.0 + 50.0, y: pf.y + 8.0 + 83.0 }
             move_pointer(Point { x: hover_cocoa.x, y: screen_top() - hover_cocoa.y }, 0.05)
         }
@@ -566,7 +539,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
             pump(0.05)
             slowest = std.f64.max(slowest, step_live(token))
         }
-        // Wait for siphon far's distant thumbnail while the app is still frozen so we can verify identity after refill.
         let far_img_wait = now() + 3.0
         while live && now() < far_img_wait {
             let ready = std.hot.with_box<App, bool>(token) { st =>
@@ -580,8 +552,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
         let preserved = false
         while now() < wait_until {
             pump(0.05)
-            // Frames can change on each run-loop pass. Compare the image
-            // immediately across the synchronous refill, before pumping again.
             let before: Option<Obj> = if live_panel(token) is .Some(p) && p.tiles.len() == 1 && p.tiles[0].captured {
                 Mac.get_image(p.tiles[0].image)
             } else { .None }
@@ -611,7 +581,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
             }
             if !live { break }
         }
-        // Inspect the two fixtures after asynchronous delivery as well.
         let images_distinct = std.hot.with_box<App, bool>(token) { st =>
             if !live { return false }
             let .Some(pv) = st.preview else { return false }
@@ -630,7 +599,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
     }
     pump(0.2)
 
-    // 2. Freeze that ends (current Space only, so no panel opens initially).
     Mac.save_integer(defaults(), 1, space_key())
     reset_hover(token)
     move_pointer(away_cg, 0.05)
@@ -663,7 +631,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
     }
     pump(0.2)
 
-    // 3. App never recovers (both with partial panel and with current Space only).
     {
         Mac.save_integer(defaults(), 0, space_key())
         reset_hover(token)
@@ -682,7 +649,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
             slowest = std.f64.max(slowest, step_live(token))
         }
         send_signal(pid, SIGCONT)
-        // Once the retry limit expires, recovering later must not keep retrying on its own.
         let quiet_until = now() + 0.7
         while now() < quiet_until {
             pump(0.05)
@@ -715,7 +681,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
     }
     pump(0.2)
 
-    // 4. Pointer leaves during the freeze (both with partial panel and with current Space only).
     {
         Mac.save_integer(defaults(), 0, space_key())
         reset_hover(token)
@@ -768,7 +733,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
     }
     pump(0.2)
 
-    // 5. Freezing partway through reading a window's attributes marks the list incomplete instead of dropping or mislabelling it.
     {
         let owner = Mac.later(Mac.ax_app(pid))
         let _ = Mac.timeout(owner, 0.2)
@@ -787,7 +751,6 @@ priv fn check_frozen_hover(token: u64, target: Target, blocked: Option<str>, mut
             let _ = ax_flag_read(win, "AXMinimized", 0.0, mut min_busy)
             let title_busy = false
             let _ = ax_read(win, "AXTitle", 0.0, mut title_busy)
-            // Once marked busy, further AX reads return immediately without waiting for another timeout.
             let skip_start = now()
             let _ = ax_read(win, "AXTitle", 0.0, mut title_busy)
             let skip_elapsed = now() - skip_start
@@ -872,8 +835,6 @@ test "live Dock previews switch Spaces" {
         let f = Mac.frame(screen)
         let icon = rect(f.x + f.w / 2.0, f.y, 48.0, 48.0)
         let target = Target { application, icon, screen }
-        // The first click starts in another app. The rest start in this one, and
-        // an app that is already in front handles focus differently.
         let _ = Mac.activate_app(home, 0)
         let active_until = now() + 1.5
         while now() < active_until && !(Mac.active(home) && !Mac.active(application)) { pump(0.05) }
@@ -885,8 +846,6 @@ test "live Dock previews switch Spaces" {
             state.trusted = true
             show_preview(mut state, target)
         }
-        // Before a capture arrives, every tile holds the 32-point app icon.
-        // The first capture after login can take more than a second.
         let blocked = frames_blocked()
         let pictures: u64 = 0
         let shown = now()
@@ -901,7 +860,6 @@ test "live Dock previews switch Spaces" {
         let failed: Vec<str> = []
         if blocked is .Some(reason) { live_skipped("Space preview frames", reason) }
         else {
-            // This is the first preview, so the frame cannot be a cached one.
             let streaming = std.hot.with_box<App, bool>(token) { state =>
                 let .Some(p) = state.preview else { return false }
                 p.tiles.any({ t => t.here && t.stream.is_some() && t.captured })
@@ -922,7 +880,6 @@ test "live Dock previews switch Spaces" {
         defer Mac.invalidate_timer(watching)
         for title in steps {
             arrived.push(click_through(token, target, title))
-            // Sorting and the outline both depend on the real focus notification.
             let right = false
             let newest: u32 = 0
             let list: Vec<Window> = []
@@ -941,7 +898,6 @@ test "live Dock previews switch Spaces" {
                 std.sys.Stdio.eprintln("Expected $title first: newest=$newest, listed ${std.text.show(seen)}")
             }
         }
-        // The app stops answering, then recovers.
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
         pump(0.15)
         if !click_frozen(token, target, "siphon near", .AtFocus, 0.6) { failed.push("click an app that freezes on focus") }
@@ -950,7 +906,6 @@ test "live Dock previews switch Spaces" {
         pump(0.15)
         if !click_through(token, target, "siphon near") { failed.push("click after a freeze") }
         pump(0.15)
-        // The user switches to another app while the clicked one is frozen.
         let pid = Mac.pid(application)
         let distant = if titled_window(application, "siphon far") is .Some(window) { window.id } else { 0 }
         std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, distant) }
@@ -963,7 +918,6 @@ test "live Dock previews switch Spaces" {
         let left = std.hot.with_box<App, JumpEnd>(token) { state => state.jump_end }
         std.sys.Stdio.eprintln("Switched away during a freeze: ${std.text.show(left)}, stayed=${front_pid() == Mac.pid(home)}")
         if left != .MovedOn || front_pid() != Mac.pid(home) { failed.push("switch away during a freeze") }
-        // The clicked app never recovers.
         std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, distant) }
         send_signal(pid, SIGSTOP)
         let slowest = keep_jumping(token, 3.0)
@@ -974,7 +928,6 @@ test "live Dock previews switch Spaces" {
         if gave_up != .Expired || front_pid() != pid || slowest > 0.4 { failed.push("an app that never recovers") }
         if !click_through(token, target, "siphon near") { failed.push("click after giving up") }
         pump(0.15)
-        // Focus moved while the app wasn't answering.
         send_signal(pid, SIGSTOP)
         std.hot.with_box_mut<App, ()>(token) { state =>
             state.recent = []
@@ -986,9 +939,7 @@ test "live Dock previews switch Spaces" {
         let found = std.hot.with_box<App, bool>(token) { state => !state.recent.is_empty() }
         std.sys.Stdio.eprintln("Focus read while frozen: missed=$missed, found later=$found")
         if !missed || !found { failed.push("focus read after a freeze") }
-        // Hovering an app that stops answering.
         check_frozen_hover(token, target, blocked, mut failed)
-        // From a full-screen Space and back to it.
         set_window(application, "siphon near", "AXFullScreen", true)
         if titled_window(application, "siphon near") is .Some(window) {
             if window.spot != (Spot { place: .FullScreen, here: true }) { failed.push("full-screen label") }
@@ -998,7 +949,6 @@ test "live Dock previews switch Spaces" {
         if !click_through(token, target, "siphon near") { failed.push("click to full screen") }
         pump(0.15)
         set_window(application, "siphon near", "AXFullScreen", false)
-        // Minimized on the other desktop.
         if !click_through(token, target, "siphon far") { failed.push("click before minimizing") }
         pump(0.15)
         set_window(application, "siphon far", "AXMinimized", true)
@@ -1009,7 +959,6 @@ test "live Dock previews switch Spaces" {
         } else { failed.push("minimized window") }
         if !click_through(token, target, "siphon far") { failed.push("click a minimized window") }
         pump(0.15)
-        // Hidden, with one window on each desktop.
         let titles = ["siphon near", "siphon far"]
         for title in titles {
             let _ = Mac.set_attribute(Mac.later(Mac.ax_app(Mac.pid(application))), ns("AXHidden"), flag(true))

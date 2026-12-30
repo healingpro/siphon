@@ -27,8 +27,6 @@ jobs:
         # Unlike the default shell, this one fails when any command in a pipe fails.
         shell: bash
     steps:
-      # Start fixture apps before checkout and toolchain setup so app launch
-      # overlaps with setup instead of adding a serial 5-second sleep.
       - name: Start fixture apps
         run: |
           echo siphon > "$RUNNER_TEMP/siphon.txt"
@@ -48,7 +46,6 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           if (( elapsed < 5 )); then sleep $(( 5 - elapsed )); fi
 
-      # Without a second desktop, the Space tests skip themselves.
       - name: Add a second desktop
         if: matrix.check == 'gui' || matrix.check == 'spaces'
         run: |
@@ -82,7 +79,6 @@ jobs:
         run: |
           make test-gui 2>&1 | tee test.log
           if grep -E "(were|was) skipped" test.log; then exit 1; fi
-          # A run without live frames still passes its other checks, so require them by name.
           tests/require-live.sh test.log "window frames" "resized frames" "other-Space frames"
 
       - name: Test Spaces and frozen-app recovery
@@ -110,7 +106,6 @@ jobs:
           done
           make test-windows 2>&1 | tee preferences.log
 
-      # Stage Manager never minimizes windows, so that check skips itself.
       - name: Test with Stage Manager
         if: ${{ !cancelled() && matrix.check == 'gui' }}
         run: |
