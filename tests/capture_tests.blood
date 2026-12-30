@@ -79,11 +79,18 @@ priv fn bright(image: Obj) -> bool needs { Mac, Bitmap } { center_red(image) > 0
 priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, Private, Bitmap, std.sys.Stdio } {
     let start = now()
     let until = start + 5.0
+    let .Some(initial) = live_panel(token) else { return false }
+    let number = Mac.window_number(initial.panel)
+    let pid = Mac.pid(initial.application)
+    let ids = [tile.id for tile in initial.tiles]
+    if ids.len() < 2 { return false }
     while now() < until {
         let pool = Mac.pool()
         defer Mac.drain(pool)
         pump_events(0.05)
-        let .Some(p) = live_panel(token) else { return false }
+        describe_panel(token, "frames", start, until, ids[0])
+        let .Some(p) = same_panel(token, number, pid) else { return false }
+        if [tile.id for tile in p.tiles] != ids { return false }
         if !p.tiles[0].captured || !p.tiles[1].captured { continue }
         if p.tiles[0].first_frame_deadline != 0.0 || p.tiles[1].first_frame_deadline != 0.0 { continue }
         let .Some(a) = Mac.get_image(p.tiles[0].image) else { continue }
@@ -91,7 +98,7 @@ priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, 
         if bright(a) == first && bright(b) == second { return true }
     }
     std.sys.Stdio.eprintln("Timed out waiting for window colors. Expected bright=[$first, $second]")
-    if live_panel(token) is .Some(panel) {
+    if same_panel(token, number, pid) is .Some(panel) {
         for tile in panel.tiles {
             let started = if tile.stream is .Some(stream) {
                 stream_phase(stream) == .Running
@@ -135,10 +142,15 @@ priv fn live_skipped(name: str, reason: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Live coverage skipped: $name ($reason)")
 }
 
-priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
+priv fn capture_override() -> Option<str> needs { std.sys.Env } {
     let mode = std.sys.Env.var("SIPHON_CAPTURE") ?? "on"
     assert mode == "on" || mode == "off"
     if mode == "off" { return .Some("SIPHON_CAPTURE=off requested a fallback-only run") }
+    .None
+}
+
+priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
+    if capture_override() is .Some(reason) { return .Some(reason) }
     if !Mac.recording() { return .Some("Screen Recording permission is missing") }
     .None
 }

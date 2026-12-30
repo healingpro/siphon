@@ -158,7 +158,7 @@ test "AppKit windows are grouped, sorted and filtered" {
         Mac.title(Mac.window_tab(third), ns("Third"))
         pump(0.5)
         let recent: Vec<Focus> = []
-        let open = list_windows(me, recent, true, false)
+        let open = complete_windows(me, recent, true, false)
         assert titled(open, ["First", "Twin", "Plain"])
 
         remember(mut recent, open[1].element ?? me)
@@ -166,7 +166,7 @@ test "AppKit windows are grouped, sorted and filtered" {
         remember(mut recent, open[1].element ?? me)
         remember(mut recent, open[1].element ?? me)
         assert recent.len() == 2
-        assert titled(list_windows(me, recent, true, false), ["Twin", "Plain", "First"])
+        assert titled(complete_windows(me, recent, true, false), ["Twin", "Plain", "First"])
 
         let mid_fault = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), fail_nth: 2 })
         defer std.hot.box_drop<AxFault>(mid_fault)
@@ -178,10 +178,13 @@ test "AppKit windows are grouped, sorted and filtered" {
         assert std.hot.with_box<AxFault, f32>(mid_fault) { st => st.last_timeout } == 0.0
 
         // Tests that need the whole list carry on after a stalled scan.
-        let list_fault = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), fail_nth: 2 })
-        defer std.hot.box_drop<AxFault>(list_fault)
-        provide { FaultAx(list_fault, false) } {
-            assert titled(all_windows(me, true, false), ["First", "Twin", "Plain"])
+        for nth in [1u64, 2] {
+            let list_fault = std.hot.box_new(AxFault { fail_attr: ns("AXTitle"), fail_nth: nth })
+            defer std.hot.box_drop<AxFault>(list_fault)
+            provide { FaultAx(list_fault, false) } {
+                assert titled(all_windows(me, true, false), ["First", "Twin", "Plain"])
+            }
+            assert std.hot.with_box<AxFault, u64>(list_fault) { f => f.seen_attr } > nth
         }
         // A frozen app stalls on the first read. Keep the full scan resumable
         // without giving that one request the entire scan budget.
@@ -240,13 +243,13 @@ test "AppKit windows are grouped, sorted and filtered" {
             Mac.show(panes)
             Mac.miniaturize(panes, 0)
             wait_for([panes], true)
-            assert list_windows(me, recent, true, false).len() == 4
+            assert complete_windows(me, recent, true, false).len() == 4
             Mac.close(panes)
             pump(0.3)
-            let mixed = list_windows(me, recent, true, false)
+            let mixed = complete_windows(me, recent, true, false)
             assert titled(mixed, ["Twin", "Plain", "First"])
             assert mixed[0].status == .Minimized && mixed[1].status == .Open && mixed[2].status == .Minimized
-            assert titled(list_windows(me, recent, false, false), ["Plain"])
+            assert titled(complete_windows(me, recent, false, false), ["Plain"])
             let tab_fault = std.hot.box_new(AxFault { fail_attr: ns("AXChildren"), fail_nth: 2 })
             defer std.hot.box_drop<AxFault>(tab_fault)
             provide { FaultAx(tab_fault, false) } {
@@ -270,7 +273,7 @@ test "AppKit windows are grouped, sorted and filtered" {
             }
             Mac.hide_app(app(), 0)
             pump(0.5)
-            let hidden = list_windows(me, recent, true, false)
+            let hidden = complete_windows(me, recent, true, false)
             assert titled(hidden, ["Twin", "Plain", "First"])
             assert hidden[0].status == .Minimized && hidden[1].status == .Hidden
             std.sys.Stdio.eprintln("Minimized filter, minimized tabs and hidden status passed")
@@ -407,14 +410,14 @@ test "AppKit windows on another Space are listed and filtered" {
         Mac.hide(closed, 0)
         pump(0.5)
         let recent: Vec<Focus> = []
-        let all = list_windows(me, recent, true, false)
+        let all = complete_windows(me, recent, true, false)
         assert titled(all, ["Near", "Far"])
         assert all[0].spot.here && all[0].element.is_some() && all[0].spot.place != .Unknown
         assert !all[1].spot.here && all[1].element.is_none() && all[1].spot.place == other.place
         assert all[1].frame == bounds_of(far)
-        assert titled(list_windows(me, recent, true, true), ["Near"])
+        assert titled(complete_windows(me, recent, true, true), ["Near"])
         recent.push(Focus { element: me, id: all[1].id })
-        assert titled(list_windows(me, recent, true, false), ["Far", "Near"])
+        assert titled(complete_windows(me, recent, true, false), ["Far", "Near"])
         for window in both {
             Mac.close(window)
             Mac.release(window)

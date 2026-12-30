@@ -184,7 +184,7 @@ priv fn escape_swipe(context: u64) needs { Mac, Private, Pointer, KeyFixture, st
     }
     let start = now()
     post_switch_key(53, true, 0)
-    let pressed = wait_until(1.0) {
+    let pressed = wait_for_transition("Escape down", 1.0) {
         std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.contains(53) }
     }
     let canceled = std.hot.with_box<SwitchKeys, bool>(context) { keys =>
@@ -192,7 +192,7 @@ priv fn escape_swipe(context: u64) needs { Mac, Private, Pointer, KeyFixture, st
     }
     let release = now()
     post_switch_key(53, false, 0)
-    let released = wait_until(1.0) {
+    let released = wait_for_transition("Escape up", 1.0) {
         std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.is_empty() }
     }
     std.sys.Stdio.eprintln("Escape down=$pressed after ${release - start}s, canceled=$canceled, up=$released after ${now() - release}s")

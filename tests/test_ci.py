@@ -49,6 +49,36 @@ class Coverage(unittest.TestCase):
         self.assertEqual(detail, ["first failed step 4 Dock", "== auto-hide true, magnification false", "Transition t=1 waiting"])
 
 
+class Landing(unittest.TestCase):
+    def test_branch_restrictions_override_repo_defaults(self):
+        repo = dict(allow_squash_merge=True, allow_merge_commit=True, allow_rebase_merge=True)
+        rule = dict(type="pull_request", parameters={"allowed_merge_methods": ["squash"]})
+        self.assertEqual(ci.merge_methods(repo, [rule]), ["squash"])
+        with self.assertRaises(SystemExit):
+            ci.merge_methods(dict(allow_merge_commit=True), [rule])
+
+    def test_stale_heads_and_stacked_bases_stop_landing(self):
+        pr = dict(state="open", head=dict(sha="a", ref="topic"), base=dict(ref="parent", sha="b"),
+                  stack=dict(number=2, position=2, size=2, base=dict(ref="main")))
+        with patch.object(ci, "repository", return_value=pr), self.assertRaisesRegex(SystemExit, "matching"):
+            ci.preflight("1", "stale", "topic")
+        repo = dict(default_branch="main", allow_squash_merge=True)
+        with patch.object(ci, "repository", side_effect=[pr, repo, []]) as read, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "Dependent"):
+                ci.preflight("1", "a", "topic")
+            read.assert_called_with("/rules/branches/main")
+
+    def test_focus_loss_and_preflight_evidence(self):
+        job = {"steps": [{"number": 8, "name": "Spaces", "conclusion": "failure"}]}
+        lines = ["  746.0 ms Step.Key front=5226 frozen=false", "  817.0 ms done front=352 frozen=false"]
+        detail = ci.diagnosis(job, lines + [f"Transition t={i} later" for i in range(30)])
+        self.assertIn(lines[0].strip(), detail)
+        self.assertIn(lines[1].strip(), detail)
+        self.assertLessEqual(len(detail), 26)
+        skipped = ["Live coverage skipped: frames (Screen Recording permission is missing)"]
+        self.assertIn("preflight returned false", ci.diagnosis(job, skipped)[-1])
+
+
 class Results(unittest.TestCase):
     def setUp(self):
         self.run_data = dict(id=1, head_sha="a", conclusion="success", html_url="url", run_attempt=1, run_number=1)

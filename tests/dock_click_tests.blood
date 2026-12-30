@@ -90,7 +90,7 @@ test "live Dock click activates, hides and minimizes" {
                 assert !Mac.app_hidden(target)
                 continue
             }
-            assert (wait_until(2.0) {
+            assert (wait_for_transition("Dock click step=$step pid=$pid", 2.0) {
                 if step == 1 { Mac.app_hidden(target) && front_pid() != pid }
                 else { !Mac.app_hidden(target) && front_pid() == pid }
             })

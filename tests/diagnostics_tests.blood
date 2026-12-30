@@ -1,0 +1,87 @@
+namespace siphon
+
+// Only test phase names, numbers and state flags. Never pass AX titles or URLs.
+priv fn transition(phase: str, began: f64, deadline: f64, details: str) needs { std.sys.Stdio, Mac } {
+    let at = now()
+    std.sys.Stdio.eprintln("Transition t=$at elapsed=${at - began} remaining=${deadline - at} front=${front_pid()} $phase $details")
+}
+
+priv fn wait_for_transition(phase: str, seconds: f64, done: () -> bool) -> bool needs { std.sys.Stdio, Mac } {
+    let began = now()
+    let until = began + seconds
+    let front = front_pid()
+    transition(phase, began, until, "waiting")
+    loop {
+        let accepted = done()
+        let left = until - now()
+        if accepted || left <= 0.0 {
+            transition(phase, began, until, "accepted=$accepted")
+            return accepted && left >= 0.0
+        }
+        if front_pid() != front {
+            front = front_pid()
+            transition(phase, began, until, "focus changed")
+        }
+        pump_events(std.num.min(0.05, left))
+    }
+}
+
+priv fn same_panel(token: u64, panel: i64, pid: i32) -> Option<Preview> needs { std.sys.Stdio, Mac } {
+    let current = live_panel(token)
+    if current is .Some(p) && Mac.window_number(p.panel) == panel && Mac.pid(p.application) == pid { return current }
+    let actual = if current is .Some(p) { Mac.window_number(p.panel) } else { 0 }
+    let owner = if current is .Some(p) { Mac.pid(p.application) } else { 0 }
+    transition("panel", now(), now(), "expected=$panel pid=$pid observed=$actual owner=$owner")
+    .None
+}
+
+priv fn describe_panel(token: u64, phase: str, began: f64, until: f64, expected: u32) needs { std.sys.Stdio, Mac } {
+    let flags = std.hot.with_box<App, str>(token) { s =>
+        "generation=${s.generation} pending=${s.pending.is_some()}"
+    }
+    let state = "pointer=${std.text.show(cg_mouse())} $flags expectedWindow=$expected"
+    if live_panel(token) is .Some(p) {
+        state.push(" pid=${Mac.pid(p.application)} panel=${Mac.window_number(p.panel)} icon=${std.text.show(p.icon)}")
+        for tile in p.tiles {
+            if tile.stream is .Some(stream) && Mac.associated(stream, Mac.sel(c"siphonLastFrame")) is .Some(last) {
+                state.push(" lastFrameMs=${Mac.unsigned(last)}")
+            }
+            state.push(" window=${tile.id} stream=${tile.stream.is_some()} captured=${tile.captured} pendingFrame=${tile.pending_frame}")
+        }
+    } else { state.push(" panel=absent") }
+    transition(phase, began, until, state)
+}
+
+priv fn finish_scan(token: u64, target: Target) needs { std.sys.Stdio, Mac, Private, Ax, objc.BlockSys } {
+    let began = now()
+    let until = began + 3.0
+    while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) {
+        describe_panel(token, "resume", began, until, 0)
+        if now() >= until { assert false; return }
+        pump_events(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            continue_preview(mut state, center(target.icon), false) { _ => .Some(.AppIcon(target)) }
+        }
+    }
+    describe_panel(token, "ready", began, until, 0)
+}
+
+priv fn all_windows(application: Obj, minimized: bool, here_only: bool) -> Vec<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
+    complete_windows(application, [], minimized, here_only)
+}
+
+priv fn complete_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here_only: bool) -> Vec<Window>
+        needs { std.sys.Stdio, Mac, Private, Ax } {
+    let scan = Scan {}
+    let began = now()
+    let until = began + 5.0
+    let listed = scan_windows(mut scan, application, recent, minimized, here_only, 0.2)
+    while !listed.complete && now() < until {
+        transition("scan", began, until, "pid=${Mac.pid(application)} complete=false ids=${std.text.show([w.id for w in listed.windows])}")
+        listed = scan_windows(mut scan, application, recent, minimized, here_only, 0.2)
+    }
+    release_scan(move scan)
+    transition("scan", began, until, "pid=${Mac.pid(application)} complete=${listed.complete} ids=${std.text.show([w.id for w in listed.windows])}")
+    assert listed.complete
+    listed.windows
+}

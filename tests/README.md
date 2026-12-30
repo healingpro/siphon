@@ -45,6 +45,10 @@ A locked session, lost fixture, missing marker or interrupted suite fails the ru
 4. Fix the first proven failure and check other callers with the same assumption. Exercise missing or stale input as well as success. Preserve the assertion and a bounded deadline. Only increase a timeout when measurements show progress.
 5. If the fix fails, stop and record which prediction was wrong. Recheck the raw trace by step and review the whole change for ways the test could pass incorrectly before pushing again. A stricter test can expose a pre-existing bug. Check the evidence before calling it a regression.
 
+### Reading a transition history
+
+The native runner prints the last 24 `Transition` records from each failing process. Read them in monotonic order. Look for the last accepted event, a change in foreground PID, an incomplete scan, a replacement panel or a stream without a fresh frame. Use [wait_for_transition](diagnostics_tests.blood) with an observable predicate and a named deadline. Call `same_panel` with the saved panel number and PID after processing events. Use `describe_panel` for state before assertions. Keep phase names free of paths, titles and content. Direct native Blood selections show the full trace.
+
 ## What the test must prove
 
 ### Media and folders
@@ -89,9 +93,9 @@ The exclusion check starts with the panel dismissed. When changing app switching
 
 ### Window scans and capture
 
-- A timed-out Accessibility (AX) read can interrupt a scan before the first window or halfway through the list. Even a zero scan budget leaves the 80 ms per-call timeout set by [`new_delegate`](../src/main.blood). Waiting longer did nothing when there was no panel and no timer to resume the scan. In tests without the timer, use [`finish_scan`](actions_tests.blood) after `show_preview` to drive `continue_preview`, then assert the expected tiles.
-- For absence, counts or ordering, preserve the same `Scan` until `complete` or fail at the deadline. [`all_windows`](actions_tests.blood) does this for an empty focus history. A single `list_windows` discards completeness. Use [`FaultAx`](windows_tests.blood) to exercise stalls deterministically.
-- If a Spaces check reports a missing tile or wrong count, inspect [`click_frozen` and `check_capture_windows`](live_tests.blood). They still rely on a single scan. Log scan completion and the IDs returned before blaming capture or focus.
+- A timed-out Accessibility (AX) read can interrupt a scan before the first window or halfway through the list. Even a zero scan budget leaves the 80 ms per-call timeout set by [`new_delegate`](../src/main.blood). Waiting longer did nothing when there was no panel and no timer to resume the scan. In tests without the timer, use [`finish_scan`](diagnostics_tests.blood) after `show_preview` to drive `continue_preview`, then assert the expected tiles.
+- For absence, counts or ordering, preserve the same `Scan` until `complete` or fail at the deadline. [`all_windows`](diagnostics_tests.blood) does this for an empty focus history. Use `complete_windows` to supply a focus history. Use [`FaultAx`](windows_tests.blood) to exercise stalls deterministically.
+- For Spaces, `click_frozen` finishes the preview scan and checks the live sender before clicking. `check_capture_windows` requires completed local and cross-Space scans. A discovery pass can ignore incomplete candidates and try again within its deadline.
 - Distinguish a missing window, missing pixels and an icon fallback. Check that frames actually arrive and change. For denied capture, first prove the observer can [see the fixture's pixels](app_tests.blood). `SIPHON_CAPTURE=off` covers fallback only.
 - Shut streams down with `finish_test_captures`. If unrelated captures fail too, inspect the host's capture logs before relaunching repeatedly. During Phase 6, `replayd` reported “Too many open files”. The source of the exhaustion was never established. Restarting that shared service can interrupt recordings and screen sharing and needs explicit permission.
 
@@ -117,6 +121,10 @@ The exclusion check starts with the panel dismissed. When changing app switching
 Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log.
 
 ### Dispatch and audit GitHub Actions
+
+Use `make test-guards` before launching the desktop. Its Spaces checks inject stale focus and inconsistent permission results without touching the Mac. After a successful permission check, require two captured windows and a live near stream. When focus moves, inspect the source PID, target PID, window ID and the first foreground change before deciding whether to change the app or fixture. A deliberate switch away must still cancel the jump.
+
+Before a merge, run `git fetch origin` and `make ci-preflight PR=123` with the actual PR number on its branch. For another checked-out branch, specify `BRANCH` and `SHA`. The command reads the PR and target rules, checks the head, and simulates the merge without changing files. A dependent PR needs its parent resolved first. After a squash, check the new base and compare the resulting Git tree with the prediction.
 
 With an authenticated GitHub CLI that supports `gh api --allow-escape-sequences`, push the branch and run `make ci-graphical`. It checks the origin branch tip before dispatch and validates the returned run's SHA. The nightly, tag and manual triggers stay separate from regular CI.
 

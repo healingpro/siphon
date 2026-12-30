@@ -28,6 +28,7 @@ test-guards:
 	tests/guards.sh
 	python3 -B tests/harness/test_run.py
 	python3 -B tests/test_ci.py
+	tests/native.sh -k 'Spaces guard:'
 
 test-unit: test-guards
 	blood test
@@ -86,6 +87,6 @@ test-touch:
 test-preflight test-matrix test-full test-record test-restore:
 	python3 -B tests/harness/run.py $(@:test-%=%)
 
-.PHONY: ci-graphical ci-report ci-diagnose
-ci-graphical ci-report ci-diagnose:
+.PHONY: ci-preflight ci-graphical ci-report ci-diagnose
+ci-preflight ci-graphical ci-report ci-diagnose:
 	python3 -B tests/ci.py $(@:ci-%=%)

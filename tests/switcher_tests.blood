@@ -76,7 +76,7 @@ priv fn focus_switch_fixture(me: Obj, window: Obj) needs { Mac, Private, std.sys
     Mac.front(window, 0)
     let id = Mac.window_number(window)
     let requested = front_pid() != pid && make_key(pid, id.to_u32())
-    let ready = wait_until(1.5) {
+    let ready = wait_for_transition("focus pid=$pid window=$id", 1.5) {
         front_pid() == pid && Mac.active(me) && Mac.key_window(app()) == .Some(window)
     }
     let key_id = if Mac.key_window(app()) is .Some(key) { Mac.window_number(key) } else { 0 }

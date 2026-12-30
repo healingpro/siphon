@@ -191,6 +191,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     }
     let saved = crossing_defaults()
     defer restore_crossing(saved)
+    let blocked = frames_blocked()
     let instant = mode == "instant"
     configure_crossing(instant)
     let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
@@ -256,17 +257,17 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         assert std.hot.with_box<Reveal, bool>(pin) { r => r.last.is_some() }
     }
     let frames = "Dock frames, $mode timing"
-    let blocked = frames_blocked()
     let staging = stage_manager()
     let captured: Option<u64> = .None
     let deadline = now() + 4.0
     while blocked.is_none() && !staging && now() < deadline {
-        let .Some(p) = live_panel(token) else { break }
+        let .Some(p) = same_panel(token, id, first_pid) else { assert false; return }
         captured = p.tiles.find_index({ tile => tile.here && tile.stream.is_some() && tile.captured && tile.first_frame_deadline == 0.0 })
         if captured.is_some() { break }
         pump(0.05)
     }
-    let .Some(settled) = live_panel(token) else {
+    describe_panel(token, "capture", deadline - 4.0, deadline, 0)
+    let .Some(settled) = same_panel(token, id, first_pid) else {
         assert false
         return
     }
@@ -294,6 +295,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         pump(0.05)
     }
     std.sys.Stdio.eprintln("Switched apps after ${((now() - switch_from) * 1000.0).round()} ms")
+    describe_panel(token, "switch", switch_from, switch_until, 0)
     let .Some(switched) = live_panel(token) else {
         let hover = std.hot.with_box<App, str>(token) { state => "candidate=${state.hover.candidate} attempted=${state.hover.attempted} pending=${state.pending.is_some()}" }
         std.sys.Stdio.eprintln("No preview after switching: $hover pointer=${std.text.show(cg_mouse())} icon=${std.text.show(bounds(other))}")
@@ -311,6 +313,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         assert std.hot.try_with_box<Reveal, bool>(pin) { _ => true }.is_none()
     }
     let second = Mac.window_number(switched.panel)
+    let second_pid = Mac.pid(switched.application)
     // A magnified icon extends past the Dock's own frame. The Dock must stay
     // while the pointer rests there.
     let rest_until = now() + 0.6
@@ -323,7 +326,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
         }
     }
     // The panel may have closed during the wait, so look it up again.
-    let .Some(rested) = live_panel(token) else {
+    let .Some(rested) = same_panel(token, second, second_pid) else {
         std.sys.Stdio.eprintln("The preview closed under a resting pointer")
         assert false
         return
@@ -331,7 +334,7 @@ priv fn run_dock_crossing(mode: str, delegate: Obj, token: u64, list: Obj, icons
     assert Mac.window_number(rested.panel) == second
     move_pointer(center(flip(Mac.frame(rested.panel), screen_top())), hold_wait)
     assert inside(center(bounds(other)), screen)
-    let .Some(held) = live_panel(token) else {
+    let .Some(held) = same_panel(token, second, second_pid) else {
         assert false
         return
     }
@@ -457,27 +460,25 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
         dismiss(mut state)
         show_preview(mut state, target)
     }
-    let button: Option<Obj> = std.hot.with_box<App, Option<Obj>>(token) { state =>
-        let .Some(preview) = state.preview else { return .None }
-        for tile in preview.tiles {
-            if Mac.equal(tile.title, ns(title)) { return .Some(tile.button) }
-        }
-        .None
-    }
-    let .Some(found) = button else {
-        std.sys.Stdio.eprintln("No preview of $title")
-        return false
-    }
-    let id = std.hot.with_box<App, u32>(token) { state =>
-        let .Some(preview) = state.preview else { return 0 }
-        preview.tiles[Mac.get_tag(found).to_u64()].id
-    }
     let pid = Mac.pid(target.application)
+    let began = now()
+    finish_scan(token, target)
+    let .Some(preview) = live_panel(token) else { return false }
+    let panel = Mac.window_number(preview.panel)
+    let .Some(index) = preview.tiles.find_index({ t => Mac.equal(t.title, ns(title)) }) else { return false }
+    let id = preview.tiles[index].id
+    describe_panel(token, "click", began, began + 3.0, id)
+    let .Some(current) = same_panel(token, panel, pid) else { return false }
+    let .Some(i) = current.tiles.find_index({ t => t.id == id && id != 0 }) else { return false }
+    let found = current.tiles[i].button
+    if !(std.hot.with_box<App, bool>(token) { state => pick(state, found) == .Some(i) }) { return false }
     let owner = Mac.later(Mac.ax_app(pid))
-    let trace: Vec<str> = ["Click on $title (window $id of $pid, front ${front_pid()}) didn't arrive:"]
+    let trace: Vec<str> = []
     let start = now()
+    let source = front_pid()
     let thaw = 0.0
     let slowest = 0.0
+    let worst = ""
     Mac.click(found, 0)
     let jumped = std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }
     if freeze == .AtClick {
@@ -492,11 +493,19 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
             send_signal(pid, SIGCONT)
             thaw = -1.0
         }
+        let before = std.hot.with_box<App, str>(token) { state =>
+            if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
+        let previous = front_pid()
         let began = now()
         std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
-        slowest = std.f64.max(slowest, now() - began)
+        let elapsed = now() - began
         let step = std.hot.with_box<App, str>(token) { state =>
             if state.jump is .Some(jump) { std.text.show(jump.step) } else { "done" }
+        }
+        if elapsed > slowest {
+            slowest = elapsed
+            worst = "from=$before to=$step previousFront=$previous nextFront=${front_pid()}"
         }
         if step == "done" && ended == "" {
             ended = std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }
@@ -519,9 +528,11 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     }
     if thaw > 0.0 { send_signal(pid, SIGCONT) }
     if freeze != .Never { std.sys.Stdio.eprintln("Frozen click on $title: arrived=$arrived switched=$jumped froze=${thaw != 0.0} ended=$ended slowest=${(slowest * 1000.0).round()} ms") }
-    if freeze != .Never && (thaw == 0.0 || !jumped) { return false }
-    if slowest > 0.4 { trace.push("  siphon stopped for ${(slowest * 1000.0).round()} ms") }
-    if arrived && slowest <= 0.4 { return true }
+    let exercised = freeze == .Never || thaw != 0.0 && jumped
+    if arrived && slowest <= 0.4 && exercised { return true }
+    let status = "source=$source pid=$pid window=$id jumped=$jumped exercised=$exercised arrived=$arrived ended=$ended"
+    let timing = "continueJumpMs=${(slowest * 1000.0).round()} limitMs=400 $worst"
+    transition("click-failed", start, start + 4.0, "$status $timing")
     for line in trace { std.sys.Stdio.eprintln(line) }
     false
 }
@@ -583,15 +594,15 @@ priv fn other_desktop(s: Server) -> Option<Space> needs { Mac, Private } {
     .None
 }
 
-priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { Mac, Private, Ax } {
+priv fn titled_window(application: Obj, title: str) -> Option<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
     let none: Vec<Focus> = []
-    for window in list_windows(application, none, true, false) {
+    for window in complete_windows(application, none, true, false) {
         if Mac.equal(window.title, ns(title)) { return .Some(window.clone()) }
     }
     .None
 }
 
-priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { Mac, Private, Ax } {
+priv fn set_window(application: Obj, title: str, name: str, value: bool) needs { std.sys.Stdio, Mac, Private, Ax } {
     if titled_window(application, title) is .Some(window) && window.element is .Some(element) {
         let _ = Mac.set_attribute(element, ns(name), flag(value))
     }
@@ -985,12 +996,25 @@ priv fn check_frozen_attributes(target: Target, mut failed: Vec<str>)
 priv fn check_capture_windows(application: Obj, phase: str, mut failed: Vec<str>) needs { Mac, Private, Ax, std.sys.Stdio } {
     let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
     let raw: u64 = if ax(owner, "AXWindows") is .Some(windows) { Mac.count(windows) } else { 0 }
-    let here = list_windows(application, [], false, true)
-    let both = list_windows(application, [], false, false)
+    let here = complete_windows(application, [], false, true)
+    let both = complete_windows(application, [], false, false)
     std.sys.Stdio.eprintln("Capture $phase: raw AX=$raw current=${here.len()} both=${both.len()}")
     if !titled(here, ["siphon near"]) || !titled(both, ["siphon near", "siphon far"]) {
         failed.push("window list with capture $phase")
     }
+}
+
+@derive(Eq)
+priv enum SpaceCapture { Denied, Fallback(str), Required }
+
+priv fn space_capture(fallback: Option<str>, preflight: () -> bool) -> SpaceCapture {
+    if !preflight() { return .Denied }
+    if fallback is .Some(reason) { return .Fallback(reason.clone()) }
+    .Required
+}
+
+priv fn space_frames_ready(pictures: u64, streaming: bool) -> bool {
+    pictures == 2 && streaming
 }
 
 @timeout(ms: 120000)
@@ -1013,12 +1037,16 @@ test "live Dock previews switch Spaces" {
             for name in ["Space preview frames", "frozen-app frames"] { live_skipped(name, "there is only one desktop") }
             std.test.skip("there is only one desktop")
         }
-        if !Mac.recording() {
+        let access = space_capture(capture_override()) { Mac.recording() }
+        if access == .Denied {
             // macOS hides the titles this test uses to find windows on another Space.
             let reason = "Screen Recording permission is missing"
             for name in ["Space preview frames", "frozen-app frames"] { live_skipped(name, reason) }
             std.test.skip(reason)
         }
+        // Preflight once. After the stream starts, only delivered frames can
+        // satisfy this check. A second preflight must not skip either assertion.
+        let blocked: Option<str> = if access is .Fallback(reason) { .Some(reason.clone()) } else { .None }
         let fixture: Option<Obj> = .None
         let elsewhere: Option<Obj> = .None
         let none: Vec<Focus> = []
@@ -1028,7 +1056,9 @@ test "live Dock previews switch Spaces" {
             for i in 0..Mac.count(apps) {
                 let application = Mac.at(apps, i)
                 if Mac.get_policy(application) != 0 { continue }
-                let found = list_windows(application, none, false, false)
+                let candidate = read_windows(application, none, false, false, 0.2)
+                if !candidate.complete { continue }
+                let found = candidate.windows
                 if found.any({ w => !w.spot.here && Mac.equal(w.title, ns("siphon far")) }) { fixture = .Some(application) }
                 else if found.any({ w => w.spot.here && w.element.is_some() }) { elsewhere = .Some(application) }
             }
@@ -1051,32 +1081,34 @@ test "live Dock previews switch Spaces" {
         while now() < active_until && !(Mac.active(home) && !Mac.active(application)) { pump(0.05) }
         assert Mac.active(home) && !Mac.active(application)
         let steps = ["siphon far", "siphon near", "siphon far", "siphon near"]
-        let arrived: Vec<bool> = []
+        let click_checks: Vec<bool> = []
         let tracked: Vec<bool> = []
         std.hot.with_box_mut<App, ()>(token) { state =>
             state.trusted = true
             show_preview(mut state, target)
         }
-        let blocked = frames_blocked()
+        finish_scan(token, target)
+        let .Some(initial) = live_panel(token) else { assert false; return }
+        let panel_id = Mac.window_number(initial.panel)
+        let owner_pid = Mac.pid(application)
         let pictures: u64 = 0
+        let streaming = false
         let shown = now()
-        while pictures < 2 && now() - shown < 10.0 {
+        while blocked.is_none() && !space_frames_ready(pictures, streaming) && now() - shown < 10.0 {
             pump(0.05)
-            pictures = std.hot.with_box<App, u64>(token) { state =>
-                let .Some(preview) = state.preview else { return 0 }
-                preview.tiles.filter({ tile => if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false } }).len()
-            }
-            if blocked.is_some() { break }
+            let .Some(preview) = same_panel(token, panel_id, owner_pid) else { assert false; return }
+            describe_panel(token, "Space frames", shown, shown + 10.0, 0)
+            streaming = preview.tiles.any({ t => t.here && t.stream.is_some() && t.captured })
+            pictures = preview.tiles.filter({ tile =>
+                tile.captured && (if Mac.get_image(tile.image) is .Some(image) { Mac.image_size(image).x > 100.0 } else { false })
+            }).len()
         }
         let failed: Vec<str> = []
         if blocked is .Some(reason) { live_skipped("Space preview frames", reason) }
         else {
-            let streaming = std.hot.with_box<App, bool>(token) { state =>
-                let .Some(p) = state.preview else { return false }
-                p.tiles.any({ t => t.here && t.stream.is_some() && t.captured })
-            }
             if !streaming { failed.push("live stream for the near window") }
-            if streaming && pictures == 2 { live_passed("Space preview frames") }
+            if space_frames_ready(pictures, streaming) { live_passed("Space preview frames") }
+            else { failed.push("two Space preview frames") }
             check_capture_windows(application, "live", mut failed)
             reset_hover(token)
             if keep_alive() > 0 {
@@ -1090,7 +1122,7 @@ test "live Dock previews switch Spaces" {
         let watching = Mac.timer(Mac.class_named(c"NSTimer"), 0.1, delegate, Mac.sel(c"refresh:"), 0, true)
         defer Mac.invalidate_timer(watching)
         for title in steps {
-            arrived.push(click_through(token, target, title))
+            click_checks.push(click_through(token, target, title))
             let right = false
             let newest: u32 = 0
             let list: Vec<Window> = []
@@ -1099,7 +1131,7 @@ test "live Dock previews switch Spaces" {
                 pump(0.05)
                 newest = std.hot.with_box<App, u32>(token) { state => if state.recent.is_empty() { 0 } else { state.recent[0].id } }
                 let recent = std.hot.with_box<App, Vec<Focus>>(token) { state => state.recent.clone() }
-                list = list_windows(application, recent, false, false)
+                list = complete_windows(application, recent, false, false)
                 right = list.len() == 2 && Mac.equal(list[0].title, ns(title)) && list[0].id == newest && list[0].active && !list[1].active
                 if right { break }
             }
@@ -1199,7 +1231,7 @@ test "live Dock previews switch Spaces" {
             pump(0.15)
         }
         if !click_through(token, target, "siphon near") { failed.push("click back") }
-        for window in list_windows(application, none, false, true) {
+        for window in complete_windows(application, none, false, true) {
             if !Mac.equal(window.title, ns("siphon near")) { continue }
             if window.element is .Some(element) && ax(element, "AXCloseButton") is .Some(close) {
                 let _ = Mac.perform(close, ns("AXPress"))
@@ -1208,8 +1240,8 @@ test "live Dock previews switch Spaces" {
         let _ = Mac.activate_app(home, 0)
         pump(0.5)
         for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
-        std.sys.Stdio.eprintln("Clicks arrived: ${std.text.show(arrived)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
-        assert arrived == [true, true, true, true]
+        std.sys.Stdio.eprintln("Click checks passed: ${std.text.show(click_checks)}, focus tracked: ${std.text.show(tracked)}, images: $pictures")
+        assert click_checks == [true, true, true, true]
         assert tracked == [true, true, true, true]
         if blocked.is_none() { assert pictures == 2 }
         std.sys.Stdio.eprintln("Clicks switched Spaces from another app and within the same app")

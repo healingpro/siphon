@@ -54,11 +54,11 @@ test "live action windows" {
 @derive(Copy)
 priv struct LiveActions { token: u64, delegate: Obj, target: Target }
 
-priv fn twins(f: LiveActions) -> Vec<Window> needs { Mac, Private, Ax } {
+priv fn twins(f: LiveActions) -> Vec<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
     all_windows(f.target.application, true, false).filter { window => Mac.equal(window.title, ns(TWIN)) }
 }
 
-priv fn twin(f: LiveActions, id: u32) -> Option<Window> needs { Mac, Private, Ax } {
+priv fn twin(f: LiveActions, id: u32) -> Option<Window> needs { std.sys.Stdio, Mac, Private, Ax } {
     for window in twins(f) {
         if window.id == id { return .Some(window.clone()) }
     }
@@ -75,12 +75,14 @@ priv fn point_at(f: LiveActions, id: u32) -> Option<Tile> needs { Mac, Private, 
             std.hot.with_box_mut<App, ()>(f.token) { state => show_preview(mut state, f.target) }
         }
         if live_panel(f.token) is .Some(preview) {
+            let panel = Mac.window_number(preview.panel)
             let found = preview.tiles.find_index { tile => tile.id == id }
             let p = center(if found is .Some(i) { tile_screen_rect(preview, i) } else { Mac.frame(preview.panel) })
             move_pointer(Point { x: p.x, y: screen_top() - p.y }, 0.0)
             pump_events(if found.is_some() { 0.25 } else { 0.05 })
             // A refill can move the tile while the pointer is on its way.
-            if live_panel(f.token) is .Some(current) {
+            describe_panel(f.token, "point", began, began + 3.0, id)
+            if same_panel(f.token, panel, Mac.pid(f.target.application)) is .Some(current) {
                 let under = tile_at(current, mouse())
                 if under is .Some(i) && current.tiles[i].id == id {
                     if now() - began > 0.6 { std.sys.Stdio.eprintln("Waited ${((now() - began) * 1000.0).round()} ms for a tile") }
@@ -117,7 +119,7 @@ priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool
         return false
     }
     click_button(cg_mouse(), 2)
-    let closed = wait_until(4.0) { twin(f, id).is_none() }
+    let closed = wait_for_transition("close window=$id", 4.0) { twin(f, id).is_none() }
     let kept = twins(f).filter({ w => others.contains(w.id) }).len()
     if closed && front_pid() == Mac.pid(home) && kept == others.len() { return true }
     let me = Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication")))
@@ -154,7 +156,7 @@ priv fn swipe_down(f: LiveActions, id: u32, points: i32) -> bool needs { Mac, Pr
     for phase in [1i64, 2, 2, 2] {
         post_scroll(phase, delta)
         expected += delta
-        if !(wait_until(0.5) { tracking_swipe(f.token, panel, id, expected) }) {
+        if !(wait_for_transition("swipe panel=$panel window=$id phase=$phase delta=$expected", 0.5) { tracking_swipe(f.token, panel, id, expected) }) {
             post_scroll(8, 0) // Cancel an incomplete gesture.
             std.sys.Stdio.eprintln("Swipe delivery failed: panel=$panel window=$id phase=$phase expected=$expected")
             return false
@@ -165,7 +167,7 @@ priv fn swipe_down(f: LiveActions, id: u32, points: i32) -> bool needs { Mac, Pr
     // Only resend the end if the exact same gesture is still pending.
     for attempt in 0..2 {
         post_scroll(4, 0)
-        if (wait_until(0.5) { std.hot.with_box<App, bool>(f.token) { state => state.swipe.is_none() } }) { return true }
+        if (wait_for_transition("swipe end panel=$panel window=$id attempt=$attempt", 0.5) { std.hot.with_box<App, bool>(f.token) { state => state.swipe.is_none() } }) { return true }
         let pending = tracking_swipe(f.token, panel, id, points)
         std.sys.Stdio.eprintln("Swipe end missing: panel=$panel window=$id attempt=${attempt + 1} pending=$pending")
         if !pending { return false }
@@ -206,7 +208,7 @@ priv fn bring_front(application: Obj) needs { Mac, Private, std.sys.Stdio } {
     let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
     let _ = Mac.timeout(owner, 0.5)
     let _ = Mac.set_attribute(owner, ns("AXFrontmost"), flag(true))
-    if !(wait_until(1.5) { front_pid() == Mac.pid(application) }) { std.sys.Stdio.eprintln("Couldn't bring pid ${Mac.pid(application)} forward. In front: ${front_pid()}") }
+    if !(wait_for_transition("front PID=${Mac.pid(application)}", 1.5) { front_pid() == Mac.pid(application) }) { std.sys.Stdio.eprintln("Couldn't bring pid ${Mac.pid(application)} forward. In front: ${front_pid()}") }
 }
 
 priv fn stage(began: f64, name: str) needs { Mac, std.sys.Stdio } {
@@ -217,15 +219,6 @@ priv fn stage(began: f64, name: str) needs { Mac, std.sys.Stdio } {
 priv fn note(mut failed: Vec<str>, began: f64, step: str) needs { Mac, std.sys.Stdio } {
     std.sys.Stdio.eprintln("Failed after ${(now() - began).round()} s: $step")
     failed.push(step.clone())
-}
-
-priv fn wait_until(seconds: f64, done: () -> bool) -> bool needs { Mac, Private } {
-    let until = now() + seconds
-    while now() < until {
-        if done() { return true }
-        pump_events(0.05)
-    }
-    done()
 }
 
 @timeout(ms: 180000)
@@ -260,7 +253,9 @@ test "live preview actions reach windows on every Space" {
             for i in 0..Mac.count(apps) {
                 let application = Mac.at(apps, i)
                 if Mac.get_policy(application) != 0 { continue }
-                let found = list_windows(application, [], false, false)
+                let candidate = read_windows(application, [], false, false, 0.2)
+                if !candidate.complete { continue }
+                let found = candidate.windows
                 let away = found.filter { w => !w.spot.here && Mac.equal(w.title, ns(TWIN)) }
                 if found.len() == 4 && away.len() == 2 { fixture = .Some(application) }
                 else if away.is_empty() && found.any({ w => w.spot.here && w.element.is_some() }) { elsewhere = .Some(application) }
@@ -305,20 +300,20 @@ test "live preview actions reach windows on every Space" {
         if !close_twin(f, near[0], home, [near[1], far[0], far[1]]) { note(mut failed, began, "middle-click on this Space") }
 
         if !swipe_down(f, near[1], 160) { note(mut failed, began, "minimize swipe delivery") }
-        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "swipe toward the Dock") }
+        if !(wait_for_transition("swipe minimize", 2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "swipe toward the Dock") }
         if front_pid() != Mac.pid(home) { note(mut failed, began, "focus kept after minimizing") }
         pump_events(0.5)
         press(f, near[1], .Restore)
-        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Open } else { false } }) { note(mut failed, began, "restore button") }
+        if !(wait_for_transition("restore", 2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Open } else { false } }) { note(mut failed, began, "restore button") }
         pump_events(0.5)
         if front_pid() != Mac.pid(home) { note(mut failed, began, "focus kept after restoring") }
         press(f, near[1], .Minimize)
-        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button on this Space") }
+        if !(wait_for_transition("minimize", 2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button on this Space") }
         pump_events(0.5)
         stage(began, "swipe to maximize")
         if !swipe_down(f, near[1], -160) { note(mut failed, began, "maximize swipe delivery") }
         let full = flip(Mac.visible_frame(screen), screen_top())
-        if !(wait_until(2.5) { if twin(f, near[1]) is .Some(w) { w.status == .Open && close_to(w.frame, full) } else { false } }) {
+        if !(wait_for_transition("maximize", 2.5) { if twin(f, near[1]) is .Some(w) { w.status == .Open && close_to(w.frame, full) } else { false } }) {
             let seen = [(w.id, w.status, w.frame, w.spot) for w in twins(f)]
             note(mut failed, began, "swipe away from the Dock: target=${near[1]} expected=${std.text.show(full)} seen=${std.text.show(seen)} front=${front_pid()} fixture=${Mac.pid(application)} panel=${live_panel(token).is_some()}")
         }
@@ -327,7 +322,7 @@ test "live preview actions reach windows on every Space" {
         pump_events(0.4)
         stage(began, "maximize on another Space")
         press(f, far[1], .Maximize)
-        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) {
+        if !(wait_for_transition("maximize across Spaces", 4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) {
             let seen = [(w.id == far[1], w.spot, w.frame) for w in twins(f)]
             note(mut failed, began, "maximize on another Space: ${std.text.show(seen)}, front=${front_pid() == Mac.pid(application)}, jump=${std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }}")
         }
@@ -335,19 +330,19 @@ test "live preview actions reach windows on every Space" {
         stage(began, "shrink")
         // Shrink it so that the next maximize has something to change.
         if twin(f, far[1]) is .Some(w) && w.element is .Some(element) { let _ = set_pair(element, "AXSize", 2, 400.0, 300.0) }
-        if !(wait_until(2.0) { if twin(f, far[1]) is .Some(w) { !close_to(w.frame, full) } else { false } }) { note(mut failed, began, "shrink before maximizing again") }
+        if !(wait_for_transition("shrink", 2.0) { if twin(f, far[1]) is .Some(w) { !close_to(w.frame, full) } else { false } }) { note(mut failed, began, "shrink before maximizing again") }
 
         stage(began, "return to the first Space")
         let _ = point_at(f, near[1])
         click_button(cg_mouse(), 0)
-        if !(wait_until(4.0) { if twin(f, near[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return to the first Space") }
+        if !(wait_for_transition("return to first Space", 4.0) { if twin(f, near[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return to the first Space") }
         pump_events(0.6)
         bring_front(home)
         stage(began, "middle-click on another Space")
         if !close_twin(f, far[0], home, [near[1], far[1]]) { note(mut failed, began, "middle-click on another Space") }
         if twin(f, far[1]) is .Some(w) && w.spot.here { note(mut failed, began, "Space kept after closing") }
         press(f, far[1], .Maximize)
-        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) { note(mut failed, began, "maximize a known window on another Space") }
+        if !(wait_for_transition("maximize known window", 4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) { note(mut failed, began, "maximize a known window on another Space") }
         pump_events(0.6)
 
         stage(began, "hold a file")
@@ -355,7 +350,7 @@ test "live preview actions reach windows on every Space" {
         // even though macOS keeps activating siphon. Moving away and back tries again.
         if point_at(f, near[1]) is .Some(tile) {
             let _ = Mac.activate_app(Mac.current(Mac.class_named(c"NSRunningApplication")), 0)
-            let _ = wait_until(1.5) { front_pid() == Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication"))) }
+            let _ = wait_for_transition("activate drag source", 1.5) { front_pid() == Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication"))) }
             let pid = Mac.pid(application)
             send_signal(pid, SIGSTOP)
             defer send_signal(pid, SIGCONT)
@@ -378,7 +373,7 @@ test "live preview actions reach windows on every Space" {
         stage(began, "return after the frozen app")
         let _ = point_at(f, far[1])
         click_button(cg_mouse(), 0)
-        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return after the frozen app") }
+        if !(wait_for_transition("return after freeze", 4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here } else { false } }) { note(mut failed, began, "return after the frozen app") }
         pump_events(0.6)
 
         stage(began, "full screen")
@@ -386,16 +381,16 @@ test "live preview actions reach windows on every Space" {
             let state = if minimized { "a minimized" } else { "an open" }
             if minimized {
                 press(f, far[1], .Minimize)
-                if !(wait_until(2.0) { if twin(f, far[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button") }
+                if !(wait_for_transition("minimize far", 2.0) { if twin(f, far[1]) is .Some(w) { w.status == .Minimized } else { false } }) { note(mut failed, began, "minimize button") }
                 pump_events(0.5)
             }
             press(f, far[1], .FullScreen)
-            if !(wait_until(5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place == .FullScreen && w.spot.here } else { false } }) {
+            if !(wait_for_transition("enter full screen", 5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place == .FullScreen && w.spot.here } else { false } }) {
                 note(mut failed, began, "full screen for $state window")
             }
             pump_events(1.0)
             press(f, far[1], .FullScreen)
-            if !(wait_until(5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place != .FullScreen && w.spot.here } else { false } }) {
+            if !(wait_for_transition("leave full screen", 5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place != .FullScreen && w.spot.here } else { false } }) {
                 note(mut failed, began, "leave full screen for $state window")
             }
             pump_events(1.0)
@@ -403,7 +398,7 @@ test "live preview actions reach windows on every Space" {
 
         stage(began, "close all")
         if point_at(f, far[1]) is .Some(tile) { handle(delegate, Mac.sel(c"closeAll:"), tile.button.raw) }
-        if !(wait_until(3.0) { twins(f).is_empty() }) { note(mut failed, began, "close all") }
+        if !(wait_for_transition("close all", 3.0) { twins(f).is_empty() }) { note(mut failed, began, "close all") }
         bring_front(home)
         std.sys.Stdio.eprintln("Preview actions took ${(now() - began).round()} s")
         assert failed.is_empty()
