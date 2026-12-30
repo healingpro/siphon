@@ -363,9 +363,15 @@ priv fn preview_app() -> Option<Obj> needs { Mac } {
     if Mac.count(apps) == 0 { .None } else { .Some(Mac.at(apps, 0)) }
 }
 
-priv fn track_preview(mut session: Session, cleanup: FixtureCleanup) -> Option<Obj> needs { Mac } {
-    if session.preview is .Some(fixture) { return .Some(fixture.application) }
+priv fn track_preview(mut session: Session, initial_cleanup: FixtureCleanup) -> Option<Obj> needs { Mac } {
+    if session.preview is .Some(fixture) && !Mac.terminated(fixture.application) {
+        return .Some(fixture.application)
+    }
     let .Some(application) = preview_app() else { return .None }
+    let cleanup: FixtureCleanup = if session.preview is .Some(previous) {
+        Mac.release(previous.application)
+        .CloseWindow
+    } else { initial_cleanup }
     session.preview = .Some(PreviewFixture { application: Mac.retain(application), cleanup })
     .Some(application)
 }
