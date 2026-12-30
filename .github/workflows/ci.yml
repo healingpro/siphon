@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -117,7 +118,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       graphical: ${{ steps.diff.outputs.graphical }}
-      graphical_checks: ${{ steps.diff.outputs.graphical_checks }}
+      graphical_matrix: ${{ steps.diff.outputs.graphical_matrix }}
       app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
@@ -130,11 +131,25 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
-          all_checks='["gui","spaces","dock-bottom","dock-left","dock-right"]'
+          emit_matrix() {
+            local entries=() os check
+            for os in macos-15 macos-26; do
+              for check in "$@"; do
+                # PRs skip side Docks on macOS 15; main and manual workflow_dispatch cover all edges.
+                if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && "$os" == macos-15 && ( "$check" == dock-left || "$check" == dock-right ) ]]; then
+                  continue
+                fi
+                entries+=("{\"os\":\"$os\",\"check\":\"$check\"}")
+              done
+            done
+            echo "[$(IFS=,; echo "${entries[*]}")]"
+          }
+          fallback_matrix='[{"os":"macos-15","check":"gui"}]'
+
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "No comparison base. Running all checks."
             echo "graphical=true" >> "$GITHUB_OUTPUT"
-            echo "graphical_checks=$all_checks" >> "$GITHUB_OUTPUT"
+            echo "graphical_matrix=$(emit_matrix gui spaces dock-bottom dock-left dock-right)" >> "$GITHUB_OUTPUT"
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -145,7 +160,7 @@ jobs:
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
             echo "graphical=false" >> "$GITHUB_OUTPUT"
-            echo "graphical_checks=$all_checks" >> "$GITHUB_OUTPUT"
+            echo "graphical_matrix=$fallback_matrix" >> "$GITHUB_OUTPUT"
             echo "app=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -186,21 +201,21 @@ jobs:
           fi
 
           checks=()
-          if [[ "$graphical_gui" == true ]]; then checks+=('"gui"'); fi
-          if [[ "$graphical_spaces" == true ]]; then checks+=('"spaces"'); fi
-          if [[ "$graphical_dock" == true ]]; then checks+=('"dock-bottom"' '"dock-left"' '"dock-right"'); fi
+          if [[ "$graphical_gui" == true ]]; then checks+=(gui); fi
+          if [[ "$graphical_spaces" == true ]]; then checks+=(spaces); fi
+          if [[ "$graphical_dock" == true ]]; then checks+=(dock-bottom dock-left dock-right); fi
           if (( ${#checks[@]} > 0 )); then
             graphical=true
-            graphical_checks="[$(IFS=,; echo "${checks[*]}")]"
+            graphical_matrix=$(emit_matrix "${checks[@]}")
           else
             graphical=false
             # Keep a non-empty JSON vector so GitHub never rejects matrix parsing when skipped.
-            graphical_checks='["gui"]'
+            graphical_matrix=$fallback_matrix
           fi
 
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "graphical=$graphical" >> "$GITHUB_OUTPUT"
-          echo "graphical_checks=$graphical_checks" >> "$GITHUB_OUTPUT"
+          echo "graphical_matrix=$graphical_matrix" >> "$GITHUB_OUTPUT"
 
   # Run the same desktop checks on both sides of the Liquid Glass availability guard.
   graphical:
@@ -214,8 +229,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-        check: ${{ fromJSON(needs.changes.outputs.graphical_checks) }}
+        include: ${{ fromJSON(needs.changes.outputs.graphical_matrix) }}
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
