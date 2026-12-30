@@ -62,7 +62,14 @@ priv fn fit_window(area: Rect, window: Rect) -> Rect {
     rect(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h)
 }
 
+priv const PLAYER_HEIGHT: f64 = 92.0
+
+priv fn content_top(g: Layout) -> f64 {
+    grid_top(g.style) + (if g.player { PLAYER_HEIGHT } else { 0.0 })
+}
+
 priv struct Layout {
+    player: bool = false
     style: Appearance = Appearance {}
     frame: Rect, gap: Rect, columns: u64, tile_w: f64, tile_h: f64, grid_h: f64
 }
@@ -99,12 +106,29 @@ priv fn grid_layout(width: f64, height: f64, count: u64, style: Appearance) -> L
 }
 
 priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64, style: Appearance) -> Option<Layout> {
-    if count == 0 { return .None }
+    dock_layout(icon, screen, visible, zoom, count, style, false)
+}
+
+priv fn dock_layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64, style: Appearance, media: bool) -> Option<Layout> {
     let b = dock_bounds(icon, screen, visible, zoom)
     let width = b.right - b.left
     let height = b.top - b.bottom
     if width < 160.0 || height < 120.0 { return .None }
-    let g = grid_layout(width, height, count, style)
+    let player = media && width >= 288.0 && height >= 120.0 + PLAYER_HEIGHT
+    if count == 0 && !player { return .None }
+    let available = if player { height - PLAYER_HEIGHT } else { height }
+    let g = grid_layout(width, available, std.num.max(1, count), style)
+    if player {
+        g.player = true
+        if g.columns == 1 { g.tile_w = std.f64.max(272.0, g.tile_w) }
+        g.frame.w = std.f64.max(288.0, g.frame.w)
+        if count == 0 { g.grid_h = 0.0; g.frame.h = grid_top(style) + 8.0 }
+        g.frame.h += PLAYER_HEIGHT
+    }
+    .Some(place_panel(move g, b, icon))
+}
+
+priv fn place_panel(move g: Layout, b: Bounds, icon: Rect) -> Layout {
     let w = g.frame.w
     let h = g.frame.h
     let mid = center(icon)
@@ -122,15 +146,15 @@ priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64, s
         .Left => rect(mid.x, icon.y, frame.x - mid.x, icon.h)
         .Right => rect(frame.x + w, icon.y, mid.x - frame.x - w, icon.h)
     }
-    .Some(Layout { frame, gap, ..move g })
+    Layout { frame, gap, ..move g }
 }
 
 priv fn max_scroll(g: Layout) -> f64 {
-    std.f64.max(0.0, g.grid_h - (g.frame.h - grid_top(g.style) - 8.0))
+    std.f64.max(0.0, g.grid_h - (g.frame.h - content_top(g) - 8.0))
 }
 
 priv fn target_scroll(g: Layout, index: u64, pinned: Rect) -> f64 {
-    let desired_vis_y = g.frame.y + g.frame.h - grid_top(g.style) - (pinned.y + pinned.h)
+    let desired_vis_y = g.frame.y + g.frame.h - content_top(g) - (pinned.y + pinned.h)
     let row = (index / g.columns).to_f64()
     std.f64.max(0.0, std.f64.min(row * g.tile_h - desired_vis_y, max_scroll(g)))
 }
@@ -139,7 +163,7 @@ priv fn tile_rect_at(g: Layout, index: u64, scroll_y: f64) -> Rect {
     let col = (index % g.columns).to_f64()
     let row = (index / g.columns).to_f64()
     rect(g.frame.x + 8.0 + col * g.tile_w,
-         g.frame.y + g.frame.h - grid_top(g.style) - (row + 1.0) * g.tile_h + scroll_y,
+         g.frame.y + g.frame.h - content_top(g) - (row + 1.0) * g.tile_h + scroll_y,
          g.tile_w, g.tile_h)
 }
 
@@ -152,7 +176,7 @@ priv fn anchor(mut g: Layout, b: Bounds, pinned: Rect, index: u64, scroll_y: f64
         std.f64.max(b.left, std.f64.min(pinned.x - 8.0 - col * g.tile_w, b.right - g.frame.w)).round()
     } else { g.frame.x }
     let y = if b.edge == .Bottom { g.frame.y } else {
-        std.f64.max(b.bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h - scroll_y + grid_top(g.style) - g.frame.h, b.top - g.frame.h)).round()
+        std.f64.max(b.bottom, std.f64.min(pinned.y + (row + 1.0) * g.tile_h - scroll_y + content_top(g) - g.frame.h, b.top - g.frame.h)).round()
     }
     g.frame.x = x
     g.frame.y = y

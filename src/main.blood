@@ -24,6 +24,11 @@ priv struct App {
     trusted: bool = false
     system: Obj
     hover: Hover = Hover {}
+    folder_candidate: str = ""
+    folder: Option<FolderPanel> = .None
+    folders: Obj
+    players: Obj
+    tv: Obj
     indicator: Option<Indicator> = .None
     indicator_retry: f64 = 0.0
     native_preview: bool = false
@@ -82,6 +87,10 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         unfollow(mut state)
     } else if selector == Mac.sel(c"showSettings:") {
         show_settings(mut state)
+    } else if selector == Mac.sel(c"folderAction:") {
+        folder_action(mut state, Obj { raw: sender })
+    } else if selector == Mac.sel(c"playerAction:") {
+        player_action(mut state, Obj { raw: sender })
     } else if selector == Mac.sel(c"focus:") {
         focus(mut state, Obj { raw: sender })
     } else if command_for(selector) is .Some(command) {
@@ -187,7 +196,7 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
         c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
-        c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:", c"toggleSwitcher:", c"changeSwitcher:", c"openTrackpad:", c"openAccessibility:",
+        c"folderAction:", c"playerAction:", c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:", c"toggleSwitcher:", c"changeSwitcher:", c"openTrackpad:", c"openAccessibility:",
         c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
         c"closeWindow:", c"minimizeWindow:", c"restoreWindow:", c"maximizeWindow:", c"fullScreenWindow:"
@@ -205,11 +214,17 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let _ = Mac.timeout(system, 0.08)
     let worker = create(c"NSOperationQueue")
     Mac.serial(worker, 1)
+    let folders = create(c"NSOperationQueue")
+    Mac.serial(folders, 4)
+    let players = create(c"NSOperationQueue")
+    Mac.serial(players, 1)
+    let tv = create(c"NSOperationQueue")
+    Mac.serial(tv, 1)
     let cache = create(c"NSCache")
     Mac.limit(cache, 32)
     let style = appearance()
     let drag = Drag { count: Mac.changes(drag_board()) }
-    let state = std.hot.box_new(move App { delegate, drag, system, worker, cache, style, captures: Mac.group_create(), menu: menu(delegate) })
+    let state = std.hot.box_new(move App { delegate, drag, system, worker, folders, players, tv, cache, style, captures: Mac.group_create(), menu: menu(delegate) })
     Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
     delegate
 }

@@ -130,7 +130,7 @@ test "AppKit windows are grouped, sorted and filtered" {
             let t0 = now()
             for step in 0..12 {
                 std.hot.with_box_mut<App, ()>(app_token) { state =>
-                    tick_at(mut state, center(icon), t0 + step.to_f64() * 0.2, false) { _ => .Some(me_target) }
+                    tick_at(mut state, center(icon), t0 + step.to_f64() * 0.2, false) { _ => .Some(.AppIcon(me_target)) }
                 }
                 if step == 6 { calls_after_show = std.hot.with_box<AxFault, u64>(empty_fault) { st => st.attr_calls } }
             }

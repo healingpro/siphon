@@ -8,5 +8,11 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>List items in a Dock folder when you hover over it or browse its subfolders.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>List items in a Dock folder when you hover over it or browse its subfolders.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>List items in a Dock folder when you hover over it or browse its subfolders.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>List items in a Dock folder when you hover over it or browse its subfolders.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>List items in a Dock folder when you hover over it or browse its subfolders.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Show artwork and control playback in the selected media app from its Dock preview.</string>
     <key>LSUIElement</key><true/>
 </dict></plist>

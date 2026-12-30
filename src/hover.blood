@@ -50,6 +50,7 @@ priv fn refresh_pending(mut state: App, target: Target) needs { Mac } {
 }
 
 priv fn dismiss(mut state: App) needs { Mac, objc.BlockSys } {
+    close_folder(mut state)
     state.native_preview = false
     clear_pending(mut state)
     park(mut state)
@@ -123,10 +124,10 @@ priv fn raise_for_drag(mut state: App, index: u64) needs { Mac } {
 }
 
 priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys } {
-    let .Some(geometry) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
-                                 magnification(), windows.len(), state.style) else { return }
+    let .Some(geometry) = dock_layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen),
+                                 magnification(), windows.len(), state.style, media_source(target.application)) else { return }
     state.preview = .Some(present(state.delegate, target, windows, geometry))
-    state.reveal = start_reveal(target)
+    state.reveal = start_reveal(target.icon, target.screen)
     start_captures(mut state)
 }
 
@@ -135,7 +136,7 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
         open_preview(mut state, target, windows)
         return
     }
-    if windows.is_empty() {
+    if windows.is_empty() && !media_source(target.application) {
         dismiss(mut state)
         return
     }
@@ -147,7 +148,7 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
     let screen_frame = Mac.frame(target.screen)
     let visible_frame = Mac.visible_frame(target.screen)
     let zoom = magnification()
-    let .Some(g) = layout(target.icon, screen_frame, visible_frame, zoom, windows.len(), state.style) else {
+    let .Some(g) = dock_layout(target.icon, screen_frame, visible_frame, zoom, windows.len(), state.style, media_source(target.application)) else {
         state.preview = .Some(move preview)
         dismiss(mut state)
         return
@@ -193,11 +194,11 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
 }
 
 priv fn show_preview(mut state: App, target: Target) needs { Mac, Private, Ax, objc.BlockSys } {
-    show_preview_live(mut state, target, center(target.icon), false) { _ => .Some(target) }
+    show_preview_live(mut state, target, center(target.icon), false) { _ => .Some(.AppIcon(target)) }
 }
 
 priv fn show_preview_live(mut state: App, target: Target, p: Point, live: bool,
-                          probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
+                          probe: Point -> Option<DockHit>) needs { Mac, Private, Ax, objc.BlockSys } {
     end_jump(mut state, .Replaced)
     clear_pending(mut state)
     let until = now() + 2.5
@@ -224,7 +225,7 @@ priv fn show_preview_live(mut state: App, target: Target, p: Point, live: bool,
 priv enum Ready { Apply(Point, Target), Defer, Cancel }
 
 priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Target,
-                              probe: Point -> Option<Target>) -> Ready needs { Mac, objc.BlockSys } {
+                              probe: Point -> Option<DockHit>) -> Ready needs { Mac, objc.BlockSys } {
     if !live { return .Apply(p, fallback) }
     let current_p = mouse()
     if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 && !state.drag.active {
@@ -240,13 +241,13 @@ priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Ta
         if inside(current_p, Mac.frame(pv.panel)) || inside(current_p, pv.gap) {
             return .Apply(current_p, fallback)
         }
-        if probe(current_p) is .Some(fresh) && Mac.pid(fresh.application) == Mac.pid(fallback.application) {
+        if probe(current_p) is .Some(.AppIcon(fresh)) && Mac.pid(fresh.application) == Mac.pid(fallback.application) {
             return .Apply(current_p, fresh)
         }
         return .Defer
     }
     if current_p == p { return .Apply(current_p, fallback) }
-    if probe(current_p) is .Some(fresh) && Mac.pid(fresh.application) == Mac.pid(fallback.application) {
+    if probe(current_p) is .Some(.AppIcon(fresh)) && Mac.pid(fresh.application) == Mac.pid(fallback.application) {
         return .Apply(current_p, fresh)
     }
     clear_pending(mut state)
@@ -283,7 +284,7 @@ priv fn restart_scan(mut state: App) needs { Mac } {
 }
 
 priv fn continue_preview(mut state: App, p: Point, live: bool,
-                         probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
+                         probe: Point -> Option<DockHit>) needs { Mac, Private, Ax, objc.BlockSys } {
     let .Some(retry) = retry_scan(mut state) else { return }
     let visible = if state.preview is .Some(pv) { pv.tiles.len() } else { 0 }
     if (retry.listed.complete || retry.listed.windows.len() > visible)
@@ -309,10 +310,20 @@ priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
 }
 
 priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
-                probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
-    defer { if state.preview.is_some() { refresh_frames(mut state, time) } }
+                probe: Point -> Option<DockHit>) needs { Mac, Private, Ax, objc.BlockSys } {
+    defer { if state.preview.is_some() { refresh_frames(mut state, time); refresh_player(mut state, time) } }
+    expire_folder(mut state, time)
     let displayed: i32 = 0
     let gap = EMPTY
+    if state.folder is .Some(folder) {
+        displayed = -1
+        gap = folder.gap
+        if inside(p, Mac.frame(folder.panel)) {
+            state.hover.candidate = displayed
+            state.hover.probe = -1.0
+            return
+        }
+    }
     if state.preview.is_some() {
         let .Some(preview) = std.mem.take(mut state.preview) else { return }
         if Mac.terminated(preview.application) {
@@ -355,15 +366,38 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
         }
     } else { false }
     let idle = (state.hover.candidate == displayed || state.hover.attempted) && !pending_due
-    if idle && p == state.hover.last && time - state.hover.probe < 0.5 { return }
+    if idle && state.folder.is_none() && p == state.hover.last && time - state.hover.probe < 0.5 { return }
     state.hover.last = p
     state.hover.probe = time
-    let target = probe(p)
-    if target.is_none() && inside(p, gap) {
+    let hit = probe(p)
+    // A quick tap can open the Dock stack between mouse-button samples.
+    // A stack on the icon takes precedence over the gap to our panel.
+    if hit is .Some(.OpenStack) {
+        if displayed != 0 || state.pending.is_some() { dismiss(mut state) }
+        state.hover = Hover {}
+        return
+    }
+    if hit.is_none() && inside(p, gap) {
         state.hover.candidate = displayed
         continue_preview(mut state, p, live, probe)
         return
     }
+    // App PIDs are positive. A folder uses -1 and its URL distinguishes
+    // adjacent stacks, including while the first dwell is still pending.
+    if hit is .Some(.Folder(url, icon, screen)) {
+        let path = string_value(Mac.path(url) ?? ns(""))
+        if state.folder_candidate != path {
+            state.folder_candidate = path
+            state.hover.candidate = 0
+            if displayed == -1 { displayed = -2 }
+        }
+        if update(mut state.hover, -1, displayed, time, delay(true), delay(false)) is .Show {
+            dismiss(mut state)
+            show_folder(mut state, url, icon, screen)
+        }
+        return
+    }
+    let target: Option<Target> = if hit is .Some(.AppIcon(t)) { .Some(t) } else { .None }
     let pid = if target is .Some(t) { Mac.pid(t.application) } else { 0 }
     match update(mut state.hover, pid, displayed, time, delay(true), delay(false)) {
         .Wait => {

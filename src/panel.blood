@@ -53,6 +53,7 @@ priv struct Tile {
 }
 
 priv struct Preview {
+    player: Option<Player> = .None
     panel: Obj, scroll: Obj, application: Obj, icon: Rect, screen: Obj, gap: Rect, tiles: Vec<Tile>
     capture_enabled: bool = false, viewport: Option<Rect> = .None, peek_after: f64 = 0.0
     refilled_at: f64 = 0.0, guard_tile: Option<u64> = .None, guard_until: f64 = 0.0
@@ -190,7 +191,7 @@ priv fn panel_views(geometry: Layout, name: Obj, icon: Option<Obj>, sample: bool
     let content = view(c"NSView", rect(0.0, 0.0, w, h))
     let body = panel_body(content, geometry.style.background, sample)
     add_header(body, name, icon, geometry.frame, geometry.style)
-    let scroll = view(c"NSScrollView", rect(8.0, 8.0, w - 16.0, h - grid_top(geometry.style) - 8.0))
+    let scroll = view(c"NSScrollView", rect(8.0, 8.0, w - 16.0, h - content_top(geometry) - 8.0))
     Mac.draws_background(scroll, false)
     Mac.vertical(scroll, true)
     Mac.scroller(scroll, 1)
@@ -201,7 +202,7 @@ priv fn panel_views(geometry: Layout, name: Obj, icon: Option<Obj>, sample: bool
 }
 
 priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
-                      geometry: Layout, existing: Vec<Tile>) -> (Obj, Obj, Obj, Vec<Tile>) needs { Mac } {
+                      geometry: Layout, existing: Vec<Tile>, old_player: Option<Player>) -> (Obj, Obj, Obj, Vec<Tile>, Option<Player>) needs { Mac } {
     let icon = Mac.icon(application)
     let (content, scroll, grid) = panel_views(geometry, Mac.name(application) ?? ns("Windows"), icon, false)
     Mac.associate(grid, Mac.sel(c"siphonState"), number(key(delegate)), 1)
@@ -211,7 +212,17 @@ priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
         let picture = if saved.is_some() { saved } else { icon }
         tiles.push(move tile(.Some(delegate), grid, windows[i], picture, saved.is_some(), i, geometry))
     }
-    (content, scroll, grid, move tiles)
+    let player: Option<Player> = if geometry.player {
+        if old_player is .Some(existing_player) {
+            Mac.set_frame(existing_player.strip, move player_frame(geometry))
+            Mac.add(content, existing_player.strip)
+            .Some(existing_player.clone())
+        } else { .Some(add_player(delegate, content, geometry, icon)) }
+    } else {
+        if old_player is .Some(old) { Mac.cancel(old.job) }
+        .None
+    }
+    (content, scroll, grid, move tiles, player)
 }
 
 priv fn floating_panel(frame: Rect) -> Obj needs { Mac } {
@@ -233,10 +244,10 @@ priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: L
     let panel = floating_panel(geometry.frame)
     Mac.inactive_tooltips(panel, true)
     let empty: Vec<Tile> = []
-    let (content, scroll, _grid, tiles) = build_content(delegate, application, windows, geometry, empty)
+    let (content, scroll, _grid, tiles, player) = build_content(delegate, application, windows, geometry, empty, .None)
     Mac.content(panel, content)
     Mac.show(panel)
-    Preview { panel, scroll, application, icon: target.icon, screen, gap: geometry.gap, tiles }
+    Preview { player, panel, scroll, application, icon: target.icon, screen, gap: geometry.gap, tiles }
 }
 
 priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
@@ -249,7 +260,7 @@ priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
 
 priv fn update_panel(delegate: Obj, move preview: Preview, target: Target, windows: Vec<Window>,
                      geometry: Layout, scroll_y: f64) -> Preview needs { Mac } {
-    let (content, scroll, grid, tiles) = build_content(delegate, preview.application, windows, geometry, preview.tiles)
+    let (content, scroll, grid, tiles, player) = build_content(delegate, preview.application, windows, geometry, preview.tiles, preview.player)
     Mac.set_window_frame(preview.panel, move geometry.frame, false)
     Mac.content(preview.panel, content)
     if scroll_y > 0.0 { Mac.scroll_point(grid, move Point { x: 0.0, y: scroll_y }) }
@@ -258,7 +269,7 @@ priv fn update_panel(delegate: Obj, move preview: Preview, target: Target, windo
     let screen = Mac.retain(target.screen)
     Mac.release(preview.screen)
     Preview {
-        panel: preview.panel, scroll, application: preview.application, icon: target.icon, screen
+        player, panel: preview.panel, scroll, application: preview.application, icon: target.icon, screen
         gap: geometry.gap, tiles, refilled_at: now()
     }
 }
@@ -303,6 +314,7 @@ priv fn highlight(mut preview: Preview, mut current: Option<u64>, p: Point) need
 }
 
 priv fn close_preview(preview: Preview) needs { Mac } {
+    if preview.player is .Some(player) { Mac.cancel(player.job) }
     Mac.hide(preview.panel, 0)
     release_tiles(preview.tiles)
     Mac.release(preview.application)

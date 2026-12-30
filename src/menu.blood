@@ -93,6 +93,6 @@ priv fn refresh(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     if !state.trusted {
         state.hover = Hover {}
         clear_pending(mut state)
-        if state.preview.is_some() { dismiss(mut state) }
+        if state.preview.is_some() || state.folder.is_some() { dismiss(mut state) }
     }
 }

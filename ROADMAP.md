@@ -2,7 +2,7 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 6 are complete. Phases 7 and 8 are underway.
+**Current state.** Phases 1 through 6 are complete. Phases 7 through 9 are underway.
 
 The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
@@ -150,8 +150,12 @@ The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions
 
 - [ ] **Media player:** playback controls and artwork.
 - [ ] **Other media sources:** compatible apps are supported too. Investigate first.
-- [ ] **Folder previews:** hovering a Dock folder shows its contents.
-- [ ] **Folder navigation:** browse subfolders, sort files and show or hide hidden items.
+- [x] **Folder previews:** hovering a Dock folder shows its contents.
+- [x] **Folder navigation:** browse subfolders, sort files and show or hide hidden items.
+
+**Media compatibility.** Music and TV expose the same playback commands and track and artwork properties in their scripting dictionaries. On macOS 27.4, hovering each running app showed its window preview and the option to enable playback. The [widget test](tests/widget_tests.blood) sent Apple events to a local player fixture and verified transport, track changes, artwork and fallbacks. Playback with Automation granted to the actual apps remains unverified.
+
+**Folders.** On macOS 27.4, a temporary Dock folder opened on all three edges with both timing modes, auto-hide and magnification on and off. The widget test checked the displayed names, page navigation, sorting, hidden items and recovery from a denied read.
 
 **Done when:** unavailable media or denied folder access leaves window previews working normally.
 

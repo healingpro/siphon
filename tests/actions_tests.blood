@@ -87,7 +87,7 @@ priv fn finish_scan(token: u64, target: Target) needs { Mac, Private, Ax, objc.B
     while (std.hot.with_box<App, bool>(token) { state => state.pending.is_some() }) && now() < until {
         pump_events(0.05)
         std.hot.with_box_mut<App, ()>(token) { state =>
-            continue_preview(mut state, center(target.icon), false) { _ => .Some(target) }
+            continue_preview(mut state, center(target.icon), false) { _ => .Some(.AppIcon(target)) }
         }
     }
 }
@@ -149,7 +149,7 @@ priv fn follow_up(f: ActionFixture, seconds: f64) needs { Mac, Private, Ax, objc
             let .Some(preview) = state.preview else { return }
             let p = center(Mac.frame(preview.panel))
             let target = f.target
-            tick_at(mut state, p, now(), false) { _ => .Some(target) }
+            tick_at(mut state, p, now(), false) { _ => .Some(.AppIcon(target)) }
         }
     }
 }
