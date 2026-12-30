@@ -413,7 +413,18 @@ test "live Dock crossings" {
             assert false
             return
         }
-        let icons = live_icons(list, std.sys.Env.var("SIPHON_FIXTURES") ?? "")
+        // Dock's AX list can appear before both disposable apps have usable windows.
+        let fixtures = std.sys.Env.var("SIPHON_FIXTURES") ?? ""
+        let began = now()
+        let icons = live_icons(list, fixtures)
+        if icons.len() < 2 && !fixtures.is_empty() {
+            std.sys.Stdio.eprintln("Dock fixtures ready at first scan: ${icons.len()}/2")
+            while icons.len() < 2 && now() < began + 3.0 {
+                pump(0.05)
+                icons = live_icons(list, fixtures)
+            }
+            std.sys.Stdio.eprintln("Dock fixtures ready after ${now() - began}s: ${icons.len()}/2")
+        }
         assert icons.len() > 1
         let original = cg_mouse()
         defer move_pointer(original, 0.05)

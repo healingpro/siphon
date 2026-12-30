@@ -76,6 +76,25 @@ class Harness(unittest.TestCase):
             run.verify(original)
             self.assertFalse(run.SNAPSHOT.exists())
 
+    def test_restore_after_stack_reappears(self):
+        # The terminating Dock can flush its old stack after our first write.
+        original = {"autohide": False, "persistent-others": [{"id": 7}]}
+        run.checkpoint({"dock": original, "stack": "file:///test/", "pointer": ["20", "30"]})
+        tile = {"tile-data": {"file-data": {"_CFURLString": "file:///test/"}}}
+        stale = {**original, "persistent-others": [{"id": 7}, tile]}
+        attempts = []
+
+        def flush():
+            attempts.append(1)
+            if len(attempts) == 1:
+                run.settings(stale)
+
+        with patch.object(run, "restart", flush):
+            run.restore()
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(run.SNAPSHOT.exists())
+        run.verify(original)
+
     def test_failed_verification_keeps_recovery(self):
         run.checkpoint({"dock": {"autohide": False}, "pointer": ["20", "30"]})
         with patch.object(run, "restart", lambda: run.settings({"autohide": 0})):

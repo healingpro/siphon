@@ -66,9 +66,20 @@ def restore():
         return
     state = plistlib.loads(SNAPSHOT.read_bytes())
     if "dock" in state:
-        settings(state["dock"])
+        expected = state["dock"]
+        settings(expected)
         restart()
-        verify(state["dock"])
+        # The old Dock can leave our temporary stack behind after restart.
+        # Reapply once only for that extra item. Retain the journal on failure.
+        tiles = settings().get("persistent-others", [])
+        saved = expected.get("persistent-others", [])
+        last = tiles[-1].get("tile-data", {}) if tiles else {}
+        url = last.get("file-data", {}).get("_CFURLString")
+        if state.get("stack") and url == state["stack"] and tiles[:-1] == saved:
+            print("Temporary stack survived restart, restoring again")
+            settings(expected)
+            restart()
+        verify(expected)
     native("warp", *state["pointer"])
     if native("pointer").decode().split() != state["pointer"]:
         raise RuntimeError("Pointer did not return")
@@ -102,9 +113,10 @@ def transaction():
 def matrix(state, folder, run):
     original = settings()
     state["dock"] = original
+    state["stack"] = folder.resolve().as_uri() + "/"
     checkpoint(state)
     tile = {"tile-type": "directory-tile", "tile-data": {"file-data": {
-        "_CFURLString": folder.resolve().as_uri() + "/", "_CFURLStringType": 15}}}
+        "_CFURLString": state["stack"], "_CFURLStringType": 15}}}
     for edge, hide, zoom in CASES:
         native("session")
         changes = dict(orientation=edge, autohide=hide, magnification=zoom, largesize=128.0)
