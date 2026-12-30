@@ -526,6 +526,44 @@ priv fn click_frozen(token: u64, target: Target, title: str, freeze: Freeze, las
     false
 }
 
+// The target can stop answering after focus and identity were established.
+// Freeze only the fixture, immediately after its matching ID was read.
+priv layer FreezeBeforeRaise(pid: i32, expected: u32): Ax needs { Mac, Private, Mover } {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
+        Mac.attribute(element, name, mut raw)
+    }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        let fp = symbol(c"_AXUIElementGetWindow")
+        if fp == 0 { return -25208 }
+        let error = Private.read_id(fp, element, mut result)
+        if error == 0 && result == expected { send_signal(pid, SIGSTOP) }
+        error
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 { Mac.timeout(element, seconds) }
+    fn clock() -> f64 { now() }
+}
+
+priv fn recovered_raise(token: u64, pid: i32, id: u32, began: f64) -> bool needs { std.sys.Stdio, Mac, Private, Mover, Ax } {
+    let elapsed = now() - began
+    let owner = Mac.later(Mac.ax_app(pid))
+    let paused = std.hot.with_box<App, bool>(token) { state =>
+        state.jump is .Some(j) && j.id == id && j.pause > began && j.step == .Resign
+    }
+    let raw: u64 = 0
+    let frozen = Mac.timeout(owner, 0.05) == 0 && Mac.attribute(owner, ns("AXHidden"), mut raw) == AX_CANNOT_COMPLETE
+    if raw != 0 { Mac.cf_release(raw) }
+    send_signal(pid, SIGCONT)
+    let until = now() + 2.5
+    while now() < until && (std.hot.with_box<App, bool>(token) { state => state.jump.is_some() }) {
+        pump(0.05)
+        std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+    }
+    let arrived = std.hot.with_box<App, bool>(token) { state => state.jump.is_none() && state.jump_end == .Arrived }
+    let same = focused_window(owner) is .Some(current) && window_id(current) == id && front_pid() == pid
+    std.sys.Stdio.eprintln("Freeze before raise: window=$id frozen=$frozen paused=$paused elapsed=${(elapsed * 1000.0).round()} ms arrived=$arrived same=$same")
+    frozen && paused && elapsed <= 0.4 && arrived && same
+}
+
 priv fn keep_jumping(token: u64, seconds: f64) -> f64 needs { Mac, Private, Ax } {
     let slowest = 0.0
     let until = now() + seconds
@@ -1049,6 +1087,18 @@ test "live Dock previews switch Spaces" {
                 std.sys.Stdio.eprintln("Expected $title first: newest=$newest, listed ${std.text.show(seen)}")
             }
         }
+        let fixture_pid = Mac.pid(application)
+        let owner = Mac.later(Mac.ax_app(fixture_pid))
+        let id = if focused_window(owner) is .Some(focused) { window_id(focused) } else { 0 }
+        if id != 0 && front_pid() == fixture_pid {
+            std.hot.with_box_mut<App, ()>(token) { state => start_jump(mut state, application, id) }
+            defer send_signal(fixture_pid, SIGCONT)
+            let began = now()
+            provide { FreezeBeforeRaise(fixture_pid, id) } {
+                std.hot.with_box_mut<App, ()>(token) { state => continue_jump(mut state) }
+            }
+            if !recovered_raise(token, fixture_pid, id, began) { failed.push("freeze between focus and raise") }
+        } else { failed.push("missing focus before raise") }
         if !click_frozen(token, target, "siphon far", .AtClick, 0.6) { failed.push("click an app that freezes") }
         pump(0.15)
         if !click_frozen(token, target, "siphon near", .AtFocus, 0.6) { failed.push("click an app that freezes on focus") }

@@ -18,13 +18,6 @@ priv fn ax_flag_read(element: Obj, name: str, deadline: f64, mut busy: bool) -> 
     Mac.kind(value, Mac.class_named(c"NSNumber")) && Mac.boolean(value)
 }
 
-priv fn hidden_state(owner: Obj) -> Option<bool> needs { Mac, Ax } {
-    let busy = false
-    let value = ax_flag_read(owner, "AXHidden", 0.0, mut busy)
-    if busy { return .None }
-    .Some(value)
-}
-
 priv fn read_focused_window(owner: Obj, deadline: f64, mut busy: bool) -> Option<Obj> needs { Mac, Ax } {
     let names = ["AXFocusedWindow", "AXMainWindow"]
     for name in names {
