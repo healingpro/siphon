@@ -349,10 +349,9 @@ priv fn check_warm_reuse(fixture: CaptureFixture, stream: Obj)
         assert state.preview.is_none()
         assert state.peek.is_none() && state.warm.len() == 2
         open_preview(mut state, fixture.target, fixture.windows)
-        if state.preview is .Some(panel) {
-            assert panel.tiles[0].stream == .Some(stream) && panel.tiles[0].captured
-            assert panel.tiles[1].captured
-        } else { assert false }
+        let .Some(panel) = state.preview else { assert false; return }
+        assert panel.tiles[0].stream == .Some(stream) && panel.tiles[0].captured
+        assert panel.tiles[1].captured
         dismiss(mut state)
     }
 }
@@ -369,11 +368,10 @@ priv fn check_late_frames(fixture: CaptureFixture, retired: Obj, stale: Obj)
         assert stream_phase(retired) == .Retired
         open_preview(mut state, fixture.target, fixture.reversed)
         receive(mut state, retired, stale)
-        if state.preview is .Some(panel) {
-            assert panel.tiles[0].stream.is_none() && panel.tiles[0].captured
-            let .Some(cached) = Mac.get_image(panel.tiles[0].image) else { assert false; return }
-            assert bright(cached)
-        } else { assert false }
+        let .Some(panel) = state.preview else { assert false; return }
+        assert panel.tiles[0].stream.is_none() && panel.tiles[0].captured
+        let .Some(cached) = Mac.get_image(panel.tiles[0].image) else { assert false; return }
+        assert bright(cached)
     }
     paint_fixture(fixture.a, true)
     paint_fixture(fixture.b, false)
@@ -400,19 +398,17 @@ priv fn check_capture_fallback(fixture: CaptureFixture, stale: Obj)
         let .Some(current) = state.preview else { assert false; return }
         let .Some(live) = current.tiles[0].stream else { assert false; return }
         unavailable(mut state, live, false)
-        if state.preview is .Some(blank) {
-            assert !blank.tiles[0].captured && blank.tiles[0].stream == .Some(live)
-            assert Mac.frame(blank.tiles[0].image) == image_area(232.0, 166.0, Appearance {})
-        } else { assert false }
+        let .Some(blank) = state.preview else { assert false; return }
+        assert !blank.tiles[0].captured && blank.tiles[0].stream == .Some(live)
+        assert Mac.frame(blank.tiles[0].image) == image_area(232.0, 166.0, Appearance {})
         receive(mut state, live, stale)
         if state.preview is .Some(resumed) { assert resumed.tiles[0].captured }
         unavailable(mut state, live, true)
-        if state.preview is .Some(panel) {
-            assert !panel.tiles[0].captured && panel.tiles[0].stream.is_none()
-            assert Mac.equal(panel.tiles[0].title, ns("Same"))
-            assert Mac.get_image(panel.tiles[0].image).is_some() == Mac.icon(fixture.target.application).is_some()
-            assert panel.tiles[1].captured
-        } else { assert false }
+        let .Some(panel) = state.preview else { assert false; return }
+        assert !panel.tiles[0].captured && panel.tiles[0].stream.is_none()
+        assert Mac.equal(panel.tiles[0].title, ns("Same"))
+        assert Mac.get_image(panel.tiles[0].image).is_some() == Mac.icon(fixture.target.application).is_some()
+        assert panel.tiles[1].captured
         Mac.save_integer(defaults(), 0, ns("keepAliveSeconds"))
         dismiss(mut state)
         assert state.warm.is_empty()

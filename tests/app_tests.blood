@@ -349,10 +349,11 @@ priv fn fixture_window(preview: Obj, name: str) -> Option<Window> needs { Mac, P
 @derive(Copy)
 priv enum FixtureCleanup { CloseWindow, QuitPreview }
 
-priv struct PreviewFixture { application: Obj, name: str, cleanup: FixtureCleanup }
+@derive(Copy)
+priv struct PreviewFixture { application: Obj, cleanup: FixtureCleanup }
 
 priv struct Session {
-    directory: str
+    name: str, path: str
     siphon: Option<Obj> = .None
     preview: Option<PreviewFixture> = .None
 }
@@ -362,38 +363,36 @@ priv fn preview_app() -> Option<Obj> needs { Mac } {
     if Mac.count(apps) == 0 { .None } else { .Some(Mac.at(apps, 0)) }
 }
 
-priv fn track_preview(mut session: Session, name: str, cleanup: FixtureCleanup) -> Option<Obj> needs { Mac } {
+priv fn track_preview(mut session: Session, cleanup: FixtureCleanup) -> Option<Obj> needs { Mac } {
     if session.preview is .Some(fixture) { return .Some(fixture.application) }
     let .Some(application) = preview_app() else { return .None }
-    session.preview = .Some(PreviewFixture { application: Mac.retain(application), name: name.clone(), cleanup })
+    session.preview = .Some(PreviewFixture { application: Mac.retain(application), cleanup })
     .Some(application)
 }
 
 priv fn open_fixture(mut session: Session) -> (Window, Obj) needs { Mac, Private, Ax, TestValues, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let name = std.path.file_name(session.directory) catch { _ => fail Problem { what: "invalid fixture directory" } }
-    let path = "${session.directory}/$name.ppm"
-    write_fixture(path)?
+    write_fixture(session.path)?
     let cleanup: FixtureCleanup = if preview_app().is_some() { .CloseWindow } else { .QuitPreview }
     let command = std.sys.command("/usr/bin/open")
-    for value in ["-g", "-a", "Preview", path.clone()] { std.sys.arg(mut command, value) }
+    for value in ["-g", "-a", "Preview", session.path.clone()] { std.sys.arg(mut command, value) }
     std.sys.timeout(mut command, 20000000000)
     let _ = std.sys.Process.run(command) catch {
         _ => {
-            let _ = track_preview(mut session, name, cleanup)
+            let _ = track_preview(mut session, cleanup)
             fail Problem { what: "Preview didn't open the fixture" }
         }
     }
     let until = now() + 20.0
     while now() < until {
         pump(0.25)
-        let .Some(preview) = track_preview(mut session, name, cleanup) else { continue }
-        let .Some(window) = fixture_window(preview, name) else { continue }
+        let .Some(preview) = track_preview(mut session, cleanup) else { continue }
+        let .Some(window) = fixture_window(preview, session.name) else { continue }
         let corner = Point { x: 0.0, y: 40.0 }
         if window.element is .Some(element) {
             let _ = Mac.set_attribute(element, ns("AXPosition"), Mac.later(TestValues.create(1, mut corner)))
         }
         pump(0.3)
-        return (fixture_window(preview, name) ?? window, preview)
+        return (fixture_window(preview, session.name) ?? window, preview)
     }
     fail Problem { what: "the fixture's window never appeared in Preview" }
 }
@@ -707,7 +706,7 @@ priv fn close_fixture(mut session: Session) needs { Mac, Private, Ax, Launch } {
         let _ = Launch.quit(preview)
         let quit_until = now() + 2.0
         while now() < quit_until && !Mac.terminated(preview) { pump(0.05) }
-    } else if fixture_window(preview, fixture.name) is .Some(window) && window.element is .Some(element)
+    } else if fixture_window(preview, session.name) is .Some(window) && window.element is .Some(element)
               && ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
 }
 
@@ -722,7 +721,8 @@ test "denied Screen Recording keeps Settings and Dock previews usable" {
         let original = cg_mouse()
         let directory = std.test.TempDir.with_prefix("siphon-fixture")?
         defer std.test.TempDir.close_quiet(move directory)
-        let session = Session { directory: directory.path() }
+        let name = std.path.file_name(directory.path())?
+        let session = Session { path: directory.join("$name.ppm")?, name: move name }
         let problem = try {
             denied(built_bundle(), token, mut session)?
             ""

@@ -238,11 +238,10 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
                          probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
     let .Some(retry) = retry_scan(mut state) else { return }
     let visible = if state.preview is .Some(pv) { pv.tiles.len() } else { 0 }
-    if retry.listed.complete || retry.listed.windows.len() > visible {
-        if check_live_after_read(mut state, p, live, retry.target, probe) is .Apply(current_p, target) {
-            apply_windows(mut state, target, retry.listed.windows, current_p)
-            if retry.listed.complete { clear_pending(mut state) }
-        }
+    if (retry.listed.complete || retry.listed.windows.len() > visible)
+        && check_live_after_read(mut state, p, live, retry.target, probe) is .Apply(current_p, target) {
+        apply_windows(mut state, target, retry.listed.windows, current_p)
+        if retry.listed.complete { clear_pending(mut state) }
     }
     if retry.expired { clear_pending(mut state) }
 }

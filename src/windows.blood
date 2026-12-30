@@ -120,17 +120,17 @@ priv fn group_tabs(mut scan: Scan, deadline: f64, mut busy: bool) -> Vec<Window>
         if busy { break }
         let .Some(element) = row.window.element else { continue }
         let tabs = std.mem.replace(mut row.tabs, .Standalone)
-        row.tabs = match move tabs {
-            .Reading(bar) => {
-                let titles = background_tabs(mut bar, element, deadline, mut busy)
-                if busy { .Reading(move bar) }
-                else {
-                    release_bar(bar)
-                    if move titles is .Some(names) { .Bar(move names) } else { .NoBar }
-                }
-            }
-            done => move done
+        let bar = match move tabs {
+            .Reading(progress) => move progress
+            done => { row.tabs = move done; continue }
         }
+        let titles = background_tabs(mut bar, element, deadline, mut busy)
+        if busy {
+            row.tabs = .Reading(move bar)
+            break
+        }
+        release_bar(bar)
+        row.tabs = if move titles is .Some(names) { .Bar(move names) } else { .NoBar }
     }
     if busy { return [row.window.clone() for row in scan.found] }
     let unclaimed: Vec<TabTitle> = []
