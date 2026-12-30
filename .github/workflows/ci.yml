@@ -34,8 +34,9 @@ jobs:
           fi
 
   # Keep the required "verify" check even when the macOS matrix is skipped.
+  # The graphical jobs can fail without blocking a merge.
   verify:
-    needs: [changes, build]
+    needs: [changes, build, app]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -46,12 +47,18 @@ jobs:
           else
             test "${{ needs.build.result }}" = success
           fi
+          if [[ "${{ needs.changes.outputs.app }}" == true ]]; then
+            test "${{ needs.app.result }}" = success
+          else
+            test "${{ needs.app.result }}" = skipped
+          fi
 
   changes:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       graphical: ${{ steps.diff.outputs.graphical }}
+      app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,6 +73,7 @@ jobs:
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "No comparison base. Running all checks."
             echo "graphical=true" >> "$GITHUB_OUTPUT"
+            echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -75,12 +83,15 @@ jobs:
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
             echo "graphical=false" >> "$GITHUB_OUTPUT"
+            echo "app=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # Exclude only byte-for-byte renames. A move with edits counts as a change.
           inputs=$(git diff --name-only --find-renames=100% --diff-filter=r "$BASE" HEAD -- \
-            '*.blood' ':!.agents/**' package.lock native/ .github/workflows/ci.yml)
+            '*.blood' ':!.agents/**' package.lock native/ tests/ .github/workflows/ci.yml)
+          # The Makefile and this workflow name these files, so moving one is a change too.
+          inputs+=$(git diff --name-only --no-renames "$BASE" HEAD -- native/ 'tests/*.sh')
           # The graphical jobs use the test targets, not the app bundling rules.
           tests=$(git diff --name-only -G 'GUI_TEST|SIPHON_(GUI|LIVE)|(^|[[:space:]])test[:-]|blood test' \
             "$BASE" HEAD -- Makefile)
@@ -89,6 +100,65 @@ jobs:
           else
             echo "graphical=false" >> "$GITHUB_OUTPUT"
           fi
+          # Any Makefile rule can change how the app is bundled and signed.
+          if [[ -n "$inputs" ]] || ! git diff --quiet "$BASE" HEAD -- Makefile; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Launch the signed bundle itself. The graphical jobs run its code inside the tests.
+  app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    name: app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anomalyco/blood/.github/actions/setup-blood@dev
+
+      - name: Launch the signed app and open Settings
+        run: make test-app 2>&1 | tee app.log
+
+      # Only this disposable runner's privacy settings change. The test checks
+      # the result in the launched app before it relies on it.
+      - name: Allow Accessibility and deny Screen Recording for siphon
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" <<'SQL'
+          INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version)
+          VALUES ('kTCCServiceAccessibility', 'local.siphon.siphon', 0, 2, 4, 1),
+                 ('kTCCServiceScreenCapture', 'local.siphon.siphon', 0, 0, 4, 1);
+          SQL
+          sudo pkill -x tccd || true
+          # Close the permission prompt left by the first launch.
+          pkill -x universalAccessAuthWarn || true
+          sleep 2
+
+      - name: Test Settings and Dock previews without Screen Recording
+        if: ${{ !cancelled() }}
+        run: make test-denied 2>&1 | tee denied.log
+
+      - name: Capture the screen
+        if: failure()
+        run: screencapture -x screen.png
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: app-${{ matrix.os }}
+          path: |
+            *.png
+            *.log
+            ~/Library/Logs/DiagnosticReports/siphon*
 
   # Run the same desktop checks on both sides of the Liquid Glass availability guard.
   graphical:
@@ -145,6 +215,9 @@ jobs:
           make test 2>&1 | tee test.log
           make test-spaces 2>&1 | tee spaces.log
           if grep -E "(were|was) skipped" test.log spaces.log; then exit 1; fi
+          # A run without live frames still passes its other checks, so require them by name.
+          tests/require-live.sh test.log "window frames" "resized frames" "other-Space frames"
+          tests/require-live.sh spaces.log "Space preview frames" "frozen-app frames"
 
       - name: Test with tabs preferred and windows minimizing into their app icon
         if: ${{ !cancelled() && matrix.check == 'windows' }}
@@ -179,7 +252,11 @@ jobs:
               defaults write com.apple.dock magnification -bool $magnification
               killall Dock
               sleep 4
-              make test-dock 2>&1 | tee -a dock.log || {
+              log="dock-$autohide-$magnification.log"
+              {
+                make test-dock 2>&1 | tee "$log" &&
+                  tests/require-live.sh "$log" "Dock frames, default timing" "Dock frames, instant timing"
+              } || {
                 failed=1
                 screencapture -x "dock-$autohide-$magnification.png"
               }

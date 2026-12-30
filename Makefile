@@ -6,7 +6,7 @@ BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
 APP_INPUTS := package.blood workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
-.PHONY: app run test test-live test-dock test-spaces test-windows
+.PHONY: app run test test-app test-denied test-live test-dock test-spaces test-windows
 app: $(BINARY)
 
 # macOS Make 3.81 rounds timestamps to seconds. Catch edits in the same second.
@@ -37,6 +37,17 @@ test:
 test-windows:
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit windows are'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit windows on'
+
+# Checks the signed bundle and opens Settings from its menu bar item. This starts
+# its own copy of siphon and quits only that copy. The terminal needs Accessibility.
+APP_TEST = codesign --verify --strict --verbose=2 $(APP) && SIPHON_BUNDLE="$(realpath $(APP))"
+test-app: app
+	$(APP_TEST) SIPHON_APP=smoke $(GUI_TEST) -k 'signed app opens'
+
+# Needs a session where siphon.app has Accessibility allowed and Screen Recording
+# denied, such as a CI runner. It reports what is missing and never changes privacy settings.
+test-denied: app
+	$(APP_TEST) SIPHON_APP=denied $(GUI_TEST) -k 'denied Screen Recording'
 
 # Moves the pointer and switches Spaces. Each check runs alone because they share both.
 # Leave the desktop unlocked with two running Dock apps.

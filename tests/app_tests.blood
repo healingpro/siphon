@@ -1,0 +1,769 @@
+namespace siphon
+
+// Opt-in only. These checks start the built app through Launch Services, so
+// macOS judges its permissions apart from the terminal's. Run them with
+// make test-app and make test-denied on an unlocked desktop.
+priv extern service Launch {
+    @objc("fileURLWithPath:") fn file_url(cls: Obj, path: Obj) -> Obj
+    @objc("configuration") fn configuration(cls: Obj) -> Obj
+    @objc("setCreatesNewApplicationInstance:") fn new_instance(obj: Obj, value: bool)
+    @objc("setActivates:") fn activates(obj: Obj, value: bool)
+    @objc("setAddsToRecentItems:") fn add_recent(obj: Obj, value: bool)
+    @objc("setArguments:") fn set_arguments(obj: Obj, values: Obj)
+    @objc("openApplicationAtURL:configuration:completionHandler:") fn open_app(obj: Obj, url: Obj, config: Obj, b: objc.OnceBlock<fn(u64, u64) -> ()>)
+    @objc("terminate") fn quit(obj: Obj) -> bool
+    @objc("forceTerminate") fn force_quit(obj: Obj) -> bool
+    @objc("UTF8String") fn utf8(obj: Obj) -> std.ffi.CStr
+    @objc("greenComponent") fn green(obj: Obj) -> f64
+    @objc("blueComponent") fn blue(obj: Obj) -> f64
+}
+
+// Report problems as data. A failed assert would end the process and leave
+// the launched app running.
+@derive(Show)
+priv struct Problem { what: str }
+
+priv const BUNDLE_ID: str = "local.siphon.siphon"
+
+// ---- Accessibility
+
+priv fn string_of(value: Obj) -> str needs { Mac, Launch } {
+    if !Mac.kind(value, Mac.class_named(c"NSString")) { return "" }
+    std.ffi.CStr.to_str(Launch.utf8(value)) ?? ""
+}
+
+priv fn ax_text(element: Obj, name: str) -> str needs { Mac, Launch } {
+    if ax(element, name) is .Some(value) { string_of(value) } else { "" }
+}
+
+priv fn descendants(root: Obj, depth: u64) -> Vec<Obj> needs { Mac } {
+    let found: Vec<Obj> = [root]
+    let next: u64 = 0
+    for _ in 0..depth {
+        let end = found.len()
+        for i in next..end {
+            let .Some(children) = ax(found[i], "AXChildren") else { continue }
+            for j in 0..Mac.count(children) { found.push(Mac.at(children, j)) }
+        }
+        next = end
+    }
+    found
+}
+
+priv fn static_text(root: Obj, value: str) -> Option<Obj> needs { Mac } {
+    for element in descendants(root, 6) {
+        if attr_is(element, "AXRole", "AXStaticText") && attr_is(element, "AXValue", value) { return .Some(element) }
+    }
+    .None
+}
+
+// A setting's control carries the row's title as its description. Its role
+// differs between macOS versions.
+priv fn control_named(root: Obj, name: str) -> Option<Obj> needs { Mac } {
+    for element in descendants(root, 6) {
+        if attr_is(element, "AXDescription", name) && !attr_is(element, "AXRole", "AXStaticText") { return .Some(element) }
+    }
+    .None
+}
+
+priv fn print_outline(element: Obj, indent: str, depth: u64) needs { Mac, Launch, std.sys.Stdio } {
+    let role = ax_text(element, "AXRole")
+    let title = ax_text(element, "AXTitle")
+    let description = ax_text(element, "AXDescription")
+    let value = ax_text(element, "AXValue")
+    std.sys.Stdio.eprintln("$indent$role title=\"$title\" description=\"$description\" value=\"$value\"")
+    if depth == 0 { return }
+    let .Some(children) = ax(element, "AXChildren") else { return }
+    for i in 0..Mac.count(children) { print_outline(Mac.at(children, i), "$indent  ", depth - 1) }
+}
+
+// ---- Launching the built app
+
+priv fn bundle_path(application: Obj) -> str needs { Mac, Launch } {
+    if Mac.bundle_url(application) is .Some(url) && Mac.path(url) is .Some(path) { string_of(path) } else { "" }
+}
+
+priv fn siphon_pids() -> Vec<i32> needs { Mac } {
+    let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns(BUNDLE_ID))
+    [Mac.pid(Mac.at(apps, i)) for i in 0..Mac.count(apps)]
+}
+
+// Launch Services hands back the exact process it started, so another copy of
+// siphon, installed or already running, can't stand in for it.
+priv fn launch_bundle(bundle: str, mut started: Option<Obj>) -> Obj needs { Mac, Launch, objc.BlockSys, std.sys.Stdio } fails { Problem } {
+    let earlier = siphon_pids()
+    let config = Launch.configuration(Mac.class_named(c"NSWorkspaceOpenConfiguration"))
+    Launch.new_instance(config, true)
+    Launch.activates(config, false)
+    Launch.add_recent(config, false)
+    // Show the icon for this run only, whatever the Mac's own preference says.
+    let arguments = Mac.autorelease(create(c"NSMutableArray"))
+    for value in ["-NSStatusItem Visible siphon", "YES", "-NSStatusItem VisibleCC siphon", "YES"] { Mac.add_object(arguments, ns(value)) }
+    Launch.set_arguments(config, arguments)
+    // The reply arrives on another thread, and associated objects are safe to share.
+    let reply = Mac.autorelease(create(c"NSObject"))
+    let app_key = Mac.sel(c"siphonLaunched")
+    let error_key = Mac.sel(c"siphonLaunchError")
+    let done = Mac.completion() { application, error =>
+        if application != 0 { Mac.associate(reply, app_key, Obj { raw: application }, 769) }
+        else if error != 0 { Mac.associate(reply, error_key, Mac.description(Obj { raw: error }), 769) }
+        else { Mac.associate(reply, error_key, ns("no reason given"), 769) }
+    }
+    Launch.open_app(workspace(), Launch.file_url(Mac.class_named(c"NSURL"), ns(bundle)), config, done)
+    objc.release(move done)
+    let until = now() + 30.0
+    while now() < until && Mac.associated(reply, app_key).is_none() && Mac.associated(reply, error_key).is_none() { pump(0.05) }
+    if Mac.associated(reply, error_key) is .Some(reason) { fail Problem { what: "Launch Services couldn't start $bundle: ${string_of(reason)}" } }
+    let .Some(found) = Mac.associated(reply, app_key) else {
+        fail Problem { what: "Launch Services didn't answer within 30 seconds. If siphon appears later, quit it." }
+    }
+    let pid = Mac.pid(found)
+    if earlier.contains(pid) { fail Problem { what: "Launch Services returned siphon $pid, which was already running" } }
+    started = .Some(Mac.retain(found))
+    let path = bundle_path(found)
+    if path != bundle { fail Problem { what: "siphon started from $path instead of $bundle" } }
+    if !Mac.equal(Mac.bundle_id(found) ?? ns(""), ns(BUNDLE_ID)) { fail Problem { what: "the launched app has the wrong bundle identifier" } }
+    std.sys.Stdio.eprintln("Launched $path as process $pid")
+    found
+}
+
+priv fn stop_app(application: Obj) needs { Mac, Launch, std.sys.Stdio } {
+    let _ = Launch.quit(application)
+    let until = now() + 6.0
+    while now() < until && !Mac.terminated(application) { pump(0.1) }
+    if Mac.terminated(application) { return }
+    std.sys.Stdio.eprintln("Process ${Mac.pid(application)} ignored the request to quit, so it was stopped")
+    let _ = Launch.force_quit(application)
+    pump(0.5)
+}
+
+priv fn describe_app(application: Obj) needs { Mac, Launch, std.sys.Stdio } {
+    let pid = Mac.pid(application)
+    if Mac.terminated(application) {
+        std.sys.Stdio.eprintln("Process $pid is no longer running. Look for a siphon report in ~/Library/Logs/DiagnosticReports.")
+        return
+    }
+    std.sys.Stdio.eprintln("Process $pid is running from ${bundle_path(application)}. Its accessibility tree:")
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 1.0)
+    if ax(owner, "AXExtrasMenuBar") is .Some(bar) { print_outline(bar, "  ", 3) } else { std.sys.Stdio.eprintln("  no menu bar item") }
+    let .Some(windows) = ax(owner, "AXWindows") else { return }
+    for i in 0..Mac.count(windows) { print_outline(Mac.at(windows, i), "  ", 4) }
+}
+
+priv fn settings_window(owner: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(windows) = ax(owner, "AXWindows") else { return .None }
+    for i in 0..Mac.count(windows) {
+        if attr_is(Mac.at(windows, i), "AXTitle", "siphon Settings") { return .Some(Mac.at(windows, i)) }
+    }
+    .None
+}
+
+priv fn first_child(element: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(children) = ax(element, "AXChildren") else { return .None }
+    if Mac.count(children) == 0 { .None } else { .Some(Mac.at(children, 0)) }
+}
+
+// macOS 27 moves items that don't fit into an overflow menu, where apps can't
+// list them until it opens.
+priv fn open_overflow() needs { Mac } {
+    let agents = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.MenuBarAgent"))
+    if Mac.count(agents) == 0 { return }
+    let owner = Mac.later(Mac.ax_app(Mac.pid(Mac.at(agents, 0))))
+    let _ = Mac.timeout(owner, 1.0)
+    let .Some(bar) = ax(owner, "AXExtrasMenuBar") else { return }
+    for item in descendants(bar, 1) {
+        if attr_is(item, "AXIdentifier", "menu-bar-overflow-indicator") { let _ = Mac.perform(item, ns("AXPress")) }
+    }
+}
+
+priv fn status_item(application: Obj, owner: Obj) -> Obj needs { Mac } fails { Problem } {
+    let start = now()
+    let opened = false
+    while now() - start < 15.0 {
+        if Mac.terminated(application) { fail Problem { what: "siphon quit before its menu bar item appeared" } }
+        if ax(owner, "AXExtrasMenuBar") is .Some(bar) && first_child(bar) is .Some(item) { return item }
+        if !opened && now() - start > 5.0 {
+            open_overflow()
+            opened = true
+        }
+        pump(0.1)
+    }
+    fail Problem { what: "siphon's menu bar item never appeared" }
+}
+
+// Open Settings the way a user does, from the menu bar item.
+priv fn open_settings(application: Obj) -> Obj needs { Mac, Launch } fails { Problem } {
+    let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
+    let _ = Mac.timeout(owner, 2.0)
+    let item = status_item(application, owner)?
+    if settings_window(owner).is_some() { fail Problem { what: "Settings was open before the menu was used" } }
+    // The menu tracks the mouse until it closes, so this call times out
+    // instead of returning. The wait below checks that the menu opened.
+    let _ = Mac.timeout(item, 0.5)
+    let _ = Mac.perform(item, ns("AXPress"))
+    let command: Option<Obj> = .None
+    let menu_until = now() + 5.0
+    while command.is_none() && now() < menu_until {
+        pump(0.1)
+        for entry in descendants(item, 2) {
+            if attr_is(entry, "AXTitle", "Settings…") { command = .Some(entry) }
+        }
+    }
+    let .Some(found) = command else { fail Problem { what: "the menu bar item didn't open a menu with Settings" } }
+    let error = Mac.perform(found, ns("AXPress"))
+    let until = now() + 10.0
+    while now() < until {
+        pump(0.1)
+        if Mac.terminated(application) { fail Problem { what: "siphon quit while opening Settings" } }
+        if settings_window(owner) is .Some(window) && control_named(window, "Launch at login").is_some() { return window }
+    }
+    fail Problem { what: "Settings didn't open with its controls from the menu (AXPress returned $error)" }
+}
+
+priv fn built_bundle() -> str needs { std.sys.Env } {
+    let bundle = std.sys.Env.var("SIPHON_BUNDLE") ?? ""
+    assert bundle != ""
+    bundle
+}
+
+priv fn smoke(bundle: str, mut started: Option<Obj>) needs { Mac, Launch, objc.BlockSys, std.sys.Stdio } fails { Problem } {
+    if !Mac.trusted() { fail Problem { what: "Missing precondition: this test process needs Accessibility access" } }
+    let application = launch_bundle(bundle, mut started)?
+    let _ = open_settings(application)?
+    // A crash on the next run-loop pass would leave the window up for a moment.
+    pump(2.5)
+    if Mac.terminated(application) { fail Problem { what: "siphon quit after opening Settings" } }
+}
+
+@timeout(ms: 120000)
+test "signed app opens Settings from the menu bar" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Launch, objc.BlockSys } {
+        if std.sys.Env.var("SIPHON_APP") != .Some("smoke") { std.test.skip("run make test-app") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let started: Option<Obj> = .None
+        let problem = try {
+            smoke(built_bundle(), mut started)?
+            ""
+        } catch { Problem { what } => what }
+        if problem != "" {
+            std.sys.Stdio.eprintln("App check failed: $problem")
+            if started is .Some(application) { describe_app(application) }
+        }
+        if started is .Some(application) { stop_app(application) }
+        assert problem == ""
+        std.sys.Stdio.eprintln("The signed app opened Settings from its menu bar item")
+    } }
+}
+
+// ---- Previews without Screen Recording
+
+// Ask the bundle itself. The binary would inherit the terminal's permissions
+// if this ran it directly.
+priv fn bundle_permissions(bundle: str) -> str needs { Mac, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let file = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/siphon-diagnose.txt"
+    for attempt in 1..=3 {
+        // open appends to this file, so clear the previous answer.
+        std.sys.Fs.write(file, []) catch { _ => fail Problem { what: "couldn't write $file" } }
+        let command = std.sys.command("/usr/bin/open")
+        for value in ["-W", "-n", "-g", "--stdout", file.clone(), bundle.clone(), "--args", "--diagnose"] { std.sys.arg(mut command, value) }
+        std.sys.timeout(mut command, 20000000000)
+        let output = std.sys.Process.run_status(command) catch { std.sys.IoError { kind } => {
+            fail Problem { what: if kind is .TimedOut { "$bundle didn't report its permissions within 20 seconds" } else { "couldn't run open" } }
+        } }
+        let text = std.sys.Fs.read_text(file) catch { _ => fail Problem { what: "couldn't read $file" } }
+        // open -W fails with "Unable to block on application" if siphon answers and
+        // quits before open finds its process, so only the answer counts.
+        if text.contains("Screen Recording: ") { return text.trim() }
+        std.sys.Stdio.eprintln("Permission request $attempt got no answer after ${output.elapsed_ms} ms. open said: ${output.stderr.trim()}")
+        pump(1.0)
+    }
+    fail Problem { what: "$bundle didn't report its permissions" }
+}
+
+priv fn check_preconditions(bundle: str) needs { Mac, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let missing: Vec<str> = []
+    if !Mac.trusted() { missing.push("this test process needs Accessibility access") }
+    if !Mac.recording() { missing.push("this test process needs Screen Recording access to inspect siphon's windows") }
+    if !Mac.can_post() { missing.push("this test process needs permission to move the pointer") }
+    // A second copy would follow the same pointer and could answer the click.
+    if !siphon_pids().is_empty() { missing.push("another copy of siphon is running, so quit it first") }
+    let state = bundle_permissions(bundle)?
+    std.sys.Stdio.eprintln("Launched app permissions: $state")
+    if !state.contains("Accessibility: yes") { missing.push("siphon.app needs Accessibility allowed") }
+    if !state.contains("Screen Recording: no") { missing.push("siphon.app needs Screen Recording denied") }
+    for what in missing { std.sys.Stdio.eprintln("Missing precondition: $what") }
+    if !missing.is_empty() { fail Problem { what: "nothing was checked. Missing preconditions: ${missing.len()}" } }
+}
+
+@derive(Copy)
+priv struct Shot { pixels: Obj, w: f64, h: f64 }
+
+priv fn shoot(id: u32) -> Option<Shot> needs { Mac, Private, Bitmap } {
+    let raw = grab_image(id, true)
+    if raw == 0 { return .None }
+    defer Mac.cf_release(raw)
+    let image = Mac.autorelease(frame_image(raw))
+    let pixels = Bitmap.decode(Mac.class_named(c"NSBitmapImageRep"), Bitmap.tiff(image))
+    .Some(Shot { pixels, w: Mac.pixel_width(raw).to_f64(), h: Mac.pixel_height(raw).to_f64() })
+}
+
+// Read a grid of colors from part of a window. Both rectangles have a top-left origin.
+priv fn swatch(shot: Shot, part: Rect, window: Rect) -> Vec<f64> needs { Mac, Bitmap, Launch } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let steps: u64 = 32
+    let colors: Vec<f64> = []
+    for row in 0..steps {
+        for column in 0..steps {
+            let x = (part.x - window.x + part.w * (column.to_f64() + 0.5) / steps.to_f64()) / window.w * shot.w
+            let y = (part.y - window.y + part.h * (row.to_f64() + 0.5) / steps.to_f64()) / window.h * shot.h
+            if x < 0.0 || y < 0.0 || x >= shot.w || y >= shot.h { continue }
+            let color = Bitmap.pixel(shot.pixels, x.to_i64(), y.to_i64())
+            colors.push(Bitmap.red(color))
+            colors.push(Launch.green(color))
+            colors.push(Launch.blue(color))
+        }
+    }
+    colors
+}
+
+// Zero for identical swatches and one for black against white.
+priv fn difference(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    if a.is_empty() || a.len() != b.len() { return 1.0 }
+    let total = 0.0
+    for i in 0..a.len() { total += (a[i] - b[i]).abs() }
+    total / a.len().to_f64()
+}
+
+// The fixture is solid magenta, which neither siphon nor Preview's icon uses.
+priv fn magenta(shot: Shot) -> u64 needs { Mac, Bitmap, Launch } {
+    let whole = rect(0.0, 0.0, 1.0, 1.0)
+    let colors = swatch(shot, whole, whole)
+    let found: u64 = 0
+    for i in 0..colors.len() / 3 {
+        if colors[i * 3] > 0.7 && colors[i * 3 + 1] < 0.45 && colors[i * 3 + 2] > 0.7 { found += 1 }
+    }
+    found
+}
+
+// The part of a tile its app icon covers. Icons shrink to fit but never grow, and
+// some systems supply them at 32 points, so the rest of the tile shows the panel.
+priv fn icon_area(tile: Rect, style: Appearance, icon: f64) -> Rect {
+    let area = image_area(tile.w, tile.h, style)
+    let side = std.f64.min(icon, std.f64.min(area.w, area.h)) * 0.75
+    let top = tile.y + tile.h - area.y - area.h
+    rect(tile.x + area.x + (area.w - side) / 2.0, top + (area.h - side) / 2.0, side, side)
+}
+
+priv fn write_fixture(path: str) needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.bytes.of_str("P6\n320 240\n255\n")
+    for _ in 0..320 * 240 {
+        bytes.push(255)
+        bytes.push(0)
+        bytes.push(255)
+    }
+    std.sys.Fs.write(path, bytes) catch { _ => fail Problem { what: "couldn't write $path" } }
+}
+
+priv fn fixture_window(preview: Obj) -> Option<Window> needs { Mac, Private, Ax } {
+    for window in list_windows(preview, [], false, false) {
+        if Mac.contains(window.title, ns("siphon-fixture")) { return .Some(window.clone()) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Session {
+    siphon: Option<Obj> = .None
+    preview: Option<Obj> = .None
+    // True when this test started Preview, so it may quit it.
+    opened: bool = false
+}
+
+priv fn preview_app() -> Option<Obj> needs { Mac } {
+    let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.Preview"))
+    if Mac.count(apps) == 0 { .None } else { .Some(Mac.at(apps, 0)) }
+}
+
+priv fn open_fixture(mut session: Session) -> Window needs { Mac, Private, Ax, TestValues, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/siphon-fixture.ppm"
+    write_fixture(path)?
+    session.opened = preview_app().is_none()
+    let command = std.sys.command("/usr/bin/open")
+    for value in ["-g", "-a", "Preview", path.clone()] { std.sys.arg(mut command, value) }
+    std.sys.timeout(mut command, 20000000000)
+    let _ = std.sys.Process.run(command) catch {
+        _ => {
+            // It may have started anyway. Record it for cleanup.
+            if preview_app() is .Some(preview) { session.preview = .Some(Mac.retain(preview)) }
+            fail Problem { what: "Preview didn't open the fixture" }
+        }
+    }
+    let until = now() + 20.0
+    while now() < until {
+        pump(0.25)
+        let .Some(preview) = preview_app() else { continue }
+        if session.preview.is_none() { session.preview = .Some(Mac.retain(preview)) }
+        let .Some(window) = fixture_window(preview) else { continue }
+        // Keep it clear of the panel, whose material shows what lies behind.
+        let corner = Point { x: 0.0, y: 40.0 }
+        if window.element is .Some(element) {
+            let _ = Mac.set_attribute(element, ns("AXPosition"), Mac.later(TestValues.create(1, mut corner)))
+        }
+        pump(1.0)
+        return fixture_window(preview) ?? window
+    }
+    fail Problem { what: "the fixture's window never appeared in Preview" }
+}
+
+priv fn dock_icon(application: Obj) -> Option<Obj> needs { Mac } {
+    let .Some(dock) = desktop_dock() else { return .None }
+    let .Some(list) = dock_list(Mac.pid(dock)) else { return .None }
+    let .Some(url) = Mac.bundle_url(application) else { return .None }
+    for item in descendants(list, 1) {
+        if ax(item, "AXURL") is .Some(target) && Mac.equal(target, url) { return .Some(item) }
+    }
+    .None
+}
+
+// Use the launched app's saved appearance, so both panels have the same layout.
+priv fn copy_appearance() needs { Mac } {
+    clear_appearance()
+    let .Some(domain) = Mac.domain(defaults(), ns(BUNDLE_ID)) else { return }
+    for name in ["thumbnailPercent", "previewBackground", "showAppHeader", "showTitles", "titleSize", "titleTruncation"] {
+        if Mac.get(domain, ns(name)) is .Some(value) { Mac.save(defaults(), value, ns(name)) }
+    }
+}
+
+priv struct Reference { style: Appearance, side: f64, icon: Vec<f64>, live: Vec<f64>, blank: Vec<f64> }
+
+priv fn own_swatch(token: u64, title: Obj, side: f64) -> Option<(Vec<f64>, u64)> needs { Mac, Private, Bitmap, Launch } {
+    let .Some(preview) = live_panel(token) else { return .None }
+    let .Some(index) = preview.tiles.find_index({ tile => Mac.equal(tile.title, title) }) else { return .None }
+    let .Some(shot) = shoot(Mac.window_number(preview.panel).to_u32()) else { return .None }
+    let top = screen_top()
+    let tile = flip(tile_screen_rect(preview, index), top)
+    let style = std.hot.with_box<App, Appearance>(token) { state => state.style }
+    .Some((swatch(shot, icon_area(tile, style, side), flip(Mac.frame(preview.panel), top)), magenta(shot)))
+}
+
+// Show the same previews from this process, which may record the screen. This
+// proves the fixture's pixels would be found if siphon displayed them.
+priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
+    needs { Mac, Private, Ax, Bitmap, Launch, objc.BlockSys, std.sys.Stdio } fails { Problem } {
+    let style = appearance()
+    let .Some(picture) = Mac.icon(target.application) else { fail Problem { what: "Preview has no icon" } }
+    let side = Mac.image_size(picture).x
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        state.trusted = true
+        state.style = style
+        show_preview(mut state, target)
+    }
+    let until = now() + 10.0
+    let captured = false
+    while !captured && now() < until {
+        pump(0.1)
+        if live_panel(token) is .Some(preview) {
+            captured = preview.tiles.any({ tile => Mac.equal(tile.title, title) && tile.captured && tile.first_frame_deadline == 0.0 })
+        }
+    }
+    pump(0.3)
+    let shown = own_swatch(token, title, side)
+    reset_hover(token)
+    let stopped = std.hot.with_box_mut<App, bool>(token) { state => shutdown_captures(mut state) }
+    if !stopped {
+        fail Problem { what: "the test process's own capture didn't stop" }
+    }
+    if !captured { fail Problem { what: "the test process couldn't capture the fixture, so missing pixels would prove nothing" } }
+    let .Some((live, seen)) = shown else { fail Problem { what: "the test process couldn't read its own live preview" } }
+    if seen == 0 { fail Problem { what: "the live preview showed no fixture pixels, so missing pixels would prove nothing" } }
+    let windows = list_windows(target.application, [], show_minimized(), current_space_only())
+    let .Some(g) = layout(target.icon, Mac.frame(target.screen), Mac.visible_frame(target.screen), magnification(), windows.len(), style) else {
+        fail Problem { what: "the previews don't fit this screen" }
+    }
+    std.hot.with_box_mut<App, ()>(token) { state => state.preview = .Some(present(state.delegate, target, windows, g)) }
+    pump(0.5)
+    let plain = own_swatch(token, title, side)
+    // The same panel with nothing in its tiles.
+    if live_panel(token) is .Some(preview) { for tile in preview.tiles { Mac.hidden(tile.image, true) } }
+    pump(0.3)
+    let empty = own_swatch(token, title, side)
+    reset_hover(token)
+    let .Some((icon, stray)) = plain else { fail Problem { what: "the test process couldn't read its own icon preview" } }
+    if stray > 0 || difference(icon, live) < 0.1 { fail Problem { what: "the icon preview looks like the live one, so they can't be told apart" } }
+    let .Some((blank, _)) = empty else { fail Problem { what: "the test process couldn't read its own empty preview" } }
+    if difference(icon, blank) < 0.05 { fail Problem { what: "Preview's icon can't be told apart from an empty tile" } }
+    std.sys.Stdio.eprintln("Reference previews: $seen fixture samples when captured, none with the $side-point icon")
+    Reference { style, side, icon, live, blank }
+}
+
+// Every window siphon has on screen: Settings, a preview panel or a full-size peek.
+priv fn window_ids(pid: i32) -> Vec<u32> needs { Mac } {
+    let ids: Vec<u32> = []
+    let .Some(rows) = Mac.window_list(1, 0) else { return ids }
+    let _ = Mac.later(rows)
+    for i in 0..Mac.count(rows) {
+        let row = Mac.at(rows, i)
+        if number_at(row, "kCGWindowOwnerPID") != pid.to_f64() { continue }
+        ids.push(number_at(row, "kCGWindowNumber").to_u32())
+    }
+    ids
+}
+
+priv fn watch_pixels(pid: i32, panel: u32, seconds: f64, phase: str) needs { Mac, Private, Bitmap, Launch } fails { Problem } {
+    let until = now() + seconds
+    let looks: u64 = 0
+    while now() < until {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        for id in window_ids(pid) {
+            let .Some(shot) = shoot(id) else { continue }
+            if magenta(shot) > 0 { fail Problem { what: "window $id showed the fixture's pixels $phase" } }
+            if id == panel { looks += 1 }
+        }
+        pump(0.1)
+    }
+    if looks == 0 { fail Problem { what: "siphon's preview couldn't be inspected $phase" } }
+}
+
+@derive(Copy)
+priv struct Panel { window: Obj, tile: Obj, id: u32 }
+
+priv fn find_panel(owner: Obj, title: Obj) -> Option<Panel> needs { Mac, Private } {
+    let .Some(windows) = ax(owner, "AXWindows") else { return .None }
+    for i in 0..Mac.count(windows) {
+        let window = Mac.at(windows, i)
+        if attr_is(window, "AXTitle", "siphon Settings") { continue }
+        for element in descendants(window, 6) {
+            let .Some(name) = ax(element, "AXDescription") else { continue }
+            if attr_is(element, "AXRole", "AXButton") && Mac.equal(name, title) {
+                return .Some(Panel { window, tile: element, id: window_id(window) })
+            }
+        }
+    }
+    .None
+}
+
+priv fn hover_icon(icon: Obj, away: Point) needs { Mac, Pointer } {
+    move_pointer(away, 1.0)
+    if dock_flag("autohide") {
+        let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
+        let place = center(bounds(icon))
+        let edge = edge_for(bounds(icon), screen)
+        move_pointer(edge_point(edge, screen, place), 0.75)
+    }
+    move_pointer(center(bounds(icon)), 0.1)
+}
+
+priv fn wait_panel(application: Obj, owner: Obj, title: Obj, phase: str) -> Panel needs { Mac, Private } fails { Problem } {
+    let until = now() + 6.0
+    while now() < until {
+        pump(0.1)
+        if Mac.terminated(application) { fail Problem { what: "siphon quit $phase" } }
+        if find_panel(owner, title) is .Some(panel) && panel.id != 0 { return panel }
+    }
+    fail Problem { what: "no preview named after the fixture's window opened $phase" }
+}
+
+// Closing Settings can bring Preview forward. Put Finder there instead, so the
+// click below has something to change.
+priv fn leave_preview(preview: Obj) needs { Mac } fails { Problem } {
+    let finders = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.finder"))
+    if Mac.count(finders) == 0 { fail Problem { what: "Finder isn't running" } }
+    let finder = Mac.at(finders, 0)
+    let until = now() + 5.0
+    while now() < until {
+        let _ = Mac.activate_app(finder, 0)
+        pump(0.5)
+        if front_pid() == Mac.pid(finder) { return }
+    }
+    if front_pid() == Mac.pid(preview) { fail Problem { what: "Preview stayed in front after Settings closed" } }
+}
+
+priv fn click_at(p: Point) needs { Mac, Pointer } {
+    let kinds: Vec<u32> = [1, 2]
+    for kind in kinds {
+        let event = Mac.mouse_event(0, kind, move Point { ..p }, 0)
+        if event == 0 { continue }
+        Pointer.post_input(0, event)
+        Mac.cf_release(event)
+        pump(0.08)
+    }
+}
+
+// Wait out window and control animations. Two equal readings in a row are the final picture.
+priv fn settled_colors(id: u32, part: Rect, window: Rect) -> Vec<f64> needs { Mac, Private, Bitmap, Launch } fails { Problem } {
+    let last: Vec<f64> = []
+    let until = now() + 6.0
+    while now() < until {
+        pump(0.4)
+        let colors: Vec<f64> = if shoot(id) is .Some(shot) { swatch(shot, part, window) } else { [] }
+        if !colors.is_empty() && difference(last, colors) < 0.002 { return colors }
+        last = colors
+    }
+    fail Problem { what: "the Appearance sample couldn't be read or never stopped changing" }
+}
+
+// The sample's header names its example app.
+priv fn header_shown(window: Obj, sample: Rect) -> bool needs { Mac } {
+    if static_text(window, "Preview") is .Some(text) { inside(center(bounds(text)), sample) } else { false }
+}
+
+priv fn check_sample(window: Obj) needs { Mac, Private, Bitmap, Launch, std.sys.Stdio } fails { Problem } {
+    let .Some(heading) = static_text(window, "Appearance") else { fail Problem { what: "Settings has no Appearance section" } }
+    let .Some(below) = static_text(window, "Thumbnail size") else { fail Problem { what: "Settings has no thumbnail size" } }
+    let .Some(control) = control_named(window, "Show app header") else { fail Problem { what: "Settings has no app header option" } }
+    let frame = bounds(window)
+    let top = bounds(heading).y + bounds(heading).h
+    let sample = rect(frame.x, top, frame.w, bounds(below).y - top)
+    if sample.h < 100.0 || sample.y + sample.h > frame.y + frame.h { fail Problem { what: "the Appearance sample isn't on screen" } }
+    let id = window_id(window)
+    let header = header_shown(window, sample)
+    let before = settled_colors(id, sample, frame)?
+    let _ = Mac.perform(control, ns("AXPress"))
+    // Put the option back before reporting a problem. siphon saves it at once.
+    let after = try settled_colors(id, sample, frame)
+    let flipped = header_shown(window, sample) != header
+    let _ = Mac.perform(control, ns("AXPress"))
+    let changed = difference(before, after?)
+    let restored = difference(before, settled_colors(id, sample, frame)?)
+    std.sys.Stdio.eprintln("Appearance sample: header was $header, flipped=$flipped, changed by $changed, restored to within $restored")
+    if !flipped || changed < 0.005 { fail Problem { what: "changing Show app header didn't redraw the sample" } }
+    if header_shown(window, sample) != header || restored > 0.002 { fail Problem { what: "restoring Show app header didn't restore the sample" } }
+}
+
+priv fn button_reads(window: Obj, name: str, title: str) -> bool needs { Mac } {
+    if control_named(window, name) is .Some(control) { attr_is(control, "AXTitle", title) } else { false }
+}
+
+// ScreenCaptureKit logs each request in the process that made it. Look for this
+// process's own requests too, so an empty result can't come from missing logs.
+priv fn check_no_streams(pid: i32) needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let own = std.sys.Process.pid()
+    let command = std.sys.command("/usr/bin/log")
+    let filter = "processIdentifier == $pid || (processIdentifier == $own && sender == \"ScreenCaptureKit\")"
+    for value in ["show", "--last", "6m", "--info", "--debug", "--style", "compact", "--predicate", filter] { std.sys.arg(mut command, value) }
+    std.sys.timeout(mut command, 90000000000)
+    let output = std.sys.Process.run(command) catch { _ => fail Problem { what: "couldn't read the system log" } }
+    let app_lines: u64 = 0
+    let app_requests: Vec<str> = []
+    let own_requests: u64 = 0
+    for line in output.stdout.lines() {
+        let request = line.contains("(ScreenCaptureKit)")
+        if line.contains("[$pid:") {
+            app_lines += 1
+            if request { app_requests.push(line.clone()) }
+        } else if request && line.contains("[$own:") { own_requests += 1 }
+    }
+    std.sys.Stdio.eprintln("System log: $app_lines lines from siphon, ${app_requests.len()} from its ScreenCaptureKit, $own_requests from the test's")
+    for i in 0..std.num.min(5, app_requests.len()) { std.sys.Stdio.eprintln(app_requests[i]) }
+    if own_requests == 0 || app_lines == 0 { fail Problem { what: "the system log is incomplete, so it can't rule out a capture stream" } }
+    if !app_requests.is_empty() { fail Problem { what: "siphon used ScreenCaptureKit without permission" } }
+}
+
+priv fn denied(bundle: str, token: u64, mut session: Session)
+    needs { Mac, Private, Ax, Bitmap, Launch, Pointer, TestValues, objc.BlockSys, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    check_preconditions(bundle)?
+    let fixture = open_fixture(mut session)?
+    let title = Mac.retain(fixture.title)
+    let .Some(preview) = session.preview else { fail Problem { what: "Preview isn't running" } }
+    let .Some(icon) = dock_icon(preview) else { fail Problem { what: "Preview has no Dock icon" } }
+    let screen = Mac.at(screens(), 0)
+    let area = flip(Mac.frame(screen), screen_top())
+    let away = Point { x: area.x + area.w / 2.0, y: area.y + 4.0 }
+    move_pointer(away, 0.5)
+    copy_appearance()
+    let target = Target { application: preview, icon: flip(bounds(icon), screen_top()), screen }
+    let reference = make_reference(token, target, title)?
+
+    let application = launch_bundle(bundle, mut session.siphon)?
+    let pid = Mac.pid(application)
+    let settings = open_settings(application)?
+    if !button_reads(settings, "Accessibility", "Allowed") || !button_reads(settings, "Screen Recording", "Allow…") {
+        fail Problem { what: "Settings doesn't show Accessibility allowed and Screen Recording denied" }
+    }
+    check_sample(settings)?
+    std.sys.Stdio.eprintln("Settings redrew its sample with Screen Recording denied")
+    // The panel's material shows what lies behind it, and the reference had no Settings window there.
+    if ax(settings, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
+    pump(0.5)
+    leave_preview(preview)?
+
+    let owner = Mac.later(Mac.ax_app(pid))
+    let _ = Mac.timeout(owner, 2.0)
+    hover_icon(icon, away)
+    let first = wait_panel(application, owner, title, "on the first hover")?
+    // The tile's button is named after the window even when its caption is missing.
+    if static_text(first.window, string_of(title)).is_none() { fail Problem { what: "the preview shows no window title. Turn on Show window titles if it is off" } }
+    watch_pixels(pid, first.id, 3.0, "on the first hover")?
+    let .Some(shot) = shoot(first.id) else { fail Problem { what: "siphon's preview closed early" } }
+    let shown = swatch(shot, icon_area(bounds(first.tile), reference.style, reference.side), bounds(first.window))
+    let to_icon = difference(shown, reference.icon)
+    let to_live = difference(shown, reference.live)
+    let to_blank = difference(shown, reference.blank)
+    std.sys.Stdio.eprintln("Denied preview differs from the icon by $to_icon, an empty tile by $to_blank and the window by $to_live")
+    if to_icon > 0.04 || to_icon > to_blank / 2.0 || to_icon > to_live / 2.0 { fail Problem { what: "the preview doesn't show Preview's icon" } }
+    // Resting on a tile would open its full-size peek.
+    move_pointer(center(bounds(first.tile)), 0.1)
+    watch_pixels(pid, first.id, 2.0, "while pointing at the tile")?
+    move_pointer(away, 1.5)
+    if find_panel(owner, title).is_some() { fail Problem { what: "the preview stayed open after the pointer left" } }
+
+    hover_icon(icon, away)
+    let second = wait_panel(application, owner, title, "on the second hover")?
+    watch_pixels(pid, second.id, 1.5, "on the second hover")?
+    if front_pid() == Mac.pid(preview) { fail Problem { what: "Preview was already in front, so a click would prove nothing" } }
+    let place = center(bounds(second.tile))
+    move_pointer(place, 0.3)
+    click_at(place)
+    let until = now() + 5.0
+    while now() < until && front_pid() != Mac.pid(preview) { pump(0.1) }
+    if front_pid() != Mac.pid(preview) { fail Problem { what: "clicking the preview didn't bring its window forward" } }
+    std.sys.Stdio.eprintln("Dock previews kept the icon, title and click with no window pixels")
+
+    check_no_streams(pid)?
+    if Mac.terminated(application) { fail Problem { what: "siphon quit during the check" } }
+    // Nothing above may have granted access along the way.
+    let state = bundle_permissions(bundle)?
+    if !state.contains("Accessibility: yes, Screen Recording: no") { fail Problem { what: "permissions changed during the check: $state" } }
+}
+
+priv fn close_fixture(session: Session) needs { Mac, Private, Ax, Launch } {
+    let .Some(preview) = session.preview else { return }
+    if session.opened {
+        let _ = Launch.quit(preview)
+        pump(1.0)
+    } else if fixture_window(preview) is .Some(window) && window.element is .Some(element)
+              && ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
+}
+
+@timeout(ms: 300000)
+test "denied Screen Recording keeps Settings and Dock previews usable" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Bitmap, Launch, Pointer, TestValues, objc.BlockSys } {
+        if std.sys.Env.var("SIPHON_APP") != .Some("denied") { std.test.skip("run make test-denied") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        let token = key(new_delegate())
+        let original = cg_mouse()
+        let session = Session {}
+        let problem = try {
+            denied(built_bundle(), token, mut session)?
+            ""
+        } catch { Problem { what } => what }
+        if problem != "" {
+            std.sys.Stdio.eprintln("Denied-permission check failed: $problem")
+            if session.siphon is .Some(application) { describe_app(application) }
+        }
+        if session.siphon is .Some(application) { stop_app(application) }
+        close_fixture(session)
+        clear_appearance()
+        if Mac.can_post() { move_pointer(original, 0.05) }
+        finish_test_captures(token)
+        assert problem == ""
+        std.sys.Stdio.eprintln("Settings and Dock previews passed with Screen Recording denied")
+    } }
+}
