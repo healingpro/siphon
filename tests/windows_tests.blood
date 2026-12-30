@@ -323,7 +323,7 @@ test "AppKit previews mark active, minimized and hidden windows" {
                     assert Mac.equal(Mac.read_accessibility(tile.button) ?? own, ns(expected[i]))
                     assert (Mac.get_border(Mac.layer(tile.container)) > 0.0) == (i == 0)
                     let badges: u64 = (if i >= 2 { 1 } else { 0 }) + (if i >= 1 { 1 } else { 0 })
-                    assert Mac.count(Mac.subviews(tile.container)) == 3 + badges
+                    assert Mac.count(Mac.subviews(tile.container)) == 4 + badges
                     assert (Mac.get_opacity(tile.image) < 1.0) == (i >= 2)
                 }
                 close_preview(preview)

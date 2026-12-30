@@ -39,6 +39,9 @@ priv struct App {
     pending: Option<Pending> = .None
     preview: Option<Preview> = .None
     highlight: Option<u64> = .None
+    pressed: Option<Obj> = .None
+    swipe: Option<Swipe> = .None
+    drag: Drag = Drag {}
 }
 
 priv fn key(delegate: Obj) -> u64 needs { Mac } {
@@ -72,6 +75,12 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         show_settings(mut state)
     } else if selector == Mac.sel(c"focus:") {
         focus(mut state, Obj { raw: sender })
+    } else if command_for(selector) is .Some(command) {
+        if pick(state, Obj { raw: sender }) is .Some(index) { act(mut state, index, command) }
+    } else if selector == Mac.sel(c"closeAll:") {
+        if pick(state, Obj { raw: sender }).is_some() { act_on_all(mut state, .Close) }
+    } else if selector == Mac.sel(c"minimizeAll:") {
+        if pick(state, Obj { raw: sender }).is_some() { act_on_all(mut state, .Minimize) }
     } else if selector == Mac.sel(c"access:") {
         if !request_access() { permissions_page("Accessibility") }
     } else if selector == Mac.sel(c"record:") {
@@ -143,6 +152,8 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
         c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:",
         c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"
+        c"closeWindow:", c"minimizeWindow:", c"restoreWindow:", c"maximizeWindow:", c"fullScreenWindow:"
+        c"closeAll:", c"minimizeAll:"
     ]
     for name in selectors {
         let _ = Mac.method(cls, Mac.sel(name), Mac.handler().raw(), c"v@:@")
@@ -159,7 +170,8 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     let cache = create(c"NSCache")
     Mac.limit(cache, 32)
     let style = appearance()
-    let state = std.hot.box_new(move App { delegate, system, worker, cache, style, captures: Mac.group_create(), menu: menu(delegate) })
+    let drag = Drag { count: Mac.changes(drag_board()) }
+    let state = std.hot.box_new(move App { delegate, drag, system, worker, cache, style, captures: Mac.group_create(), menu: menu(delegate) })
     Mac.associate(delegate, Mac.sel(c"siphonState"), number(state), 1)
     delegate
 }

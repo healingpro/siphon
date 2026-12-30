@@ -5,7 +5,7 @@ BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
 APP_INPUTS := package.blood workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output
 
-.PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-windows
+.PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-actions test-windows
 app: $(BINARY)
 
 # macOS Make 3.81 rounds timestamps to seconds. Catch edits in the same second.
@@ -31,6 +31,7 @@ test-gui:
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit panels'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit capture'
 	$(MAKE) test-windows
+	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit actions'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit previews'
 	SIPHON_GUI=first $(GUI_TEST) -k 'AppKit integration'
 	SIPHON_GUI=relaunch $(GUI_TEST) -k 'AppKit integration'
@@ -48,7 +49,7 @@ test-app: app
 test-denied: app
 	$(APP_TEST) SIPHON_APP=denied $(GUI_TEST) -k 'denied Screen Recording'
 
-test-live: test-dock test-spaces
+test-live: test-dock test-spaces test-actions
 
 test-dock:
 	SIPHON_LIVE=both $(GUI_TEST) -k 'live Dock crossings'
@@ -56,3 +57,7 @@ test-dock:
 test-spaces:
 	SIPHON_LIVE=windows $(GUI_TEST) --slot live-windows -k 'live Space windows' & \
 		SIPHON_LIVE=spaces $(GUI_TEST) -k 'live Dock previews'; result=$$?; wait; exit $$result
+
+test-actions:
+	SIPHON_LIVE=action-windows $(GUI_TEST) --slot live-windows -k 'live action windows' & \
+		SIPHON_LIVE=actions $(GUI_TEST) -k 'live preview actions'; result=$$?; wait; exit $$result

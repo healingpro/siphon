@@ -30,6 +30,7 @@ priv struct Pending {
     screen: Obj
     pause: f64
     until: f64
+    repeat: bool = false
 }
 
 priv fn clear_pending(mut state: App) needs { Mac } {
@@ -58,19 +59,33 @@ priv fn dismiss(mut state: App) needs { Mac, objc.BlockSys } {
     if state.preview is .Some(preview) { close_preview(preview) }
     state.preview = .None
     state.highlight = .None
+    state.pressed = .None
+    state.swipe = .None
+}
+
+// Find the tile a click, menu item or gesture belongs to. Ignore input meant for
+// a window that has just moved out from under the pointer.
+priv fn pick(state: App, sender: Obj) -> Option<u64> needs { Mac } {
+    let .Some(preview) = state.preview else { return .None }
+    let button = Mac.associated(sender, Mac.sel(c"siphonTile")) ?? sender
+    let .Some(index) = preview.tiles.find_index({ tile => tile.button == button }) else { return .None }
+    if preview.refilled_at > 0.0 {
+        let releases: Vec<u64> = [2, 22, 26] // Left mouse up, scroll and other mouse up.
+        if Mac.app_event(app()) is .Some(ev) && releases.contains(Mac.event_type(ev))
+           && Mac.event_window(ev) == .Some(preview.panel) && Mac.event_time(ev) < preview.refilled_at {
+            return .None
+        }
+    }
+    if preview.guard_tile == .Some(index) && now() < preview.guard_until { return .None }
+    .Some(index)
 }
 
 priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
+    if pick(state, button) is .Some(index) { open_tile(mut state, index) }
+}
+
+priv fn open_tile(mut state: App, index: u64) needs { Mac, objc.BlockSys } {
     let .Some(preview) = state.preview else { return }
-    let index = Mac.get_tag(button).to_u64()
-    if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
-    if preview.refilled_at > 0.0 {
-        if Mac.app_event(app()) is .Some(ev) && Mac.event_type(ev) == 2
-           && Mac.event_window(ev) == .Some(preview.panel) && Mac.event_time(ev) < preview.refilled_at {
-            return
-        }
-    }
-    if preview.guard_tile == .Some(index) && now() < preview.guard_until { return }
     let app = Mac.retain(preview.application)
     let tile = preview.tiles[index]
     let id = tile.id
@@ -79,9 +94,31 @@ priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
     state.hover = Hover {}
     end_jump(mut state, .Replaced)
     if !tile.here && !tile.minimized { start_jump(mut state, app, id) }
-    else if element is .Some(value) { raise_window(app, value) }
+    else if element is .Some(value) { raise_window(app, value, false) }
     if element is .Some(value) { Mac.release(value) }
     Mac.release(app)
+}
+
+// Leave the panel open until the file leaves it, so another tile can be chosen.
+// macOS activates the app under a resting drag, which here is siphon. Raise the
+// window again when that happens. If switching to another Space failed, wait for
+// the file to leave the tile and come back.
+priv fn raise_for_drag(mut state: App, index: u64) needs { Mac } {
+    let .Some(preview) = std.mem.take(mut state.preview) else { return }
+    let displaced = Mac.active(Mac.current(Mac.class_named(c"NSRunningApplication")))
+    let tile = preview.tiles[index]
+    let distant = !tile.here && !tile.minimized
+    let again = displaced && state.jump.is_none() && now() >= preview.raise_after && (!distant || state.jump_end == .Arrived)
+    if preview.raised != .Some(index) || again {
+        preview.raised = .Some(index)
+        let start = now()
+        end_jump(mut state, .Replaced)
+        if distant { start_jump(mut state, preview.application, tile.id) }
+        else if tile.element is .Some(element) { raise_window(preview.application, element, true) }
+        // Wait longer after a slow raise, so a frozen app can't keep siphon busy.
+        preview.raise_after = now() + std.f64.max(0.25, (now() - start) * 4.0)
+    }
+    state.preview = .Some(move preview)
 }
 
 priv fn open_preview(mut state: App, target: Target, windows: Vec<Window>) needs { Mac, Private, objc.BlockSys } {
@@ -134,8 +171,10 @@ priv fn apply_windows(mut state: App, target: Target, windows: Vec<Window>, p: P
         [unique_match(preview.tiles[i], window, preview.tiles, windows) for window in windows]
     } else { [] }
     state.generation += 1
+    state.pressed = .None
+    state.swipe = .None
     Mac.cancel_all(state.worker)
-    let updated = update_panel(state.delegate, move preview, windows, g, scroll_y)
+    let updated = update_panel(state.delegate, move preview, target, windows, g, scroll_y)
     let after = tile_at(updated, p)
     if after is .Some(j) {
         let kept = j < matches_before.len() && matches_before[j]
@@ -187,7 +226,7 @@ priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Ta
                               probe: Point -> Option<Target>) -> Ready needs { Mac, objc.BlockSys } {
     if !live { return .Apply(p, fallback) }
     let current_p = mouse()
-    if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 {
+    if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 && !state.drag.active {
         if state.preview is .Some(pv) && inside(current_p, Mac.frame(pv.panel)) {
             return .Defer
         }
@@ -214,7 +253,7 @@ priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Ta
     .Cancel
 }
 
-priv struct RetryResult { listed: WindowList, target: Target, expired: bool }
+priv struct RetryResult { listed: WindowList, target: Target, expired: bool, repeat: bool }
 
 priv fn retry_scan(mut state: App) -> Option<RetryResult> needs { Mac, Private, Ax } {
     let time = now()
@@ -230,8 +269,16 @@ priv fn retry_scan(mut state: App) -> Option<RetryResult> needs { Mac, Private, 
     let fallback = Target { application: pending.application, icon: pending.icon, screen: pending.screen }
     pending.pause = now() + (if listed.complete { 0.05 } else { 0.2 })
     let expired = pending.pause >= pending.until
+    let repeat = pending.repeat
     state.pending = .Some(move pending)
-    .Some(RetryResult { listed: move listed, target: fallback, expired })
+    .Some(RetryResult { listed: move listed, target: fallback, expired, repeat })
+}
+
+priv fn restart_scan(mut state: App) needs { Mac } {
+    let .Some(pending) = std.mem.take(mut state.pending) else { return }
+    release_scan(std.mem.replace(mut pending.scan, Scan {}))
+    pending.pause = now() + 0.15
+    state.pending = .Some(move pending)
 }
 
 priv fn continue_preview(mut state: App, p: Point, live: bool,
@@ -241,13 +288,15 @@ priv fn continue_preview(mut state: App, p: Point, live: bool,
     if (retry.listed.complete || retry.listed.windows.len() > visible)
         && check_live_after_read(mut state, p, live, retry.target, probe) is .Apply(current_p, target) {
         apply_windows(mut state, target, retry.listed.windows, current_p)
-        if retry.listed.complete { clear_pending(mut state) }
+        if retry.listed.complete && !retry.repeat { clear_pending(mut state) }
     }
+    if retry.listed.complete && retry.repeat { restart_scan(mut state) }
     if retry.expired { clear_pending(mut state) }
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {
     expire(mut state, now())
+    track_drag(mut state.drag, drag_board(), Mac.buttons(Mac.class_named(c"NSEvent")) != 0, now())
     if !state.trusted { return }
     continue_jump(mut state)
     let system = state.system
@@ -272,7 +321,11 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
             state.hover.candidate = displayed
             state.hover.probe = -1.0
             highlight(mut preview, mut state.highlight, p)
+            let rested = time >= preview.peek_after + DRAG_DELAY
             state.preview = .Some(move preview)
+            if state.drag.active && rested && state.highlight is .Some(index) {
+                raise_for_drag(mut state, index)
+            }
             continue_preview(mut state, p, live, probe)
             return
         }
@@ -282,7 +335,7 @@ priv fn tick_at(mut state: App, p: Point, time: f64, live: bool,
         }
         state.preview = .Some(move preview)
     }
-    if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 {
+    if Mac.buttons(Mac.class_named(c"NSEvent")) != 0 && !state.drag.active {
         if displayed != 0 { dismiss(mut state) }
         clear_pending(mut state)
         state.hover = Hover {}

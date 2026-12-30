@@ -32,22 +32,31 @@ pub fn flipped(_self: Obj, _cmd: u64) -> bool { true }
 priv fn register_grid() needs { Mac } {
     let grid = Mac.allocate(Mac.class_named(c"NSView"), c"SiphonGrid", 0)
     let _ = Mac.method(grid, Mac.sel(c"isFlipped"), Mac.flipped().raw(), c"B@:")
+    for name in [c"otherMouseDown:", c"otherMouseUp:"] {
+        let _ = Mac.method(grid, Mac.sel(name), Mac.middle_handler().raw(), c"v@:@")
+    }
+    let _ = Mac.method(grid, Mac.sel(c"scrollWheel:"), Mac.scroll_handler().raw(), c"v@:@")
     Mac.register(grid)
+    // AppKit only turns a Control-click into a menu for the view under it.
+    let button = Mac.allocate(Mac.class_named(c"NSButton"), c"SiphonTile", 0)
+    let _ = Mac.method(button, Mac.sel(c"menuForEvent:"), Mac.menu_handler().raw(), c"@@:@")
+    Mac.register(button)
 }
 
 priv struct Tile {
     element: Option<Obj>, title: Obj, frame: Rect, id: u32, here: bool, minimized: bool
     status: Status, active: bool, place: Place, captured: bool
-    container: Obj, image: Obj, button: Obj, area: Rect
+    container: Obj, image: Obj, button: Obj, area: Rect, controls: Option<Obj>
     source: Option<Obj> = .None, stream: Option<Obj> = .None
     pending_frame: bool = false, next_frame: f64 = 0.0
     first_frame_deadline: f64 = 0.0
 }
 
 priv struct Preview {
-    panel: Obj, scroll: Obj, application: Obj, gap: Rect, tiles: Vec<Tile>
+    panel: Obj, scroll: Obj, application: Obj, icon: Rect, screen: Obj, gap: Rect, tiles: Vec<Tile>
     capture_enabled: bool = false, viewport: Option<Rect> = .None, peek_after: f64 = 0.0
     refilled_at: f64 = 0.0, guard_tile: Option<u64> = .None, guard_until: f64 = 0.0
+    raised: Option<u64> = .None, raise_after: f64 = 0.0
 }
 
 priv fn strong_match(tile: Tile, window: Window) -> bool needs { Mac } {
@@ -96,13 +105,13 @@ priv fn saved_image(tiles: Vec<Tile>, window: Window, windows: Vec<Window>) -> O
     .None
 }
 
-priv fn badge(text: str, x: f64, top: f64, right: bool) -> Obj needs { Mac } {
+priv fn badge(text: str, right: f64, top: f64) -> Obj needs { Mac } {
     let colors = Mac.class_named(c"NSColor")
     let w = if text.len() > 9 { 84.0 } else { 72.0 }
     let field = label(ns(text), rect(0.0, 1.0, w, 15.0), 11.0)
     Mac.alignment(field, 1)
     Mac.color(field, Mac.white(colors))
-    let pill = view(c"NSView", rect(if right { x - w } else { x }, top - 18.0, w, 18.0))
+    let pill = view(c"NSView", rect(right - w, top - 18.0, w, 18.0))
     rounded(pill, 9.0)
     Mac.background(Mac.layer(pill), Mac.cg_color(Mac.alpha(Mac.black(colors), 0.7)))
     Mac.add(pill, field)
@@ -138,10 +147,10 @@ priv fn tile(delegate: Option<Obj>, grid: Obj, window: Window, picture: Option<O
     let status = match window.status { .Open => "", .Minimized => "Minimized", .Hidden => "Hidden" }
     if status.len() > 0 {
         Mac.opacity(image, 0.5)
-        Mac.add(container, badge(status, 14.0, h - 14.0, false))
+        Mac.add(container, badge(status, w - 14.0, h - 14.0))
     }
     let place = place_label(window.spot.place)
-    if place.len() > 0 { Mac.add(container, badge(place, w - 14.0, area.y + 24.0, true)) }
+    if place.len() > 0 { Mac.add(container, badge(place, w - 14.0, area.y + 24.0)) }
     if window.active {
         let layer = Mac.layer(container)
         Mac.border_width(layer, 2.0)
@@ -150,7 +159,7 @@ priv fn tile(delegate: Option<Obj>, grid: Obj, window: Window, picture: Option<O
     let title = window.title
     let text = if Mac.length(title) > 0 { title } else { ns("Window ${index + 1}") }
     add_caption(container, text, w, geometry.style)
-    let button = view(c"NSButton", rect(0.0, 0.0, w, h))
+    let button = view(c"SiphonTile", rect(0.0, 0.0, w, h))
     Mac.bordered(button, false)
     Mac.transparent(button, true)
     let details: Vec<str> = [if window.active { "Active window" } else { status }, place]
@@ -161,15 +170,17 @@ priv fn tile(delegate: Option<Obj>, grid: Obj, window: Window, picture: Option<O
     if delegate is .Some(target) {
         Mac.target(button, target)
         Mac.action(button, Mac.sel(c"focus:"))
+        Mac.associate(button, Mac.sel(c"siphonState"), number(key(target)), 1)
     } else { Mac.enabled(button, false) }
     Mac.add(container, button)
+    let controls: Option<Obj> = if delegate is .Some(target) { .Some(add_controls(target, container, button, window, h)) } else { .None }
     Mac.add(grid, container)
     let element: Option<Obj> = if window.element is .Some(value) { .Some(Mac.retain(value)) } else { .None }
     Tile {
         element, title: Mac.retain(title), frame: window.frame, id: window.id
         here: window.spot.here, minimized: window.status == .Minimized
         status: window.status, active: window.active, place: window.spot.place, captured
-        container, image, button, area
+        container, image, button, area, controls
     }
 }
 
@@ -193,6 +204,7 @@ priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
                       geometry: Layout, existing: Vec<Tile>) -> (Obj, Obj, Obj, Vec<Tile>) needs { Mac } {
     let icon = Mac.icon(application)
     let (content, scroll, grid) = panel_views(geometry, Mac.name(application) ?? ns("Windows"), icon, false)
+    Mac.associate(grid, Mac.sel(c"siphonState"), number(key(delegate)), 1)
     let tiles: Vec<Tile> = []
     for i in 0..windows.len() {
         let saved = saved_image(existing, windows[i], windows)
@@ -204,12 +216,14 @@ priv fn build_content(delegate: Obj, application: Obj, windows: Vec<Window>,
 
 priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: Layout) -> Preview needs { Mac } {
     let application = Mac.retain(target.application)
+    let screen = Mac.retain(target.screen)
     let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move geometry.frame, 128, 2, false)
     Mac.release_on_close(panel, false)
     Mac.animation(panel, 2)
     Mac.level(panel, 25)
     Mac.behavior(panel, 257)
     Mac.hides(panel, false)
+    Mac.inactive_tooltips(panel, true)
     Mac.opaque(panel, false)
     Mac.background(panel, Mac.clear(Mac.class_named(c"NSColor")).raw)
     Mac.shadow(panel, true)
@@ -217,7 +231,7 @@ priv fn present(delegate: Obj, target: Target, windows: Vec<Window>, geometry: L
     let (content, scroll, _grid, tiles) = build_content(delegate, application, windows, geometry, empty)
     Mac.content(panel, content)
     Mac.show(panel)
-    Preview { panel, scroll, application, gap: geometry.gap, tiles }
+    Preview { panel, scroll, application, icon: target.icon, screen, gap: geometry.gap, tiles }
 }
 
 priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
@@ -228,7 +242,7 @@ priv fn release_tiles(tiles: Vec<Tile>) needs { Mac } {
     }
 }
 
-priv fn update_panel(delegate: Obj, move preview: Preview, windows: Vec<Window>,
+priv fn update_panel(delegate: Obj, move preview: Preview, target: Target, windows: Vec<Window>,
                      geometry: Layout, scroll_y: f64) -> Preview needs { Mac } {
     let (content, scroll, grid, tiles) = build_content(delegate, preview.application, windows, geometry, preview.tiles)
     Mac.set_window_frame(preview.panel, move geometry.frame, false)
@@ -236,7 +250,12 @@ priv fn update_panel(delegate: Obj, move preview: Preview, windows: Vec<Window>,
     if scroll_y > 0.0 { Mac.scroll_point(grid, move Point { x: 0.0, y: scroll_y }) }
     Mac.invalidate_shadow(preview.panel)
     release_tiles(preview.tiles)
-    Preview { panel: preview.panel, scroll, application: preview.application, gap: geometry.gap, tiles, refilled_at: now() }
+    let screen = Mac.retain(target.screen)
+    Mac.release(preview.screen)
+    Preview {
+        panel: preview.panel, scroll, application: preview.application, icon: target.icon, screen
+        gap: geometry.gap, tiles, refilled_at: now()
+    }
 }
 
 priv fn tile_at(preview: Preview, p: Point) -> Option<u64> needs { Mac } {
@@ -264,11 +283,16 @@ priv fn highlight(mut preview: Preview, mut current: Option<u64>, p: Point) need
     let hovered = tile_at(preview, p)
     if hovered != preview.guard_tile { preview.guard_tile = .None }
     if current == hovered { return }
-    if current is .Some(i) && i < preview.tiles.len() { Mac.background(Mac.layer(preview.tiles[i].container), 0) }
+    preview.raised = .None
+    if current is .Some(i) && i < preview.tiles.len() {
+        Mac.background(Mac.layer(preview.tiles[i].container), 0)
+        show_controls(preview.tiles[i], false)
+    }
     if hovered is .Some(i) {
         preview.peek_after = now() + 0.1
         let color = Mac.alpha(Mac.accent(Mac.class_named(c"NSColor")), 0.35)
         Mac.background(Mac.layer(preview.tiles[i].container), Mac.cg_color(color))
+        show_controls(preview.tiles[i], true)
     }
     current = hovered
 }
@@ -277,5 +301,6 @@ priv fn close_preview(preview: Preview) needs { Mac } {
     Mac.hide(preview.panel, 0)
     release_tiles(preview.tiles)
     Mac.release(preview.application)
+    Mac.release(preview.screen)
     Mac.release(preview.panel)
 }

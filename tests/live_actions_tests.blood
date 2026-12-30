@@ -1,0 +1,323 @@
+namespace siphon
+
+priv extern service Gesture {
+    fn scroll_event(source: u64, units: u32, wheels: u32, y: i32, x: i32, z: i32) -> u64 = "CGEventCreateScrollWheelEvent2"
+    fn set_field(event: u64, field: u32, value: i64) = "CGEventSetIntegerValueField"
+}
+
+priv const TWIN: str = "siphon twin"
+
+@timeout(ms: 120000)
+test "live action windows" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Mover } {
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("action-windows") { std.test.skip("run make test-actions") }
+        if !Mac.recording() { std.test.skip("Screen Recording permission is missing") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        // Stay out of the other test's search until the windows have moved.
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let .Some(s) = server() else {
+            assert false
+            return
+        }
+        if other_desktop(s).is_none() { std.test.skip("there is only one desktop") }
+        let .Some(other) = other_desktop(s) else {
+            assert false
+            return
+        }
+        let windows: Vec<Obj> = []
+        for i in 0..4 {
+            let window = test_window(TWIN, if i % 2 == 0 { 60.0 } else { 420.0 }, false)
+            Mac.show(window)
+            windows.push(window)
+        }
+        pump_events(0.3)
+        for window in [windows[2], windows[3]] {
+            let id = number(Mac.window_number(window).to_u64())
+            Mover.move_to(symbol(c"SLSMoveWindowsToManagedSpace"), s.connection, Mac.array_of(Mac.class_named(c"NSArray"), id), other.id)
+        }
+        pump_events(0.3)
+        let _ = Mac.policy(app(), 0)
+        for _ in 0..1100 {
+            pump_events(0.1)
+            if !windows.any({ window => Mac.visible(window) || Mac.is_minimized(window) }) { break }
+        }
+        assert !windows.any({ window => Mac.visible(window) || Mac.is_minimized(window) }) // The other test closes them all.
+    } }
+}
+
+@derive(Copy)
+priv struct LiveActions { token: u64, delegate: Obj, target: Target }
+
+priv fn twins(f: LiveActions) -> Vec<Window> needs { Mac, Private, Ax } {
+    list_windows(f.target.application, [], true, false).filter { window => Mac.equal(window.title, ns(TWIN)) }
+}
+
+priv fn twin(f: LiveActions, id: u32) -> Option<Window> needs { Mac, Private, Ax } {
+    for window in twins(f) {
+        if window.id == id { return .Some(window.clone()) }
+    }
+    .None
+}
+
+// Open the panel with the pointer over one window's tile and wait for a tick.
+priv fn point_at(f: LiveActions, id: u32) -> Option<Tile> needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
+    let found = std.hot.with_box_mut<App, Option<(Tile, Point)>>(f.token) { state =>
+        dismiss(mut state)
+        show_preview(mut state, f.target)
+        let .Some(preview) = state.preview else { return .None }
+        let .Some(i) = preview.tiles.find_index({ tile => tile.id == id }) else { return .None }
+        .Some((preview.tiles[i].clone(), center(tile_screen_rect(preview, i))))
+    }
+    let .Some((tile, p)) = found else { return .None }
+    move_pointer(Point { x: p.x, y: screen_top() - p.y }, 0.0)
+    pump_events(0.25)
+    .Some(tile)
+}
+
+priv fn press(f: LiveActions, id: u32, command: Command) needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
+    let .Some(tile) = point_at(f, id) else { return }
+    let .Some(bar) = tile.controls else { return }
+    let options = choices(tile.minimized, tile.place == .FullScreen)
+    let .Some(i) = options.find_index({ option => option.command == command }) else { return }
+    Mac.click(Mac.at(Mac.subviews(bar), i), 0)
+}
+
+priv fn click_button(p: Point, button: u32) needs { Mac, Pointer } {
+    let kinds: Vec<u32> = if button == 2 { [25, 26] } else { [1, 2] }
+    for kind in kinds {
+        let event = Mac.mouse_event(0, kind, move p, button)
+        Pointer.post_input(0, event)
+        Mac.cf_release(event)
+        pump_events(0.05)
+    }
+}
+
+priv fn close_twin(f: LiveActions, id: u32, home: Obj, others: Vec<u32>) -> bool needs { Mac, Private, Ax, Pointer, objc.BlockSys } {
+    if point_at(f, id).is_none() { return false }
+    click_button(cg_mouse(), 2)
+    if !(wait_until(2.0) { twin(f, id).is_none() }) { return false }
+    front_pid() == Mac.pid(home) && twins(f).filter({ w => others.contains(w.id) }).len() == others.len()
+}
+
+// A trackpad reports began, changed and ended phases with natural scrolling.
+priv fn swipe_down(points: i32) needs { Mac, Pointer, Gesture } {
+    let phases: Vec<i64> = [1, 2, 2, 2, 4]
+    for phase in phases {
+        let event = Gesture.scroll_event(0, 0, 2, if phase == 4 { 0 } else { points / 4 }, 0, 0)
+        Gesture.set_field(event, 88, 1) // Continuous
+        Gesture.set_field(event, 99, phase)
+        Gesture.set_field(event, 137, 1) // Inverted from the device
+        Pointer.post_input(0, event)
+        Mac.cf_release(event)
+        pump_events(0.03)
+    }
+}
+
+// Count how often holding a file over a tile starts switching to its window. macOS
+// activates siphon under a resting drag, so do the same between attempts.
+priv fn drag_attempts(token: u64, button: Obj, seconds: f64) -> u64 needs { Mac, Private } {
+    let count: u64 = 0
+    let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
+    let until = now() + seconds
+    while now() < until {
+        let idle = std.hot.with_box<App, bool>(token) { state => state.jump.is_none() }
+        if idle && !Mac.active(me) {
+            let own = Mac.later(Mac.ax_app(Mac.pid(me)))
+            let _ = Mac.activate_app(me, 0)
+            let _ = Mac.set_attribute(own, ns("AXFrontmost"), flag(true))
+        }
+        let started = std.hot.with_box_mut<App, bool>(token) { state =>
+            let .Some(preview) = state.preview else { return false }
+            let .Some(index) = preview.tiles.find_index({ tile => tile.button == button }) else { return false }
+            let idle = state.jump.is_none()
+            raise_for_drag(mut state, index)
+            idle && state.jump.is_some()
+        }
+        if started { count += 1 }
+        pump_events(0.05)
+    }
+    count
+}
+
+priv fn wait_until(seconds: f64, done: () -> bool) -> bool needs { Mac, Private } {
+    let until = now() + seconds
+    while now() < until {
+        if done() { return true }
+        pump_events(0.05)
+    }
+    done()
+}
+
+@timeout(ms: 90000)
+test "live preview actions reach windows on every Space" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Pointer, Gesture, Mover, objc.BlockSys } {
+        if std.sys.Env.var("SIPHON_LIVE") != .Some("actions") { std.test.skip("run make test-actions") }
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        Mac.finish_launching(app())
+        let name = "preview actions"
+        if !Mac.recording() {
+            live_skipped(name, "Screen Recording permission is missing")
+            return
+        }
+        let .Some(s) = server() else {
+            assert false
+            return
+        }
+        if other_desktop(s).is_none() {
+            live_skipped(name, "there is only one desktop")
+            return
+        }
+        let delegate = new_delegate()
+        let token = key(delegate)
+        defer finish_test_captures(token)
+        let fixture: Option<Obj> = .None
+        let elsewhere: Option<Obj> = .None
+        for _ in 0..60 {
+            pump(0.2)
+            let apps = Mac.running(workspace())
+            for i in 0..Mac.count(apps) {
+                let application = Mac.at(apps, i)
+                if Mac.get_policy(application) != 0 { continue }
+                let found = list_windows(application, [], false, false)
+                let away = found.filter { w => !w.spot.here && Mac.equal(w.title, ns(TWIN)) }
+                if found.len() == 4 && away.len() == 2 { fixture = .Some(application) }
+                else if away.is_empty() && found.any({ w => w.spot.here && w.element.is_some() }) { elsewhere = .Some(application) }
+            }
+            if fixture.is_some() { break }
+        }
+        let .Some(application) = fixture else {
+            assert false
+            return
+        }
+        let .Some(home) = elsewhere else {
+            assert false
+            return
+        }
+        let screen = Mac.at(screens(), 0)
+        let area = Mac.frame(screen)
+        let icon = rect(area.x + area.w / 2.0, area.y, 48.0, 48.0)
+        let f = LiveActions { token, delegate, target: Target { application, icon, screen } }
+        std.hot.with_box_mut<App, ()>(token) { state => state.trusted = true }
+        let timer = Mac.timer(Mac.class_named(c"NSTimer"), 0.05, delegate, Mac.sel(c"tick:"), 0, true)
+        defer Mac.invalidate_timer(timer)
+        let near: Vec<u32> = []
+        let far: Vec<u32> = []
+        for window in twins(f) {
+            if window.spot.here { near.push(window.id) } else { far.push(window.id) }
+        }
+        assert near.len() == 2 && far.len() == 2
+        // The first action normally has to visit a window Accessibility hasn't met.
+        // Another assistive app may have met it already, which is also fine.
+        let known = remote_windows(Mac.pid(application), far)
+        std.sys.Stdio.eprintln("Known before the first action: ${known.len()} of 2")
+        for window in known { Mac.release(window.element) }
+        let failed: Vec<str> = []
+        let _ = Mac.activate_app(home, 0)
+        let _ = wait_until(1.5) { Mac.active(home) }
+
+        // Closing with a middle-click never changes focus.
+        if !close_twin(f, near[0], home, [near[1], far[0], far[1]]) { failed.push("middle-click on this Space") }
+
+        let _ = point_at(f, near[1])
+        swipe_down(160)
+        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { failed.push("swipe toward the Dock") }
+        if front_pid() != Mac.pid(home) { failed.push("focus kept after minimizing") }
+        pump_events(0.5)
+        press(f, near[1], .Restore)
+        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Open } else { false } }) { failed.push("restore button") }
+        pump_events(0.5)
+        if front_pid() != Mac.pid(home) { failed.push("focus kept after restoring") }
+        press(f, near[1], .Minimize)
+        if !(wait_until(2.0) { if twin(f, near[1]) is .Some(w) { w.status == .Minimized } else { false } }) { failed.push("minimize button on this Space") }
+        pump_events(0.5)
+        let _ = point_at(f, near[1])
+        swipe_down(-160)
+        let full = flip(Mac.visible_frame(screen), screen_top())
+        if !(wait_until(2.5) { if twin(f, near[1]) is .Some(w) { w.status == .Open && close_to(w.frame, full) } else { false } }) {
+            failed.push("swipe away from the Dock")
+        }
+
+        let _ = Mac.activate_app(home, 0)
+        pump_events(0.4)
+        press(f, far[1], .Maximize)
+        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) {
+            let seen = [(w.id == far[1], w.spot, w.frame) for w in twins(f)]
+            failed.push("maximize on another Space: ${std.text.show(seen)}, front=${front_pid() == Mac.pid(application)}, jump=${std.hot.with_box<App, str>(token) { state => std.text.show(state.jump_end) }}")
+        }
+        pump_events(0.6)
+        // Shrink it so that the next maximize has something to change.
+        if twin(f, far[1]) is .Some(w) && w.element is .Some(element) { let _ = set_pair(element, "AXSize", 2, 400.0, 300.0) }
+        if !(wait_until(2.0) { if twin(f, far[1]) is .Some(w) { !close_to(w.frame, full) } else { false } }) { failed.push("shrink before maximizing again") }
+
+        let _ = point_at(f, near[1])
+        click_button(cg_mouse(), 0)
+        if !(wait_until(4.0) { if twin(f, near[1]) is .Some(w) { w.spot.here } else { false } }) { failed.push("return to the first Space") }
+        pump_events(0.6)
+        let _ = Mac.activate_app(home, 0)
+        let _ = wait_until(1.5) { Mac.active(home) }
+        if !close_twin(f, far[0], home, [near[1], far[1]]) { failed.push("middle-click on another Space") }
+        if twin(f, far[1]) is .Some(w) && w.spot.here { failed.push("Space kept after closing") }
+        press(f, far[1], .Maximize)
+        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here && close_to(w.frame, full) } else { false } }) { failed.push("maximize a known window on another Space") }
+        pump_events(0.6)
+
+        // A file held over a frozen app's window on another Space tries to switch once,
+        // even though macOS keeps activating siphon. Moving away and back tries again.
+        if point_at(f, near[1]) is .Some(tile) {
+            let _ = Mac.activate_app(Mac.current(Mac.class_named(c"NSRunningApplication")), 0)
+            let _ = wait_until(1.5) { front_pid() == Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication"))) }
+            let pid = Mac.pid(application)
+            send_signal(pid, SIGSTOP)
+            defer send_signal(pid, SIGCONT)
+            let held = drag_attempts(token, tile.button, 3.6)
+            let ended = std.hot.with_box<App, JumpEnd>(token) { state => state.jump_end }
+            std.sys.Stdio.eprintln("Held a file over a frozen app: attempts=$held ended=${std.text.show(ended)} siphon active=${Mac.active(Mac.current(Mac.class_named(c"NSRunningApplication")))}")
+            let p = cg_mouse()
+            if live_panel(token) is .Some(preview) {
+                let panel = flip(Mac.frame(preview.panel), screen_top())
+                move_pointer(Point { x: panel.x + 2.0, y: panel.y + 2.0 }, 0.0) // Inside the panel but off its tiles.
+                pump_events(0.2)
+                move_pointer(p, 0.0)
+                pump_events(0.2)
+            }
+            let back = drag_attempts(token, tile.button, 0.3)
+            if held != 1 || back != 1 { failed.push("one switch per visit during a drag: held=$held back=$back") }
+        } else { failed.push("preview for a held file") }
+        std.hot.with_box_mut<App, ()>(token) { state => dismiss(mut state); end_jump(mut state, .Replaced) }
+        pump_events(1.0)
+        let _ = point_at(f, far[1])
+        click_button(cg_mouse(), 0)
+        if !(wait_until(4.0) { if twin(f, far[1]) is .Some(w) { w.spot.here } else { false } }) { failed.push("return after the frozen app") }
+        pump_events(0.6)
+
+        for minimized in [false, true] {
+            let state = if minimized { "a minimized" } else { "an open" }
+            if minimized {
+                press(f, far[1], .Minimize)
+                if !(wait_until(2.0) { if twin(f, far[1]) is .Some(w) { w.status == .Minimized } else { false } }) { failed.push("minimize button") }
+                pump_events(0.5)
+            }
+            press(f, far[1], .FullScreen)
+            if !(wait_until(5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place == .FullScreen && w.spot.here } else { false } }) {
+                failed.push("full screen for $state window")
+            }
+            pump_events(1.0)
+            press(f, far[1], .FullScreen)
+            if !(wait_until(5.0) { if twin(f, far[1]) is .Some(w) { w.spot.place != .FullScreen && w.spot.here } else { false } }) {
+                failed.push("leave full screen for $state window")
+            }
+            pump_events(1.0)
+        }
+
+        if point_at(f, far[1]) is .Some(tile) { handle(delegate, Mac.sel(c"closeAll:"), tile.button.raw) }
+        if !(wait_until(3.0) { twins(f).is_empty() }) { failed.push("close all") }
+        let _ = Mac.activate_app(home, 0)
+        for step in failed { std.sys.Stdio.eprintln("Failed: $step") }
+        assert failed.is_empty()
+        live_passed(name)
+    } }
+}

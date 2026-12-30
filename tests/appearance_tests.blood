@@ -47,7 +47,7 @@ priv fn check_panel_style(delegate: Obj, target: Target, style: Appearance) need
     let plate: u64 = if style.background == .Transparent { 1 } else { 0 }
     assert Mac.count(Mac.subviews(body)) == (if style.header { 3 + plate } else { 1 })
     let views = Mac.subviews(tile.container)
-    assert Mac.count(views) == (if style.titles { 3 + plate } else { 2 })
+    assert Mac.count(views) == (if style.titles { 4 + plate } else { 3 })
     if style.titles {
         let caption = Mac.at(views, 1 + plate)
         assert Mac.point_size(Mac.get_font(caption)) == style.points.to_f64()

@@ -160,13 +160,19 @@ priv fn dock_target(system: Obj, p: Point) -> Option<Target> needs { Mac } {
 
 priv fn flag(value: bool) -> Obj needs { Mac } { Mac.flag(Mac.class_named(c"NSNumber"), value) }
 
-priv fn raise_window(application: Obj, element: Obj) needs { Mac } {
+// macOS can refuse an activation request from an app that wasn't clicked, so ask
+// through Accessibility during a drag.
+priv fn raise_window(application: Obj, element: Obj, dragging: bool) needs { Mac } {
     if ax(element, "AXMinimized") is .Some(value) && Mac.boolean(value) {
         let _ = Mac.set_attribute(element, ns("AXMinimized"), flag(false))
     }
     let _ = Mac.unhide(application)
     let _ = Mac.set_attribute(element, ns("AXMain"), flag(true))
-    let _ = Mac.activate_app(application, 0)
+    if dragging {
+        let owner = Mac.later(Mac.ax_app(Mac.pid(application)))
+        let _ = Mac.timeout(owner, 0.25)
+        let _ = Mac.set_attribute(owner, ns("AXFrontmost"), flag(true))
+    } else { let _ = Mac.activate_app(application, 0) }
     let _ = Mac.perform(element, ns("AXRaise"))
 }
 
