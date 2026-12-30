@@ -1,8 +1,6 @@
 """Serial local graphical verification. All mutable state lives outside the checkout."""
 import contextlib
 import fcntl
-import itertools
-import json
 import os
 from pathlib import Path
 import platform
@@ -19,8 +17,8 @@ ROOT = Path.home() / "Library/Application Support/siphon-tests"
 SNAPSHOT = ROOT / "restore.plist"
 DESKTOP = ROOT / "desktop"
 DOMAIN = "com.apple.dock"
-MARKERS = json.loads(Path("tests/coverage.json").read_text())
-CASES = list(itertools.product(("bottom", "left", "right"), (False, True), (False, True)))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from contract import MARKERS, CASES
 
 
 def native(*args, data=None):
