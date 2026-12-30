@@ -279,6 +279,17 @@ test "AppKit capture follows window identity and releases streams" {
         assert Mac.frame(peek.panel) == Mac.frame(a) && Mac.key_window(app()) == before
         let .Some(full) = Mac.get_image(peek.image) else { assert false; return }
         assert Mac.image_size(full).x == pixels && !bright(full)
+        // Hold more full-size frames than the capture queue can supply.
+        // The other window repaints in the opposite color throughout.
+        for white in [true, false, true, false] {
+            let .Some(previous) = Mac.get_image(peek.image) else { assert false; return }
+            Mac.add_object(held, previous)
+            paint_fixture(a, white)
+            paint_fixture(b, !white)
+            assert wait_colors(token, !white, white)
+            let .Some(current) = Mac.get_image(peek.image) else { assert false; return }
+            assert Mac.image_size(current).x == pixels && bright(current) == white
+        }
         let stale = Mac.retain(full)
         defer Mac.release(stale)
         // Leaving the tile must restore thumbnail dimensions on that same stream.
@@ -299,8 +310,25 @@ test "AppKit capture follows window identity and releases streams" {
             }
         }
         assert restored
+        // Frame delivery between pointer samples must not restart dismissal.
+        let away = Point { x: f.x - 10.0, y: f.y - 10.0 }
+        let left = now()
+        let saved_delay = save_default(delay_key(false))
+        defer restore_default(delay_key(false), saved_delay)
+        Mac.save_integer(defaults(), 350, delay_key(false))
         std.hot.with_box_mut<App, ()>(token) { state =>
-            dismiss(mut state)
+            tick_at(mut state, away, left, false) { _ => .None }
+        }
+        for white in [true, false] {
+            paint_fixture(a, white)
+            paint_fixture(b, !white)
+            assert wait_colors(token, !white, white)
+        }
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            tick_at(mut state, away, left + 0.349, false) { _ => .None }
+            assert state.preview.is_some()
+            tick_at(mut state, away, left + 0.350, false) { _ => .None }
+            assert state.preview.is_none()
             assert state.peek.is_none() && state.warm.len() == 2
             open_preview(mut state, target, windows)
             if state.preview is .Some(panel) {
@@ -324,7 +352,23 @@ test "AppKit capture follows window identity and releases streams" {
                 assert bright(cached)
             } else { assert false }
         }
+        // A retired stream can report both pixels and termination after
+        // the same window has already started a new stream.
+        paint_fixture(a, true)
         paint_fixture(b, false)
+        assert wait_colors(token, false, true)
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            let .Some(panel) = state.preview else { assert false; return }
+            let .Some(replacement) = panel.tiles[1].stream else { assert false; return }
+            assert replacement != retired
+            receive(mut state, retired, stale)
+            unavailable(mut state, retired, true)
+            let .Some(after) = state.preview else { assert false; return }
+            assert after.tiles[1].stream == .Some(replacement) && after.tiles[1].captured
+            let .Some(image) = Mac.get_image(after.tiles[1].image) else { assert false; return }
+            assert bright(image)
+        }
+        paint_fixture(a, false)
         assert wait_colors(token, false, false)
         std.hot.with_box_mut<App, ()>(token) { state =>
             let .Some(current) = state.preview else { assert false; return }
