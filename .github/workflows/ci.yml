@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Run the full Cartesian Dock matrix on both macOS versions"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -58,6 +65,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       graphical: ${{ steps.diff.outputs.graphical }}
+      graphical_matrix: ${{ steps.diff.outputs.graphical_matrix }}
       app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
@@ -68,11 +76,33 @@ jobs:
         env:
           # Compare the PR merge commit with its base, or the whole push with its previous tip.
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          DISPATCH_FULL: ${{ inputs.full_matrix }}
         shell: bash
         run: |
+          # Pushes to main, manual dispatches (by default), and PRs with the `full-ci`
+          # label run the full 2-OS x 3-edge x 8-run Cartesian Dock matrix.
+          # Routine PRs still run `windows` on both OSes, cover all 3 Dock edges
+          # across both OSes, and use a 2-way pairwise covering array for
+          # (autohide, magnification, timing).
+          full_matrix=true
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_LABEL" != "true" ]]; then
+            full_matrix=false
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_FULL" == "false" ]]; then
+            full_matrix=false
+          fi
+
+          if [[ "$full_matrix" == "true" ]]; then
+            matrix='[{"os":"macos-15","check":"windows","dock_mode":"full"},{"os":"macos-26","check":"windows","dock_mode":"full"},{"os":"macos-15","check":"dock-bottom","dock_mode":"full"},{"os":"macos-15","check":"dock-left","dock_mode":"full"},{"os":"macos-15","check":"dock-right","dock_mode":"full"},{"os":"macos-26","check":"dock-bottom","dock_mode":"full"},{"os":"macos-26","check":"dock-left","dock_mode":"full"},{"os":"macos-26","check":"dock-right","dock_mode":"full"}]'
+          else
+            matrix='[{"os":"macos-15","check":"windows","dock_mode":"full"},{"os":"macos-26","check":"windows","dock_mode":"full"},{"os":"macos-26","check":"dock-bottom","dock_mode":"pairwise"},{"os":"macos-15","check":"dock-left","dock_mode":"pairwise"},{"os":"macos-26","check":"dock-right","dock_mode":"pairwise"}]'
+          fi
+
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "No comparison base. Running all checks."
             echo "graphical=true" >> "$GITHUB_OUTPUT"
+            echo "graphical_matrix=$matrix" >> "$GITHUB_OUTPUT"
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -83,6 +113,7 @@ jobs:
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
             echo "graphical=false" >> "$GITHUB_OUTPUT"
+            echo "graphical_matrix=$matrix" >> "$GITHUB_OUTPUT"
             echo "app=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -97,8 +128,11 @@ jobs:
             "$BASE" HEAD -- Makefile)
           if [[ -n "$inputs$tests" ]]; then
             echo "graphical=true" >> "$GITHUB_OUTPUT"
+            echo "graphical_matrix=$matrix" >> "$GITHUB_OUTPUT"
           else
             echo "graphical=false" >> "$GITHUB_OUTPUT"
+            # Keep a non-empty JSON vector so GitHub never rejects matrix parsing when skipped.
+            echo "graphical_matrix=$matrix" >> "$GITHUB_OUTPUT"
           fi
           # Any Makefile rule can change how the app is bundled and signed.
           if [[ -n "$inputs" ]] || ! git diff --quiet "$BASE" HEAD -- Makefile; then
@@ -172,8 +206,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-        check: [windows, dock-bottom, dock-left, dock-right]
+        include: ${{ fromJSON(needs.changes.outputs.graphical_matrix) }}
     defaults:
       run:
         # Unlike the default shell, this one fails when any command in a pipe fails.
@@ -241,21 +274,35 @@ jobs:
         if: startsWith(matrix.check, 'dock-')
         env:
           CHECK: ${{ matrix.check }}
+          DOCK_MODE: ${{ matrix.dock_mode }}
         run: |
           failed=0
           defaults write com.apple.dock orientation "${CHECK#dock-}"
           defaults write com.apple.dock largesize -float 128
           for autohide in false true; do
             for magnification in false true; do
-              echo "== auto-hide $autohide, magnification $magnification"
+              if [[ "$DOCK_MODE" == "pairwise" ]]; then
+                # 2-way covering array: every (autohide, magnification) pair runs,
+                # and both autohide and magnification exercise default and instant timing.
+                if [[ "$autohide" == "$magnification" ]]; then
+                  modes="default"
+                else
+                  modes="instant"
+                fi
+              else
+                modes="default instant"
+              fi
+              echo "== auto-hide $autohide, magnification $magnification (modes: $modes)"
               defaults write com.apple.dock autohide -bool $autohide
               defaults write com.apple.dock magnification -bool $magnification
               killall Dock
               sleep 4
               log="dock-$autohide-$magnification.log"
               {
-                make test-dock 2>&1 | tee "$log" &&
-                  tests/require-live.sh "$log" "Dock frames, default timing" "Dock frames, instant timing"
+                make test-dock LIVE_MODES="$modes" 2>&1 | tee "$log" &&
+                  for mode in $modes; do
+                    tests/require-live.sh "$log" "Dock frames, $mode timing" || exit 1
+                  done
               } || {
                 failed=1
                 screencapture -x "dock-$autohide-$magnification.png"

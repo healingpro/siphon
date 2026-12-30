@@ -53,10 +53,12 @@ test-denied: app
 # Leave the desktop unlocked with two running Dock apps.
 test-live: test-dock test-spaces
 
-# Uses the current Dock settings.
+# Uses the current Dock settings. Override LIVE_MODES to run one timing mode.
+LIVE_MODES ?= default instant
 test-dock:
-	SIPHON_LIVE=default $(GUI_TEST) -k 'live Dock crossings'
-	SIPHON_LIVE=instant $(GUI_TEST) -k 'live Dock crossings'
+	@for mode in $(LIVE_MODES); do \
+		SIPHON_LIVE=$$mode $(GUI_TEST) -k 'live Dock crossings' || exit $$?; \
+	done
 
 # This needs a second app, so another test opens windows beside it in its own store slot.
 test-spaces:
