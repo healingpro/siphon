@@ -56,7 +56,9 @@ Titles of windows on other Spaces need Screen Recording access. If you turn off 
 
 Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, live capture and stream cleanup, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. With Screen Recording enabled, play a video, watch its thumbnail update, then hover the thumbnail and check that the full-size preview leaves the active window alone. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
 
-CI runs Blood checks, lint, tests and a build on every pull request and push to `main`. Both macOS 15 and 26 run those checks. They also run graphical tests and pointer checks when the app, tests or their configuration change. Documentation edits and file moves that leave the code unchanged skip the graphical jobs.
+On pull requests and pushes to `main`, CI runs Blood checks, lint and tests on macOS 15 and 26. It builds and signs the app, checks Liquid Glass compatibility, opens Settings and tests Dock previews with Screen Recording denied. Documentation-only changes skip the macOS jobs.
+
+The **Graphical regression** workflow runs nightly at 08:17 UTC, on tag pushes and from the Actions tab. It exercises both macOS versions with AppKit, Spaces, Stage Manager and all three Dock edges, including every combination of auto-hide and magnification. Before publishing a release, push the tag and confirm the workflow passed for that commit.
 
 For automated pointer checks, run `make test-live` on an unlocked Mac with Accessibility access for the test process and at least two running Dock apps with windows. This moves the pointer, opens previews, switches apps, checks that an excluded app gets no preview, switches between two test windows on different desktops if you have more than one, and verifies dismissal with default and zero delays. It uses the current Dock configuration.
 
