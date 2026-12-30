@@ -79,6 +79,11 @@ test "AppKit integration" {
             return
         }
         assert Mac.visible(s.window)
+        // The 768-point CI desktop leaves about 620 points for Settings content.
+        // The denied-capture check samples down to the Thumbnail size label.
+        let sample_end = SETTINGS_HEIGHT - Mac.frame(s.sample).y
+        std.sys.Stdio.eprintln("Appearance sample ends $sample_end points below the document top")
+        assert SETTINGS_HEIGHT - Mac.frame(s.thumbnail.view).y <= 620.0
         assert (Mac.get_state(s.login.control) == 1) == (Mac.status(login_service()) == 1)
         assert Mac.integer(s.hover.control) == delay(true).to_i64()
         assert Mac.integer(s.dismissal.control) == delay(false).to_i64()
@@ -125,6 +130,9 @@ test "AppKit integration" {
         handle(delegate, Mac.sel(c"controlTextDidChange:"), s.search.raw)
         assert Mac.is_hidden(s.login.control)
         assert !Mac.is_hidden(s.access.control) && !Mac.is_hidden(s.record.control)
+        query(s, "Dock")
+        assert !Mac.is_hidden(s.dock_click.control) && !Mac.is_hidden(s.quick.control) && !Mac.is_hidden(s.indicator.control)
+        assert Mac.is_hidden(s.login.control) && Mac.is_hidden(s.sample)
         assert Mac.get_state(s.quick.control) == 0 && Mac.get_state(s.indicator.control) == 0
         Mac.click(s.quick.control, 0)
         Mac.click(s.indicator.control, 0)
