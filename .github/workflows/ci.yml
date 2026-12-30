@@ -34,8 +34,9 @@ jobs:
           fi
 
   # Keep the required "verify" check even when the macOS matrix is skipped.
+  # The graphical jobs can fail without blocking a merge.
   verify:
-    needs: [changes, build]
+    needs: [changes, build, app]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +46,11 @@ jobs:
             test "${{ needs.build.result }}" = skipped
           else
             test "${{ needs.build.result }}" = success
+          fi
+          if [[ "${{ needs.changes.outputs.app }}" == true ]]; then
+            test "${{ needs.app.result }}" = success
+          else
+            test "${{ needs.app.result }}" = skipped
           fi
 
   changes:
