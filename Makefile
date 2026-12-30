@@ -27,6 +27,7 @@ run: app
 test-guards:
 	tests/guards.sh
 	python3 -B tests/harness/test_run.py
+	python3 -B tests/test_ci.py
 
 test-unit: test-guards
 	blood test
@@ -84,3 +85,7 @@ test-touch:
 .PHONY: test-preflight test-matrix test-full test-record test-restore
 test-preflight test-matrix test-full test-record test-restore:
 	python3 -B tests/harness/run.py $(@:test-%=%)
+
+.PHONY: ci-graphical ci-report ci-diagnose
+ci-graphical ci-report ci-diagnose:
+	python3 -B tests/ci.py $(@:ci-%=%)

@@ -115,3 +115,11 @@ The exclusion check starts with the panel dismissed. When changing app switching
 ### Check the runner without a desktop
 
 Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log.
+
+### Dispatch and audit GitHub Actions
+
+With an authenticated GitHub CLI that supports `gh api --allow-escape-sequences`, push the branch and run `make ci-graphical`. It checks the origin branch tip before dispatch and validates the returned run's SHA. The nightly, tag and manual triggers stay separate from regular CI.
+
+Use `make ci-report` to check both workflows for HEAD. For another pushed commit use `make ci-report SHA=<commit> BRANCH=<branch>`. It reads the job logs into memory, checks every required step and both the emitted and confirmed markers per Dock configuration, and reports earlier attempts. It exits nonzero for incomplete evidence or a failure. A verified documentation exemption needs no graphical dispatch. Stage Manager deliberately omits minimized and hidden checks and live Dock frames. Those checks must still run in their normal jobs.
+
+Use `make ci-diagnose` with the same arguments to see the failing step, first failing Dock configuration and available transition history. Review any prior failures before sign-off, even after a successful retry. A separate run for another SHA cannot supply missing coverage. Keep [the coverage contract](coverage.json) aligned with the workflow matrices. `make test-guards` checks for drift and exercises incomplete reports without network access.
