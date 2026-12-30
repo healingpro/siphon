@@ -142,10 +142,15 @@ priv fn live_skipped(name: str, reason: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Live coverage skipped: $name ($reason)")
 }
 
-priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
+priv fn capture_override() -> Option<str> needs { std.sys.Env } {
     let mode = std.sys.Env.var("SIPHON_CAPTURE") ?? "on"
     assert mode == "on" || mode == "off"
     if mode == "off" { return .Some("SIPHON_CAPTURE=off requested a fallback-only run") }
+    .None
+}
+
+priv fn frames_blocked() -> Option<str> needs { Mac, std.sys.Env } {
+    if capture_override() is .Some(reason) { return .Some(reason) }
     if !Mac.recording() { return .Some("Screen Recording permission is missing") }
     .None
 }

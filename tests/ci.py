@@ -15,8 +15,56 @@ def output(*args):
     return sp.check_output(args, text=True).strip()
 
 
+def repository(path=""):
+    return json.loads(output("gh", "api", "repos/{owner}/{repo}" + path))
+
+
 def api(path):
-    return json.loads(output("gh", "api", "repos/{owner}/{repo}/actions/" + path))
+    return repository("/actions/" + path)
+
+
+def merge_methods(repo, rules):
+    methods = {name for name, key in (("squash", "allow_squash_merge"),
+                                       ("merge", "allow_merge_commit"),
+                                       ("rebase", "allow_rebase_merge")) if repo.get(key)}
+    for rule in rules:
+        if rule["type"] == "pull_request":
+            methods.intersection_update(rule["parameters"].get("allowed_merge_methods", methods))
+        if rule["type"] == "required_linear_history":
+            methods.discard("merge")
+    if not methods:
+        sys.exit("No common merge method. Check branch rules and repository settings.")
+    return sorted(methods)
+
+
+def preflight(number, sha, branch):
+    if not re.fullmatch(r"[1-9][0-9]*", number):
+        sys.exit("Supply PR=<number> for the intended pull request")
+    pr = repository("/pulls/" + number)
+    head, base = pr["head"], pr["base"]
+    if pr["state"] != "open" or head["sha"] != sha or head["ref"] != branch:
+        sys.exit("Expected an open PR matching BRANCH and SHA. Fetch and check the intended head.")
+    repo = repository()
+    stack = pr.get("stack")
+    target = stack["base"]["ref"] if stack else base["ref"]
+    rules = repository("/rules/branches/" + quote(target, safe=""))
+    methods = merge_methods(repo, rules)
+    print("Base", base["ref"], base["sha"], "allowed on", target, ", ".join(methods))
+    if stack:
+        print("Native stack", stack["number"], "position", stack["position"], "of", stack["size"],
+              "requires a stack-aware merge")
+    if base["ref"] != repo["default_branch"]:
+        sys.exit("Dependent PR. Check its parent and intended landing branch before merging.")
+    if pr["draft"] or pr["mergeable"] is not True:
+        sys.exit("Draft, conflicting or mergeability unknown. Inspect the PR before merging.")
+    if sp.run(["git", "cat-file", "-e", base["sha"] + "^{commit}"], stderr=sp.DEVNULL).returncode:
+        sys.exit("Fetch the current base from origin first")
+    tree = sp.run(["git", "merge-tree", "--write-tree", base["sha"], sha], capture_output=True, text=True)
+    if tree.returncode:
+        sys.exit("Local merge simulation failed. Inspect the base and head before landing.")
+    print("Expected tree", tree.stdout.splitlines()[0])
+    print("Check required CI and any separate graphical evidence before merging.")
+
 
 
 def logs(job):
@@ -87,11 +135,20 @@ def diagnosis(job, lines):
             history = []
         if line.startswith("##[group]") and failed_case:
             break
+        if line.startswith("Live coverage skipped:") and "Screen Recording permission is missing" in line:
+            history.append("Screen Recording preflight returned false. Check when it ran and whether frames arrived.")
+        if re.fullmatch(r"  [0-9.]+ ms (?:Step[.]\w+|done) front=[0-9]+ frozen=(?:true|false)", line):
+            if not history or history[-1].split(" ms ")[-1] != line.split(" ms ")[-1]:
+                history.append(line.strip())
         if re.match(r"^Transition t=[0-9.]+ ", line) or re.match(r"^(Step at |Failed after |Crossed Edge\.)", line):
             if all(c.isprintable() for c in line) and "/" not in line and "@" not in line:
                 history.append(line[:600])
         if re.search(r"^make.*\*\*\*|^Missing live coverage:|^##\[error\]|^Failed after ", line):
             failed_case = case or "suite"
+    first = next((i for i, line in enumerate(history) if " front=" in line and " ms done " in line), None)
+    if first is not None and first < len(history) - 24:
+        early = history[max(first - 2, 0):first + 1]
+        history = early + history[-(24 - len(early)):]
     return result + [failed_case or case] + history[-24:]
 
 
@@ -194,6 +251,8 @@ def main(mode):
     if not branch or not re.fullmatch("[0-9a-f]{40}", sha):
         sys.exit("Specify a branch and commit")
     print(branch, sha, flush=True)
+    if mode == "preflight":
+        return preflight(os.environ.get("PR", ""), sha, branch)
     if mode == "graphical":
         remote = output("git", "ls-remote", "--exit-code", "origin", "refs/heads/" + branch)
         if remote.split()[0] != sha:

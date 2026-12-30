@@ -1,0 +1,38 @@
+namespace siphon
+
+// AX can still report the old window as the app activates on another Space.
+test "Spaces guard: a Space switch queues the new key in the same update as resign" {
+    let signals: Vec<(u32, bool)> = []
+    let requests: Vec<u32> = []
+    let accepted = transfer_key(true, 48, 49,
+        { id, gain => signals.push((id, gain)) },
+        { id => requests.push(id); true })
+    assert accepted
+    assert signals == [(48, false), (49, true)]
+    assert requests == [49]
+}
+
+test "Spaces guard: a background app never resigns another window or masks a failed request" {
+    let signals: Vec<u32> = []
+    let requests: Vec<u32> = []
+    let accepted = transfer_key(false, 48, 49,
+        { id, _ => signals.push(id) },
+        { id => requests.push(id); false })
+    assert !accepted && signals.is_empty()
+    assert requests == [49]
+}
+
+test "Spaces guard: a transient second preflight cannot skip the frame assertions" {
+    let calls: u64 = 0
+    let access = space_capture(.None) { calls += 1; calls == 1 }
+    assert access == .Required && calls == 1
+    assert !space_frames_ready(0, false)
+    assert !space_frames_ready(1, true)
+    assert !space_frames_ready(2, false)
+    assert space_frames_ready(2, true)
+}
+
+test "Spaces guard: denial and explicit fallback never count as frame coverage" {
+    assert space_capture(.None) { false } == .Denied
+    assert space_capture(.Some("off")) { true } == .Fallback("off")
+}

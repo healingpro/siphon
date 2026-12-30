@@ -122,6 +122,10 @@ Run `make test-guards` to exercise both process exits, missing or contradictory 
 
 ### Dispatch and audit GitHub Actions
 
+Use `make test-guards` before launching the desktop. Its Spaces checks inject stale focus and inconsistent permission results without touching the Mac. After a successful permission check, require two captured windows and a live near stream. When focus moves, inspect the source PID, target PID, window ID and the first foreground change before deciding whether to change the app or fixture. A deliberate switch away must still cancel the jump.
+
+Before a merge, run `git fetch origin` and `make ci-preflight PR=123` with the actual PR number on its branch. For another checked-out branch, specify `BRANCH` and `SHA`. The command reads the PR and target rules, checks the head, and simulates the merge without changing files. A dependent PR needs its parent resolved first. After a squash, check the new base and compare the resulting Git tree with the prediction.
+
 With an authenticated GitHub CLI that supports `gh api --allow-escape-sequences`, push the branch and run `make ci-graphical`. It checks the origin branch tip before dispatch and validates the returned run's SHA. The nightly, tag and manual triggers stay separate from regular CI.
 
 Use `make ci-report` to check both workflows for HEAD. For another pushed commit use `make ci-report SHA=<commit> BRANCH=<branch>`. It reads the job logs into memory, checks every required step and both the emitted and confirmed markers per Dock configuration, and reports earlier attempts. It exits nonzero for incomplete evidence or a failure. A verified documentation exemption needs no graphical dispatch. Stage Manager deliberately omits minimized and hidden checks and live Dock frames. Those checks must still run in their normal jobs.

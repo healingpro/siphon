@@ -233,7 +233,7 @@ priv struct Jump {
 priv enum JumpEnd { Arrived, Replaced, Quit, MovedOn, Closed, Expired, Refused }
 
 @derive(Copy, Eq, Show)
-priv enum Step { Resign, Key, Raise }
+priv enum Step { Resign, Raise }
 
 priv fn event_record(kind: u8, id: u32) -> Vec<u8> {
     let record: Vec<u8> = Vec.filled(0xf8, 0)
@@ -269,6 +269,17 @@ priv fn make_key(pid: i32, id: u32) -> bool needs { Mac, Private } {
         let _ = Private.post_record(post, mut serial, record)
     }
     true
+}
+
+// Leaving an app without a key window across a run-loop turn lets another
+// process take focus between the resign and the request for the target.
+priv fn transfer_key(active: bool, current: u32, target: u32,
+                     change: (u32, bool) -> (), request: u32 -> bool) -> bool {
+    if active {
+        if current != 0 && current != target { change(current, false) }
+        change(target, true)
+    }
+    request(target)
 }
 
 priv fn start_jump(mut state: App, application: Obj, id: u32) needs { Mac } {
@@ -376,12 +387,10 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
             return
         }
         state.jump = .Some(Jump { step: .Raise, retry: time + 0.6, ..jump })
-    } else if jump.step != .Key && front == pid && current != 0 {
-        change_key(pid, current, false)
-        state.jump = .Some(Jump { step: .Key, retry: 0.0, ..jump })
     } else {
-        if front == pid { change_key(pid, jump.id, true) }
-        if !make_key(pid, jump.id) {
+        if !transfer_key(front == pid, current, jump.id,
+                         { id, gain => change_key(pid, id, gain) },
+                         { id => make_key(pid, id) }) {
             give_up(mut state, jump, .Refused)
             return
         }

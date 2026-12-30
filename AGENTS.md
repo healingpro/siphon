@@ -15,6 +15,13 @@ siphon is a macOS menu bar app that shows previews of an app's windows when you 
 - siphon is a public project, not built for one person's Mac. Change Dock preferences and other settings as needed to test all edge cases.
 - Check a roadmap box only when the feature works and has been verified. Mark a phase done only when its "Done when" checks pass.
 
+## Before spending a desktop or CI run
+
+- Run `make test-guards` first. Turn a reproduced failure into a fast regression before changing behavior. Use a fake clock, counted calls or injected events when possible. Keep the live assertion for the visible result.
+- Trace a failure label back to the call that produced it. A second permission preflight can disagree with delivered frames. A focus change can happen between key events. Save the first failure, the input and the last verified target. Do not rerun unchanged code until it passes.
+- Prefer independent branches from `main`. Use a stack only for real dependencies. Before landing, fetch origin and run `make ci-preflight PR=<number>` on the pushed head. Use the reported branch rules and stack status. Compare the merged tree with the predicted tree.
+- Use `make ci-diagnose` for the separate graphical workflow. Regular PR checks cannot tell you which graphical job failed. Check the existing run for this SHA before dispatching. Keep earlier failures and retries in the evidence.
+
 ## Graphical changes and CI failures
 
 - Read the [graphical testing guide](tests/README.md) before changing the Dock, previews, capture, input or their tests. Run desktop suites serially. Save settings before changing them and verify restoration on every exit.
