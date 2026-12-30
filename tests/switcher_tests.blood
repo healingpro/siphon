@@ -67,6 +67,23 @@ priv fn expect_switch_command(token: u64, command: SwitchCommand) needs { Mac, P
     assert false
 }
 
+// A test launched by a background runner may not be allowed to activate
+// itself. Target the disposable window before installing any switcher tap.
+priv fn focus_switch_fixture(me: Obj, window: Obj) needs { Mac, Private, std.sys.Stdio } {
+    let began = now()
+    let pid = Mac.pid(me)
+    let before = front_pid()
+    Mac.front(window, 0)
+    let id = Mac.window_number(window)
+    let requested = front_pid() != pid && make_key(pid, id.to_u32())
+    let ready = wait_until(1.5) {
+        front_pid() == pid && Mac.active(me) && Mac.key_window(app()) == .Some(window)
+    }
+    let key_id = if Mac.key_window(app()) is .Some(key) { Mac.window_number(key) } else { 0 }
+    std.sys.Stdio.eprintln("Fixture focus after ${now() - began}s: previous=$before target=$pid/$id requested=$requested front=${front_pid()} key=$key_id")
+    assert ready
+}
+
 test "AppKit Option-Tab preserves focus on cancel and raises the selected twin" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, KeyFixture, Pointer } {
         if std.sys.Env.var("SIPHON_GUI") != .Some("first") { return }
@@ -83,10 +100,7 @@ test "AppKit Option-Tab preserves focus on cancel and raises the selected twin" 
         defer { Mac.close(a); Mac.close(b); Mac.release(a); Mac.release(b) }
         Mac.show(b)
         let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
-        bring_front(me)
-        Mac.front(a, 0)
-        pump_events(0.1)
-        assert Mac.active(me) && Mac.key_window(app()) == .Some(a)
+        focus_switch_fixture(me, a)
         let listed = read_windows(me, [], true, false, 0.5)
         assert listed.complete && listed.windows.len() == 2
         let names: Vec<str> = ["switchActivation", "switchNavigation", "switchPosition", "switchDisplay", "switchFingers"]

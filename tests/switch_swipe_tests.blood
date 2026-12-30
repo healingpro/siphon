@@ -217,7 +217,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
         defer { for window in windows { Mac.close(window); Mac.release(window) } }
         let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
         for window in windows { Mac.show(window) }
-        bring_front(me)
+        focus_switch_fixture(me, a)
         let prefs = swipe_preferences()
         for name in ["optionTab", "switchPosition", "switchDisplay"] {
             prefs.push(SavedSwipePref { name: ns(name), value: save_default(ns(name)) })
