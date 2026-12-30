@@ -43,7 +43,6 @@ priv fn appearance() -> Appearance needs { Mac } {
     }
 }
 
-// Transparent panels need contrast against both light and dark desktops.
 priv fn text_backdrop(parent: Obj, frame: Rect) needs { Mac } {
     let plate = view(c"NSView", frame)
     rounded(plate, 9.0)
@@ -76,8 +75,6 @@ priv fn add_header(parent: Obj, name: Obj, icon: Option<Obj>, size: Rect, style:
     Mac.add(parent, title)
 }
 
-// Catch light along opposing curves. The mask confines the gradient to
-// the rim and leaves AppKit in charge of the material underneath.
 priv fn glass_rim(body: Obj, bounds: Rect, radius: f64) needs { Mac } {
     let white = Mac.white(Mac.class_named(c"NSColor"))
     let rim = Mac.layer(Mac.class_named(c"CALayer"))
@@ -125,8 +122,6 @@ priv fn panel_body(root: Obj, background: Background, sample: bool) -> Obj needs
         let ink = Mac.black(Mac.class_named(c"NSColor"))
         Mac.glass_tint(glass, Mac.alpha(ink, 0.36))
         Mac.add(root, glass)
-        // Keep text and thumbnails fully opaque. The background alone lets
-        // fine detail show through the blur of an inactive floating panel.
         let body = view(c"NSView", bounds)
         if !Mac.reduce_transparency(workspace()) && !Mac.increase_contrast(workspace()) {
             Mac.opacity(glass, 0.66)
@@ -136,7 +131,6 @@ priv fn panel_body(root: Obj, background: Background, sample: bool) -> Obj needs
         return body
     }
     if background == .Transparent {
-        // Keep the gaps between images hit-testable in a nonopaque NSPanel.
         Mac.wants_layer(root, true)
         let ink = Mac.black(Mac.class_named(c"NSColor"))
         Mac.background(Mac.layer(root), Mac.cg_color(Mac.alpha(ink, 0.01)))

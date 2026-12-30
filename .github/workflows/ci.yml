@@ -47,12 +47,9 @@ jobs:
             exit 1
           fi
 
-      # Launch the signed bundle itself on the same runner, reusing the binary built above.
       - name: Launch the signed app and open Settings
         run: make test-app 2>&1 | tee app.log
 
-      # Only this disposable runner's privacy settings change. The test checks
-      # the result in the launched app before it relies on it.
       - name: Allow Accessibility and deny Screen Recording for siphon
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: |
@@ -62,7 +59,6 @@ jobs:
                  ('kTCCServiceScreenCapture', 'local.siphon.siphon', 0, 0, 4, 1);
           SQL
           sudo pkill -x tccd || true
-          # Close the permission prompt left by the first launch.
           pkill -x universalAccessAuthWarn || true
           sleep 2
 
@@ -70,7 +66,6 @@ jobs:
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: make test-denied 2>&1 | tee denied.log
 
-      # Only pushes to main save the compiler store so PRs never evict shared cache entries.
       - name: Save Blood compiler cache
         if: github.event_name == 'push' && steps.blood.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -97,7 +92,6 @@ jobs:
             *.log
             ~/Library/Logs/DiagnosticReports/siphon*
 
-  # Keep the required "verify" check even when the macOS matrix is skipped.
   verify:
     needs: [changes, build]
     if: always()
@@ -122,7 +116,6 @@ jobs:
       - id: diff
         name: Check for documentation-only changes
         env:
-          # Compare the PR merge commit with its base, or the whole push with its previous tip.
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
@@ -131,8 +124,6 @@ jobs:
             exit 0
           fi
 
-          # Build by default. Check both sides of moves so a source file moved
-          # into a skill still counts as a deletion from the app.
           if git diff --quiet --no-renames "$BASE" HEAD -- . \
             ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"

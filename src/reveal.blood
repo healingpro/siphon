@@ -1,7 +1,5 @@
 namespace siphon
 
-// NSEventTypeMouseExited. This tap is scoped to the Dock process and this
-// event alone. Posting to its PID leaves the physical pointer untouched.
 priv const EXIT_EVENT: u32 = 9
 priv const MOVE_EVENT: u32 = 5
 
@@ -31,7 +29,6 @@ priv fn dock_event(pid: i32, kind: u32, p: Point) -> bool needs { Mac } {
     true
 }
 
-// Main run loop only. Pass through if the context or event is unavailable.
 @c_fn("siphon_dock_exit")
 pub fn dock_exit(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
     provide { Mac } {
@@ -53,9 +50,6 @@ priv fn cg_mouse() -> Point needs { Mac } {
     Point { x: p.x, y: screen_top() - p.y }
 }
 
-// CoreFoundation matches its common modes constant by address, so a string with
-// the same text never fires. Name the modes AppKit runs instead. Tracking covers
-// scroller drags and open menus.
 priv fn listen(source: u64, on: bool) needs { Mac } {
     let modes = ["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode"]
     for mode in modes {
@@ -109,8 +103,6 @@ priv fn stop_reveal(context: u64) needs { Mac } {
     Mac.invalidate(pin.port)
     Mac.cf_release(pin.source)
     Mac.cf_release(pin.port)
-    // Only synthesize a leave after detaching. A new Dock process must
-    // never receive the previous one's event.
     let .Some(dock) = desktop_dock() else { return }
     if Mac.pid(dock) != pin.pid { return }
     let .Some(list) = dock_list(pin.pid) else { return }

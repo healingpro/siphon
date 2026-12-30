@@ -76,7 +76,6 @@ priv fn button(title: str, target: Obj, selector: std.ffi.CStr, frame: Rect) -> 
 }
 
 priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
-    // Leave room for the title bar. A short display scrolls the rest.
     let room = Mac.visible_frame(Mac.at(screens(), 0)).h - 32.0
     let frame = rect(0.0, 0.0, 440.0, std.f64.min(850.0, room))
     let window = Mac.init_window(Mac.alloc(Mac.class_named(c"NSWindow")), move frame, 3, 2, false)

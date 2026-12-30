@@ -116,7 +116,6 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
 pub fn handle(delegate: Obj, selector: u64, sender: u64) {
     provide { std.Unsafe } {
         provide { Mac, Private, LiveAx, objc.BlockSys } {
-            // Nested delegate notifications can arrive synchronously during AppKit calls.
             let _ = std.hot.try_with_box_mut<App, ()>(key(delegate)) { state =>
                 dispatch(mut state, selector, sender)
             }

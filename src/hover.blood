@@ -10,7 +10,6 @@ priv struct Hover {
 }
 
 priv fn update(mut hover: Hover, pid: i32, displayed: i32, time: f64, dwell: u64, dismissal: u64) -> Action {
-    // The first observed exit starts the timer, even after a long idle period.
     if pid != hover.candidate {
         hover.candidate = pid
         hover.since = time
@@ -24,7 +23,6 @@ priv fn update(mut hover: Hover, pid: i32, displayed: i32, time: f64, dwell: u64
     decision
 }
 
-// An incomplete AX window lookup waiting to ask the app again.
 priv struct Pending {
     scan: Scan
     application: Obj
@@ -66,7 +64,6 @@ priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
     let .Some(preview) = state.preview else { return }
     let index = Mac.get_tag(button).to_u64()
     if index >= preview.tiles.len() || preview.tiles[index].button != button { return }
-    // Reject clicks queued before an in-place refill changed the layout.
     if preview.refilled_at > 0.0 {
         if Mac.app_event(app()) is .Some(ev) && Mac.event_type(ev) == 2
            && Mac.event_window(ev) == .Some(preview.panel) && Mac.event_time(ev) < preview.refilled_at {
@@ -81,7 +78,6 @@ priv fn focus(mut state: App, button: Obj) needs { Mac, objc.BlockSys } {
     dismiss(mut state)
     state.hover = Hover {}
     end_jump(mut state, .Replaced)
-    // Restoring a minimized window already switches to its Space.
     if !tile.here && !tile.minimized { start_jump(mut state, app, id) }
     else if element is .Some(value) { raise_window(app, value) }
     if element is .Some(value) { Mac.release(value) }
@@ -187,7 +183,6 @@ priv fn show_preview_live(mut state: App, target: Target, p: Point, live: bool,
 @derive(Copy)
 priv enum Ready { Apply(Point, Target), Defer, Cancel }
 
-// Re-check live pointer and mouse buttons after a blocking AX read before changing the panel.
 priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Target,
                               probe: Point -> Option<Target>) -> Ready needs { Mac, objc.BlockSys } {
     if !live { return .Apply(p, fallback) }
@@ -219,31 +214,36 @@ priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Ta
     .Cancel
 }
 
-priv fn continue_preview(mut state: App, p: Point, live: bool,
-                         probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
+priv struct RetryResult { listed: WindowList, target: Target, expired: bool }
+
+priv fn retry_scan(mut state: App) -> Option<RetryResult> needs { Mac, Private, Ax } {
     let time = now()
     if state.pending is .Some(pending) {
         if Mac.terminated(pending.application) || time >= pending.until {
             clear_pending(mut state)
-            return
+            return .None
         }
-        if time < pending.pause { return }
+        if time < pending.pause { return .None }
     }
-    let .Some(pending) = std.mem.take(mut state.pending) else { return }
+    let .Some(pending) = std.mem.take(mut state.pending) else { return .None }
     let listed = scan_windows(mut pending.scan, pending.application, state.recent, show_minimized(), current_space_only(), 0.2)
     let fallback = Target { application: pending.application, icon: pending.icon, screen: pending.screen }
     pending.pause = now() + (if listed.complete { 0.05 } else { 0.2 })
     let expired = pending.pause >= pending.until
-    // Restore ownership before revalidation or a panel update can dismiss us.
     state.pending = .Some(move pending)
-    let improved = if state.preview is .Some(pv) { listed.windows.len() > pv.tiles.len() } else { !listed.windows.is_empty() }
-    if listed.complete || improved {
-        if check_live_after_read(mut state, p, live, fallback, probe) is .Apply(current_p, target) {
-            apply_windows(mut state, target, listed.windows, current_p)
-            if listed.complete { clear_pending(mut state) }
-        }
+    .Some(RetryResult { listed: move listed, target: fallback, expired })
+}
+
+priv fn continue_preview(mut state: App, p: Point, live: bool,
+                         probe: Point -> Option<Target>) needs { Mac, Private, Ax, objc.BlockSys } {
+    let .Some(retry) = retry_scan(mut state) else { return }
+    let visible = if state.preview is .Some(pv) { pv.tiles.len() } else { 0 }
+    if (retry.listed.complete || retry.listed.windows.len() > visible)
+        && check_live_after_read(mut state, p, live, retry.target, probe) is .Apply(current_p, target) {
+        apply_windows(mut state, target, retry.listed.windows, current_p)
+        if retry.listed.complete { clear_pending(mut state) }
     }
-    if expired { clear_pending(mut state) }
+    if retry.expired { clear_pending(mut state) }
 }
 
 priv fn tick(mut state: App) needs { Mac, Private, Ax, objc.BlockSys } {

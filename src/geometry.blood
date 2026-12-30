@@ -26,7 +26,6 @@ priv fn edge_for(icon: Rect, screen: Rect) -> Edge {
     if left < right { .Left } else { .Right }
 }
 
-// Only the image area scales. Keep captions, badges and insets in points.
 @derive(Copy, Eq, Show)
 priv struct ThumbnailSize { w: f64, h: f64 }
 
@@ -68,7 +67,6 @@ priv struct Bounds { edge: Edge, left: f64, right: f64, bottom: f64, top: f64 }
 
 priv fn dock_bounds(icon: Rect, screen: Rect, visible: Rect, zoom: f64) -> Bounds {
     let edge = edge_for(icon, screen)
-    // A zero-delay preview can open before the icon has finished growing.
     let pad = 6.0 + std.f64.max(0.0, zoom - std.f64.min(icon.w, icon.h))
     let left = visible.x + 8.0
     let right = visible.x + visible.w - 8.0
@@ -82,7 +80,6 @@ priv fn dock_bounds(icon: Rect, screen: Rect, visible: Rect, zoom: f64) -> Bound
     Bounds { edge, left, right, bottom, top }
 }
 
-// The Settings sample and the Dock panel share all grid measurements.
 priv fn grid_layout(width: f64, height: f64, count: u64, style: Appearance) -> Layout {
     let size = style.size
     let padding = grid_top(style) + 8.0
@@ -115,7 +112,6 @@ priv fn layout(icon: Rect, screen: Rect, visible: Rect, zoom: f64, count: u64, s
         std.f64.max(b.bottom, std.f64.min(mid.y - h / 2.0, b.top - h))
     }
     let frame = rect(x.round(), y.round(), w, h)
-    // AX can stop reporting a hit just inside the icon's visible boundary.
     let gap = match b.edge {
         .Bottom => rect(icon.x, mid.y, icon.w, frame.y - mid.y)
         .Left => rect(mid.x, icon.y, frame.x - mid.x, icon.h)
@@ -129,7 +125,6 @@ priv fn max_scroll(g: Layout) -> f64 {
 }
 
 priv fn target_scroll(g: Layout, index: u64, pinned: Rect) -> f64 {
-    // A bottom-Dock panel can grow upward before the grid starts scrolling.
     let desired_vis_y = g.frame.y + g.frame.h - grid_top(g.style) - (pinned.y + pinned.h)
     let row = (index / g.columns).to_f64()
     std.f64.max(0.0, std.f64.min(row * g.tile_h - desired_vis_y, max_scroll(g)))
@@ -145,8 +140,6 @@ priv fn tile_rect_at(g: Layout, index: u64, scroll_y: f64) -> Rect {
 
 priv fn tile_rect(g: Layout, index: u64) -> Rect { tile_rect_at(g, index, 0.0) }
 
-// Keep a hovered tile at its previous screen position when the panel resizes,
-// without detaching from the Dock or leaving the visible display area.
 priv fn anchor(mut g: Layout, b: Bounds, pinned: Rect, index: u64, scroll_y: f64) {
     let col = (index % g.columns).to_f64()
     let row = (index / g.columns).to_f64()

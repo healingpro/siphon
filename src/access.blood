@@ -36,7 +36,6 @@ priv fn ax_begin(element: Obj, deadline: f64, mut busy: bool) -> bool needs { Ax
     true
 }
 
-// Zero when macOS doesn't offer the lookup. Frame and title matching take over.
 priv fn read_window_id(element: Obj, deadline: f64, mut busy: bool) -> u32 needs { Ax } {
     if !ax_begin(element, deadline, mut busy) { return 0 }
     let result: u32 = 0

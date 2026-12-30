@@ -16,7 +16,6 @@ priv fn toggle_excluded(bundle: Obj) needs { Mac } {
     Mac.save(defaults(), apps, excluded_key())
 }
 
-// An excluded app stays listed after it quits, so it can be allowed again.
 priv fn app_name(bundle: Obj) -> Obj needs { Mac } {
     let .Some(url) = Mac.app_url(workspace(), bundle) else { return bundle }
     let .Some(path) = Mac.path(url) else { return bundle }

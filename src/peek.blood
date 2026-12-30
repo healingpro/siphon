@@ -28,7 +28,6 @@ priv fn update_peek(mut state: App, time: f64) needs { Mac } {
     if !tile.captured || tile.frame.w <= 0.0 || tile.frame.h <= 0.0 { return }
     let .Some(thumbnail) = Mac.get_image(tile.image) else { return }
     let frame = flip(tile.frame, screen_top())
-    // A click-through, nonactivating panel below the thumbnail grid.
     let panel = Mac.init_window(Mac.alloc(Mac.class_named(c"NSPanel")), move frame, 128, 2, false)
     Mac.release_on_close(panel, false)
     Mac.animation(panel, 2)

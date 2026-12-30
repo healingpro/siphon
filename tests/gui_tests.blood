@@ -182,7 +182,6 @@ test "AppKit integration" {
         assert !current_space_only() && Mac.get_state(s.space.control) == 0
         Mac.click(s.space.control, 0)
         assert current_space_only()
-        // Finder always runs, so it stands in for any app the user might pick.
         let finder = Mac.at(Mac.apps(Mac.class_named(c"NSRunningApplication"), ns("com.apple.finder")), 0)
         assert !is_excluded(finder)
         handle(delegate, Mac.sel(c"menuNeedsUpdate:"), Mac.popup(s.excluded.control).raw)
@@ -234,7 +233,6 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                     rect(f.x, f.y + f.h / 2.0, 48.0, 48.0),
                     rect(f.x + f.w - 48.0, f.y + f.h / 2.0, 48.0, 48.0)
                 ]
-                // Use only our own AX application in place of external windows.
                 let own = Mac.later(Mac.ax_app(Mac.pid(application)))
                 let sizes: Vec<i64> = [75, 100, 125, 150]
                 for percent in sizes {
@@ -267,12 +265,9 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                     }
                 }
 
-                // In-place refill keeps the same panel, anchors when possible, and guards shifted tiles.
-                // Use id=0 so synthetic fixtures never query a foreign window ID from the window server.
                 let near_win = Window { element: .Some(own), id: 0, title: ns("Near"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: true, spot: NOWHERE }
                 let far_win = Window { element: .None, id: 0, title: ns("Far"), frame: rect(300.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
 
-                // Bottom Dock middle: tile_screen_rect matches tile_rect and anchoring keeps Far under the pointer.
                 let bottom_target = Target { application, icon: icons[0], screen }
                 let zoom = magnification()
                 let .Some(g1) = layout(icons[0], f, area, zoom, 1, Appearance {}) else {
@@ -298,14 +293,12 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 assert tile_at(refilled, left_quarter) == .Some(1)
                 assert refilled.guard_tile.is_none()
                 state1.preview = .Some(move refilled)
-                // An identical list does not redraw or bump generation.
                 let gen_same = state1.generation
                 apply_windows(mut state1, bottom_target, [near_win.clone(), far_win.clone()], left_quarter)
                 assert state1.generation == gen_same
                 dismiss(mut state1)
                 std.hot.box_put(token, move state1)
 
-                // Left Dock: Near shifts under the pointer, so clicks on Near are briefly guarded while Far stays clickable.
                 let left_target = Target { application, icon: icons[1], screen }
                 let .Some(lg1) = layout(icons[1], f, area, zoom, 1, Appearance {}) else {
                     assert false
@@ -327,10 +320,8 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                     own
                 }
                 std.hot.box_put(token, move state2)
-                // Immediate click on the tile that just moved under the pointer is ignored.
                 Mac.click(near_btn, 0)
                 assert std.hot.with_box<App, bool>(token) { s => s.preview.is_some() }
-                // Moving the pointer to Far clears the guard and allows clicking immediately.
                 let far_btn = std.hot.with_box_mut<App, Obj>(token) { s =>
                     let .Some(pv) = std.mem.take(mut s.preview) else { return own }
                     let far_pt = center(tile_screen_rect(pv, 1))
@@ -344,7 +335,6 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 assert std.hot.with_box<App, bool>(token) { s => s.preview.is_none() }
                 std.hot.with_box_mut<App, ()>(token) { s => end_jump(mut s, .Replaced) }
 
-                // Ambiguous id=0 windows with identical frame and title never reuse thumbnails or skip the click guard.
                 let dup_a = Window { element: .None, id: 0, title: ns("Same"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
                 let dup_b = Window { element: .None, id: 0, title: ns("Same"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: Spot { place: .Desktop(2), here: false } }
                 let dp1 = present(delegate, bottom_target, [dup_a.clone()], g1)
@@ -357,9 +347,7 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 dismiss(mut state3)
                 std.hot.box_put(token, move state3)
 
-                // Scrolled grid: header points do not hit scrolled tiles, and refill preserves scroll around the hovered tile.
                 let many: Vec<Window> = []
-                // Overestimate the usable viewport and add three rows of overflow.
                 let count = (area.w / g1.tile_w).ceil().to_u64() * ((area.h / g1.tile_h).ceil().to_u64() + 3)
                 for k in 0..count {
                     many.push(Window { element: .None, id: 0, title: ns("W$k"), frame: rect(0.0, 0.0, 200.0, 200.0), status: .Open, active: false, spot: NOWHERE })
@@ -376,7 +364,6 @@ test "AppKit panels route clicks and clean up every Dock edge" {
                 let scrolled_y = Mac.doc_visible(sp1.scroll).y
                 assert scrolled_y > 0.0
                 let sp_frame = Mac.frame(sp1.panel)
-                // Point over the top header must not match a tile scrolled behind it.
                 assert tile_at(sp1, Point { x: sp_frame.x + 80.0, y: sp_frame.y + sp_frame.h - 20.0 }).is_none()
                 let hovered_rect = tile_screen_rect(sp1, target_idx)
                 let hover_scrolled = center(hovered_rect)
