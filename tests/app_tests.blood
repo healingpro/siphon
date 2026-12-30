@@ -445,10 +445,22 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
     }
     let until = now() + 10.0
     let captured = false
+    let listed = false
+    let retry = now() + 1.0
     while !captured && now() < until {
         pump(0.1)
+        listed = false
         if live_panel(token) is .Some(preview) {
+            listed = preview.tiles.any({ tile => Mac.equal(tile.title, title) })
             captured = preview.tiles.any({ tile => Mac.equal(tile.title, title) && tile.captured && tile.first_frame_deadline == 0.0 })
+        }
+        // No timer runs here to finish a slow scan, so start another one.
+        if !listed && now() >= retry {
+            std.hot.with_box_mut<App, ()>(token) { state =>
+                dismiss(mut state)
+                show_preview(mut state, target)
+            }
+            retry = now() + 1.0
         }
     }
     pump(0.2)
@@ -458,6 +470,7 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
     if !stopped {
         fail Problem { what: "the test process's own capture didn't stop" }
     }
+    if !listed { fail Problem { what: "the test process never listed the fixture window" } }
     if !captured { fail Problem { what: "the test process couldn't capture the fixture, so missing pixels would prove nothing" } }
     let .Some((live, seen)) = shown else { fail Problem { what: "the test process couldn't read its own live preview" } }
     if seen == 0 { fail Problem { what: "the live preview showed no fixture pixels, so missing pixels would prove nothing" } }
