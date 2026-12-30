@@ -413,7 +413,7 @@ priv fn open_fixture(mut session: Session) -> Window needs { Mac, Private, Ax, T
         if window.element is .Some(element) {
             let _ = Mac.set_attribute(element, ns("AXPosition"), Mac.later(TestValues.create(1, mut corner)))
         }
-        pump(1.0)
+        pump(0.3)
         return fixture_window(preview) ?? window
     }
     fail Problem { what: "the fixture's window never appeared in Preview" }
@@ -470,7 +470,7 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
             captured = preview.tiles.any({ tile => Mac.equal(tile.title, title) && tile.captured && tile.first_frame_deadline == 0.0 })
         }
     }
-    pump(0.3)
+    pump(0.2)
     let shown = own_swatch(token, title, side)
     reset_hover(token)
     let stopped = std.hot.with_box_mut<App, bool>(token) { state => shutdown_captures(mut state) }
@@ -485,11 +485,11 @@ priv fn make_reference(token: u64, target: Target, title: Obj) -> Reference
         fail Problem { what: "the previews don't fit this screen" }
     }
     std.hot.with_box_mut<App, ()>(token) { state => state.preview = .Some(present(state.delegate, target, windows, g)) }
-    pump(0.5)
+    pump(0.25)
     let plain = own_swatch(token, title, side)
     // The same panel with nothing in its tiles.
     if live_panel(token) is .Some(preview) { for tile in preview.tiles { Mac.hidden(tile.image, true) } }
-    pump(0.3)
+    pump(0.2)
     let empty = own_swatch(token, title, side)
     reset_hover(token)
     let .Some((icon, stray)) = plain else { fail Problem { what: "the test process couldn't read its own icon preview" } }
@@ -548,7 +548,10 @@ priv fn find_panel(owner: Obj, title: Obj) -> Option<Panel> needs { Mac, Private
 }
 
 priv fn hover_icon(icon: Obj, away: Point) needs { Mac, Pointer } {
-    move_pointer(away, 1.0)
+    let here = cg_mouse()
+    if (here.x - away.x).abs() > 4.0 || (here.y - away.y).abs() > 4.0 {
+        move_pointer(away, 0.4)
+    }
     if dock_flag("autohide") {
         let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
         let place = center(bounds(icon))
@@ -577,7 +580,7 @@ priv fn leave_preview(preview: Obj) needs { Mac } fails { Problem } {
     let until = now() + 5.0
     while now() < until {
         let _ = Mac.activate_app(finder, 0)
-        pump(0.5)
+        pump(0.1)
         if front_pid() == Mac.pid(finder) { return }
     }
     if front_pid() == Mac.pid(preview) { fail Problem { what: "Preview stayed in front after Settings closed" } }
@@ -599,7 +602,7 @@ priv fn settled_colors(id: u32, part: Rect, window: Rect) -> Vec<f64> needs { Ma
     let last: Vec<f64> = []
     let until = now() + 6.0
     while now() < until {
-        pump(0.4)
+        pump(0.2)
         let colors: Vec<f64> = if shoot(id) is .Some(shot) { swatch(shot, part, window) } else { [] }
         if !colors.is_empty() && difference(last, colors) < 0.002 { return colors }
         last = colors
@@ -645,7 +648,7 @@ priv fn check_no_streams(pid: i32) needs { std.sys.Process, std.sys.Stdio } fail
     let own = std.sys.Process.pid()
     let command = std.sys.command("/usr/bin/log")
     let filter = "processIdentifier == $pid || (processIdentifier == $own && sender == \"ScreenCaptureKit\")"
-    for value in ["show", "--last", "6m", "--info", "--debug", "--style", "compact", "--predicate", filter] { std.sys.arg(mut command, value) }
+    for value in ["show", "--last", "2m", "--info", "--debug", "--style", "compact", "--predicate", filter] { std.sys.arg(mut command, value) }
     std.sys.timeout(mut command, 90000000000)
     let output = std.sys.Process.run(command) catch { _ => fail Problem { what: "couldn't read the system log" } }
     let app_lines: u64 = 0
@@ -735,7 +738,8 @@ priv fn close_fixture(session: Session) needs { Mac, Private, Ax, Launch } {
     let .Some(preview) = session.preview else { return }
     if session.opened {
         let _ = Launch.quit(preview)
-        pump(1.0)
+        let quit_until = now() + 2.0
+        while now() < quit_until && !Mac.terminated(preview) { pump(0.05) }
     } else if fixture_window(preview) is .Some(window) && window.element is .Some(element)
               && ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
 }
