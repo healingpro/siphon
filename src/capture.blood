@@ -51,17 +51,41 @@ priv fn finish_stream(stream: Obj, group: Obj) needs { Mac, objc.BlockSys } {
     objc.release(move finished)
 }
 
-priv fn stop(delegate: Obj, stream: Obj) needs { Mac, objc.BlockSys } {
-    let _ = Mac.remove_output(stream, delegate, 0, 0)
-    Mac.associate(stream, Mac.sel(c"siphonStopped"), flag(true), 1)
-    if Mac.associated(stream, Mac.sel(c"siphonStarted")) is .Some(group) {
-        finish_stream(stream, group)
+@derive(Copy, Eq)
+priv enum StreamPhase { Starting, Running, Retired }
+
+priv fn stream_phase(stream: Obj) -> StreamPhase needs { Mac } {
+    let .Some(running) = Mac.associated(stream, Mac.sel(c"siphonRunning")) else { return .Starting }
+    if Mac.boolean(running) { .Running } else { .Retired }
+}
+
+@derive(Copy)
+priv enum StreamEvent { Started, Retire }
+
+@derive(Copy, Eq)
+priv enum StreamAction { Run, WaitForStart, Stop }
+
+priv fn stream_action(phase: StreamPhase, event: StreamEvent) -> StreamAction {
+    match event {
+        .Started => if phase == .Retired { .Stop } else { .Run }
+        .Retire => if phase == .Running { .Stop } else { .WaitForStart }
     }
+}
+
+priv fn advance_stream(stream: Obj, group: Obj, event: StreamEvent) needs { Mac, objc.BlockSys } {
+    let action = stream_action(stream_phase(stream), event)
+    Mac.associate(stream, Mac.sel(c"siphonRunning"), flag(action == .Run), 1)
+    if action == .Stop { finish_stream(stream, group) }
+}
+
+priv fn stop(state: App, stream: Obj) needs { Mac, objc.BlockSys } {
+    let _ = Mac.remove_output(stream, state.delegate, 0, 0)
+    advance_stream(stream, state.captures, .Retire)
     Mac.release(stream)
 }
 
-priv fn retire(delegate: Obj, item: Warm) needs { Mac, objc.BlockSys } {
-    stop(delegate, item.stream)
+priv fn retire(state: App, item: Warm) needs { Mac, objc.BlockSys } {
+    stop(state, item.stream)
     Mac.release(item.application)
     Mac.release(item.source)
 }
@@ -71,14 +95,14 @@ priv fn expire(mut state: App, time: f64) needs { Mac, objc.BlockSys } {
     while i < state.warm.len() {
         let item = state.warm[i]
         if time >= item.until || Mac.terminated(item.application) {
-            retire(state.delegate, item)
+            retire(state, item)
             let _ = state.warm.remove(i) ?? item
         } else { i += 1 }
     }
 }
 
 priv fn flush_captures(mut state: App) needs { Mac, objc.BlockSys } {
-    for item in state.warm { retire(state.delegate, item) }
+    for item in state.warm { retire(state, item) }
     state.warm.clear()
     Mac.empty_cache(state.cache)
 }
@@ -114,7 +138,7 @@ priv fn park(mut state: App) needs { Mac, objc.BlockSys } {
             state.warm.push(Warm {
                 stream, source: Mac.retain(source), application: Mac.retain(preview.application), id: tile.id, until
             })
-        } else { stop(state.delegate, stream) }
+        } else { stop(state, stream) }
     }
     state.preview = .Some(move preview)
     if state.warm.len() == previous { return }
@@ -124,7 +148,7 @@ priv fn park(mut state: App) needs { Mac, objc.BlockSys } {
     Mac.add_timer(Mac.current_loop(Mac.class_named(c"NSRunLoop")), timer, ns("NSEventTrackingRunLoopMode"))
     if state.warm.len() > 8 {
         let excess = state.warm.len() - 8
-        for i in 0..excess { retire(state.delegate, state.warm[i]) }
+        for i in 0..excess { retire(state, state.warm[i]) }
         state.warm = state.warm.slice(excess, state.warm.len())
     }
 }
@@ -148,7 +172,7 @@ priv fn unavailable(mut state: App, stream: Obj, ended: bool) needs { Mac, objc.
         Mac.remove_key(state.cache, cache_key(item.application, item.id))
         if ended {
             let _ = state.warm.remove(i) ?? item
-            retire(state.delegate, item)
+            retire(state, item)
         }
         return
     }
@@ -157,7 +181,7 @@ priv fn unavailable(mut state: App, stream: Obj, ended: bool) needs { Mac, objc.
         if tile.stream != .Some(stream) { continue }
         if ended {
             tile.stream = .None
-            stop(state.delegate, stream)
+            stop(state, stream)
         }
         fallback(state, mut tile, preview.application)
         break
@@ -331,11 +355,7 @@ priv fn start_stream(state: App, window: Obj) -> Option<Obj> needs { Mac, objc.B
             if failed {
                 Mac.group_leave(group)
                 let _ = std.hot.try_with_box_mut<App, ()>(token) { state => unavailable(mut state, kept, true) }
-            } else if Mac.associated(kept, Mac.sel(c"siphonStopped")).is_some() {
-                finish_stream(kept, group)
-            } else {
-                Mac.associate(kept, Mac.sel(c"siphonStarted"), group, 1)
-            }
+            } else { advance_stream(kept, group, .Started) }
         }
         Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), task)
         objc.release(move task)
@@ -355,7 +375,7 @@ priv fn sync_streams(state: App, mut preview: Preview, time: f64, discovered: bo
     if !discovered && preview.viewport == .Some(viewport) { return }
     for tile in mut preview.tiles {
         if !visible_tile(tile, viewport) {
-            if tile.stream is .Some(stream) { stop(state.delegate, stream) }
+            if tile.stream is .Some(stream) { stop(state, stream) }
             tile.stream = .None
             tile.first_frame_deadline = 0.0
             continue
@@ -492,7 +512,7 @@ priv fn refresh_frames(mut state: App, time: f64) needs { Mac, Private, objc.Blo
         for i in 0..preview.tiles.len() {
             if preview.tiles[i].first_frame_deadline > 0.0 && time >= preview.tiles[i].first_frame_deadline {
                 if preview.tiles[i].stream is .Some(stream) {
-                    stop(state.delegate, stream)
+                    stop(state, stream)
                     preview.tiles[i].stream = .None
                 }
                 fallback(state, mut preview.tiles[i], preview.application)
@@ -526,7 +546,7 @@ priv fn start_captures(mut state: App) needs { Mac, Private, objc.BlockSys } {
             let _ = state.warm.remove(i) ?? item
             let frame = Mac.frame(item.source)
             if !tile.here || frame.w != tile.frame.w || frame.h != tile.frame.h {
-                retire(state.delegate, item)
+                retire(state, item)
                 break
             }
             Mac.release(item.application)
@@ -536,7 +556,7 @@ priv fn start_captures(mut state: App) needs { Mac, Private, objc.BlockSys } {
                 tile.first_frame_deadline = 0.0
             } else {
                 // A static window need not emit another sample after eviction.
-                stop(state.delegate, item.stream)
+                stop(state, item.stream)
             }
             break
         }

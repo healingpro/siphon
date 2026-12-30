@@ -195,7 +195,7 @@ test "AppKit windows are grouped, sorted and filtered" {
                 note_focus(mut st)
             }
         }
-        assert std.hot.with_box<App, bool>(app_token) { st => st.watch.missed && st.recent.is_empty() }
+        assert std.hot.with_box<App, bool>(app_token) { st => st.watch.retry_focus && st.recent.is_empty() }
         std.hot.with_box_mut<App, ()>(app_token) { st => st.watch = Watch {} }
 
         // Stage Manager moves windows to its strip instead of minimizing them.
@@ -225,10 +225,14 @@ test "AppKit windows are grouped, sorted and filtered" {
                     let partial_tabs = scan_windows(mut scan, me, recent, true, false, 0.2)
                     assert !partial_tabs.complete
                     assert partial_tabs.windows.len() >= 3
+                    assert scan.found.any({ row => row.tabs is .Reading(_) })
                 }
                 let grouped = scan_windows(mut scan, me, recent, true, false, 0.2)
                 assert grouped.complete && titled(grouped.windows, ["Twin", "Plain", "First"])
-                let minimized = scan.found.filter { window => window.status == .Minimized }
+                assert !scan.found.any({ row => row.tabs is .Reading(_) })
+                let repeated = scan_windows(mut scan, me, recent, true, false, 0.2)
+                assert repeated.complete && titled(repeated.windows, ["Twin", "Plain", "First"])
+                let minimized = scan.found.filter { row => row.window.status == .Minimized }
                 assert std.hot.with_box<AxFault, u64>(tab_fault) { st => st.seen_attr } == minimized.len() + 1
                 release_scan(move scan)
             }

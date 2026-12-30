@@ -339,18 +339,22 @@ priv fn write_fixture(path: str) needs { std.sys.Fs } fails { Problem } {
     std.sys.Fs.write(path, bytes) catch { _ => fail Problem { what: "couldn't write $path" } }
 }
 
-priv fn fixture_window(preview: Obj) -> Option<Window> needs { Mac, Private, Ax } {
+priv fn fixture_window(preview: Obj, name: str) -> Option<Window> needs { Mac, Private, Ax } {
     for window in list_windows(preview, [], false, false) {
-        if Mac.contains(window.title, ns("siphon-fixture")) { return .Some(window.clone()) }
+        if Mac.contains(window.title, ns(name)) { return .Some(window.clone()) }
     }
     .None
 }
 
 @derive(Copy)
+priv enum FixtureCleanup { CloseWindow, QuitPreview }
+
+priv struct PreviewFixture { application: Obj, name: str, cleanup: FixtureCleanup }
+
 priv struct Session {
+    directory: str
     siphon: Option<Obj> = .None
-    preview: Option<Obj> = .None
-    opened: bool = false
+    preview: Option<PreviewFixture> = .None
 }
 
 priv fn preview_app() -> Option<Obj> needs { Mac } {
@@ -358,31 +362,38 @@ priv fn preview_app() -> Option<Obj> needs { Mac } {
     if Mac.count(apps) == 0 { .None } else { .Some(Mac.at(apps, 0)) }
 }
 
-priv fn open_fixture(mut session: Session) -> Window needs { Mac, Private, Ax, TestValues, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let path = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/siphon-fixture.ppm"
+priv fn track_preview(mut session: Session, name: str, cleanup: FixtureCleanup) -> Option<Obj> needs { Mac } {
+    if session.preview is .Some(fixture) { return .Some(fixture.application) }
+    let .Some(application) = preview_app() else { return .None }
+    session.preview = .Some(PreviewFixture { application: Mac.retain(application), name: name.clone(), cleanup })
+    .Some(application)
+}
+
+priv fn open_fixture(mut session: Session) -> (Window, Obj) needs { Mac, Private, Ax, TestValues, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let name = std.path.file_name(session.directory) catch { _ => fail Problem { what: "invalid fixture directory" } }
+    let path = "${session.directory}/$name.ppm"
     write_fixture(path)?
-    session.opened = preview_app().is_none()
+    let cleanup: FixtureCleanup = if preview_app().is_some() { .CloseWindow } else { .QuitPreview }
     let command = std.sys.command("/usr/bin/open")
     for value in ["-g", "-a", "Preview", path.clone()] { std.sys.arg(mut command, value) }
     std.sys.timeout(mut command, 20000000000)
     let _ = std.sys.Process.run(command) catch {
         _ => {
-            if preview_app() is .Some(preview) { session.preview = .Some(Mac.retain(preview)) }
+            let _ = track_preview(mut session, name, cleanup)
             fail Problem { what: "Preview didn't open the fixture" }
         }
     }
     let until = now() + 20.0
     while now() < until {
         pump(0.25)
-        let .Some(preview) = preview_app() else { continue }
-        if session.preview.is_none() { session.preview = .Some(Mac.retain(preview)) }
-        let .Some(window) = fixture_window(preview) else { continue }
+        let .Some(preview) = track_preview(mut session, name, cleanup) else { continue }
+        let .Some(window) = fixture_window(preview, name) else { continue }
         let corner = Point { x: 0.0, y: 40.0 }
         if window.element is .Some(element) {
             let _ = Mac.set_attribute(element, ns("AXPosition"), Mac.later(TestValues.create(1, mut corner)))
         }
         pump(0.3)
-        return fixture_window(preview) ?? window
+        return (fixture_window(preview, name) ?? window, preview)
     }
     fail Problem { what: "the fixture's window never appeared in Preview" }
 }
@@ -628,9 +639,9 @@ priv fn check_no_streams(pid: i32) needs { std.sys.Process, std.sys.Stdio } fail
 priv fn denied(bundle: str, token: u64, mut session: Session)
     needs { Mac, Private, Ax, Bitmap, Launch, Pointer, TestValues, objc.BlockSys, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     check_preconditions(bundle)?
-    let fixture = open_fixture(mut session)?
+    let (fixture, preview) = open_fixture(mut session)?
     let title = Mac.retain(fixture.title)
-    let .Some(preview) = session.preview else { fail Problem { what: "Preview isn't running" } }
+    defer Mac.release(title)
     let .Some(icon) = dock_icon(preview) else { fail Problem { what: "Preview has no Dock icon" } }
     let screen = Mac.at(screens(), 0)
     let area = flip(Mac.frame(screen), screen_top())
@@ -688,13 +699,15 @@ priv fn denied(bundle: str, token: u64, mut session: Session)
     if !state.contains("Accessibility: yes, Screen Recording: no") { fail Problem { what: "permissions changed during the check: $state" } }
 }
 
-priv fn close_fixture(session: Session) needs { Mac, Private, Ax, Launch } {
-    let .Some(preview) = session.preview else { return }
-    if session.opened {
+priv fn close_fixture(mut session: Session) needs { Mac, Private, Ax, Launch } {
+    let .Some(fixture) = std.mem.take(mut session.preview) else { return }
+    let preview = fixture.application
+    defer Mac.release(preview)
+    if fixture.cleanup is .QuitPreview {
         let _ = Launch.quit(preview)
         let quit_until = now() + 2.0
         while now() < quit_until && !Mac.terminated(preview) { pump(0.05) }
-    } else if fixture_window(preview) is .Some(window) && window.element is .Some(element)
+    } else if fixture_window(preview, fixture.name) is .Some(window) && window.element is .Some(element)
               && ax(element, "AXCloseButton") is .Some(close) { let _ = Mac.perform(close, ns("AXPress")) }
 }
 
@@ -707,7 +720,9 @@ test "denied Screen Recording keeps Settings and Dock previews usable" {
         let _ = Mac.policy(app(), 1)
         let token = key(new_delegate())
         let original = cg_mouse()
-        let session = Session {}
+        let directory = std.test.TempDir.with_prefix("siphon-fixture")?
+        defer std.test.TempDir.close_quiet(move directory)
+        let session = Session { directory: directory.path() }
         let problem = try {
             denied(built_bundle(), token, mut session)?
             ""
@@ -717,7 +732,7 @@ test "denied Screen Recording keeps Settings and Dock previews usable" {
             if session.siphon is .Some(application) { describe_app(application) }
         }
         if session.siphon is .Some(application) { stop_app(application) }
-        close_fixture(session)
+        close_fixture(mut session)
         clear_appearance()
         if Mac.can_post() { move_pointer(original, 0.05) }
         finish_test_captures(token)

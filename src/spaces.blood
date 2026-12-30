@@ -164,9 +164,8 @@ priv fn attached_helper(parent: u32, tags: u64, listed: Vec<u32>, busy: bool) ->
     parent != 0 && tags & DOCUMENT_TAG == 0 && (busy || listed.contains(parent))
 }
 
-priv fn attached_helpers(s: Server, windows: Vec<Window>, busy: bool) -> Vec<u32> needs { Mac, Private } {
-    if windows.is_empty() || !busy && windows.len() == 1 { return [] }
-    let listed = [window.id for window in windows]
+priv fn attached_helpers(s: Server, listed: Vec<u32>, busy: bool) -> Vec<u32> needs { Mac, Private } {
+    if listed.is_empty() || !busy && listed.len() == 1 { return [] }
     let ids = Mac.autorelease(create(c"NSMutableArray"))
     for id in listed {
         if id != 0 { Mac.add_object(ids, number(id.to_u64())) }
@@ -225,7 +224,7 @@ priv struct Jump {
     from: i32
     step: Step = .Resign, retry: f64 = 0.0, settled: f64 = 0.0
     pause: f64 = 0.0
-    lost: bool = false
+    previous_lookup_failed: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -321,11 +320,11 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     }
     if now() < jump.pause { return }
     let .Some(place) = find_window(jump.id) else {
-        if jump.lost { give_up(mut state, jump, .Closed) }
-        else { state.jump = .Some(Jump { lost: true, pause: now() + 0.2, ..jump }) }
+        if jump.previous_lookup_failed { give_up(mut state, jump, .Closed) }
+        else { state.jump = .Some(Jump { previous_lookup_failed: true, pause: now() + 0.2, ..jump }) }
         return
     }
-    jump = Jump { lost: false, ..jump }
+    jump = Jump { previous_lookup_failed: false, ..jump }
     state.jump = .Some(jump)
     let pid = Mac.pid(jump.application)
     let owner = Mac.later(Mac.ax_app(pid))

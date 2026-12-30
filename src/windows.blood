@@ -55,7 +55,7 @@ priv struct TabBar {
     titles: Vec<Obj> = []
 }
 
-priv fn release_bar(move bar: TabBar) needs { Mac } {
+priv fn release_bar(bar: TabBar) needs { Mac } {
     if bar.children is .Some(children) { Mac.release(children) }
     if bar.items is .Some(items) { Mac.release(items) }
     for title in bar.titles { Mac.release(title) }
@@ -116,36 +116,47 @@ priv fn background_tabs(mut bar: TabBar, window: Obj, deadline: f64, mut busy: b
 // every tab. A background tab has no tab bar of its own, shares the selected
 // tab's frame and is named in its tab bar. Keep anything that doesn't match.
 priv fn group_tabs(mut scan: Scan, deadline: f64, mut busy: bool) -> Vec<Window> needs { Mac, Ax } {
-    while !busy && scan.tabs.len() < scan.found.len() {
-        let window = scan.found[scan.tabs.len()]
-        if window.status == .Minimized && window.element is .Some(element) {
-            let titles = background_tabs(mut scan.bar, element, deadline, mut busy)
-            if busy { break }
-            scan.tabs.push(move titles)
-            release_bar(std.mem.replace(mut scan.bar, move TabBar {}))
-        } else { scan.tabs.push(.Some([])) }
+    for row in mut scan.found {
+        if busy { break }
+        let .Some(element) = row.window.element else { continue }
+        let tabs = std.mem.replace(mut row.tabs, .Standalone)
+        row.tabs = match move tabs {
+            .Reading(bar) => {
+                let titles = background_tabs(mut bar, element, deadline, mut busy)
+                if busy { .Reading(move bar) }
+                else {
+                    release_bar(bar)
+                    if move titles is .Some(names) { .Bar(move names) } else { .NoBar }
+                }
+            }
+            done => move done
+        }
     }
-    if busy { return scan.found.clone() }
-    let tabs = scan.tabs.clone()
+    if busy { return [row.window.clone() for row in scan.found] }
+    let unclaimed: Vec<TabTitle> = []
+    for row in scan.found {
+        if row.tabs is .Bar(names) {
+            for name in names { unclaimed.push(TabTitle { frame: row.window.frame, name }) }
+        }
+    }
     let kept: Vec<Window> = []
-    for i in 0..scan.found.len() {
-        let window = scan.found[i]
-        if tabs[i].is_some() || !claim_tab(window, scan.found, mut tabs) { kept.push(window.clone()) }
+    for row in scan.found {
+        if row.tabs is .NoBar && claim_tab(row.window, mut unclaimed) { continue }
+        kept.push(row.window.clone())
     }
     kept
 }
 
-priv fn claim_tab(window: Window, windows: Vec<Window>, mut tabs: Vec<Option<Vec<Obj>>>) -> bool needs { Mac } {
-    let passes = [true, false]
-    for exact in passes {
-        for i in 0..windows.len() {
-            if windows[i].status != .Minimized || windows[i].frame != window.frame { continue }
-            let .Some(titles) = tabs[i].clone() else { continue }
-            for j in 0..titles.len() {
-                let named = Mac.equal(window.title, titles[j]) || !exact && Mac.contains(window.title, titles[j])
-                if !named { continue }
-                let _ = titles.remove(j) ?? window.title
-                tabs[i] = .Some(move titles)
+@derive(Copy)
+priv struct TabTitle { frame: Rect, name: Obj }
+
+priv fn claim_tab(window: Window, mut unclaimed: Vec<TabTitle>) -> bool needs { Mac } {
+    for exact in [true, false] {
+        for i in 0..unclaimed.len() {
+            let tab = unclaimed[i]
+            if tab.frame != window.frame { continue }
+            if Mac.equal(window.title, tab.name) || !exact && Mac.contains(window.title, tab.name) {
+                let _ = unclaimed.remove(i) ?? tab
                 return true
             }
         }
@@ -190,6 +201,13 @@ priv struct Entry {
     id: Option<u32> = .None
 }
 
+priv enum TabState { Reading(TabBar), Standalone, NoBar, Bar(Vec<Obj>) }
+
+priv struct ScannedWindow {
+    window: Window
+    tabs: TabState
+}
+
 priv struct Scan {
     hidden: Option<bool> = .None
     focus_checked: bool = false
@@ -197,21 +215,17 @@ priv struct Scan {
     ax_windows: Option<Obj> = .None
     next_index: u64 = 0
     entry: Entry = Entry {}
-    found: Vec<Window> = []
-    bar: TabBar = TabBar {}
-    tabs: Vec<Option<Vec<Obj>>> = []
+    found: Vec<ScannedWindow> = []
 }
 
 priv fn release_scan(move scan: Scan) needs { Mac } {
     if scan.ax_windows is .Some(listed) { Mac.release(listed) }
     if scan.focused is .Some(focused) { Mac.release(focused) }
-    for window in scan.found {
-        if window.element is .Some(element) { Mac.release(element) }
-        Mac.release(window.title)
-    }
-    release_bar(move scan.bar)
-    for bar in scan.tabs {
-        if bar is .Some(titles) {
+    for row in scan.found {
+        if row.window.element is .Some(element) { Mac.release(element) }
+        Mac.release(row.window.title)
+        if row.tabs is .Reading(bar) { release_bar(bar) }
+        if row.tabs is .Bar(titles) {
             for title in titles { Mac.release(title) }
         }
     }
@@ -289,14 +303,17 @@ priv fn scan_windows(mut scan: Scan, application: Obj, recent: Vec<Focus>, minim
             let element = Mac.at(windows, scan.next_index)
             let entry = read_window_entry(mut scan.entry, element, hidden, minimized, scan.focused, server, spaces, deadline, mut busy)
             if busy { break }
-            if entry is .Some(w) { scan.found.push(move w) }
+            if entry is .Some(w) {
+                let tabs: TabState = if w.status == .Minimized { .Reading(TabBar {}) } else { .Standalone }
+                scan.found.push(ScannedWindow { window: move w, tabs: move tabs })
+            }
             scan.next_index += 1
             scan.entry = Entry {}
         }
     }
     let result = group_tabs(mut scan, deadline, mut busy)
     if server is .Some(s) && !result.is_empty() {
-        let helpers = attached_helpers(s, scan.found, busy)
+        let helpers = attached_helpers(s, [row.window.id for row in scan.found], busy)
         if !helpers.is_empty() { result = result.filter { window => !helpers.contains(window.id) } }
     }
     if server is .Some(s) && !here_only {
@@ -326,7 +343,7 @@ priv fn list_windows(application: Obj, recent: Vec<Focus>, minimized: bool, here
 @derive(Copy)
 priv struct Watch {
     pid: i32 = 0, observer: u64 = 0
-    missed: bool = false
+    retry_focus: bool = false
 }
 
 @c_fn("siphon_focus_changed")
@@ -348,11 +365,9 @@ priv fn note_focus(mut state: App) needs { Mac, Private, Ax } {
     if focused is .Some(window) {
         let id = read_window_id(window, deadline, mut busy)
         let _ = Ax.timeout(window, 0.0)
-        state.watch.missed = busy
         if !busy { remember_id(mut state.recent, window, id) }
-        return
     }
-    state.watch.missed = busy
+    state.watch.retry_focus = busy
 }
 
 priv fn unfollow(mut state: App) needs { Mac } {
@@ -367,7 +382,7 @@ priv fn follow(mut state: App) needs { Mac, Private, Ax } {
     let .Some(front) = Mac.frontmost(workspace()) else { return }
     let pid = Mac.pid(front)
     if state.trusted && pid == state.watch.pid {
-        if state.watch.missed { note_focus(mut state) }
+        if state.watch.retry_focus { note_focus(mut state) }
         return
     }
     unfollow(mut state)

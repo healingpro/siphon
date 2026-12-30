@@ -1,5 +1,12 @@
 namespace siphon
 
+test "a stream stops when both startup and retirement have arrived" {
+    assert stream_action(.Starting, .Started) == .Run
+    assert stream_action(.Running, .Retire) == .Stop
+    assert stream_action(.Starting, .Retire) == .WaitForStart
+    assert stream_action(.Retired, .Started) == .Stop
+}
+
 test "screen capture accepts initial and updated frames only" {
     assert image_status(4) && image_status(0)
     assert !image_status(1) && !image_status(2) && !image_status(3) && !image_status(5)
@@ -87,7 +94,7 @@ priv fn wait_colors(token: u64, first: bool, second: bool) -> bool needs { Mac, 
     if live_panel(token) is .Some(panel) {
         for tile in panel.tiles {
             let started = if tile.stream is .Some(stream) {
-                Mac.associated(stream, Mac.sel(c"siphonStarted")).is_some()
+                stream_phase(stream) == .Running
             } else { false }
             std.sys.Stdio.eprintln("Window ${tile.id} source=${tile.source.is_some()} stream=${tile.stream.is_some()} started=$started captured=${tile.captured} waiting=${tile.first_frame_deadline > 0.0}")
             if tile.stream is .Some(stream) {
@@ -164,6 +171,11 @@ priv fn check_icon_previews(token: u64, target: Target, windows: Vec<Window>) ne
     std.sys.Stdio.eprintln("Icon previews passed (${if denied { "Screen Recording denied" } else { "capture not started" }})")
 }
 
+priv struct CaptureFixture {
+    token: u64, target: Target, a: Obj, b: Obj
+    windows: Vec<Window>, reversed: Vec<Window>, held: Obj
+}
+
 @timeout(ms: 45000)
 test "AppKit capture follows window identity and releases streams" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, LiveAx, Mover, Bitmap, objc.BlockSys } {
@@ -206,198 +218,233 @@ test "AppKit capture follows window identity and releases streams" {
             finish_test_captures(token)
             std.test.skip(reason)
         }
-        std.hot.with_box_mut<App, ()>(token) { state => open_preview(mut state, target, windows) }
-        assert wait_colors(token, true, false)
-        std.sys.Stdio.eprintln("Two same-title windows produced distinct live images")
-        let .Some(original) = live_panel(token) else { assert false; return }
-        let .Some(stream) = original.tiles[0].stream else { assert false; return }
-        assert !Mac.boolean(Mac.associated(stream, Mac.sel(c"siphonOnMain")) ?? flag(true))
-        let retired = Mac.retain(stream)
-        defer Mac.release(retired)
-        let first_stream = original.tiles[0].stream
-        std.hot.with_box_mut<App, ()>(token) { state => apply_windows(mut state, target, reversed, center(icon)) }
-        assert wait_colors(token, false, true)
-        let held = Mac.autorelease(create(c"NSMutableArray"))
-        for white in [false, true, false, true] {
-            let .Some(panel) = live_panel(token) else { assert false; return }
-            let .Some(previous) = Mac.get_image(panel.tiles[1].image) else { assert false; return }
-            Mac.add_object(held, previous)
-            paint_fixture(a, white)
-            assert wait_colors(token, false, white)
+        let fixture = CaptureFixture {
+            token, target, a, b, windows: move windows, reversed: move reversed
+            held: Mac.autorelease(create(c"NSMutableArray"))
         }
-        paint_fixture(a, false)
-        paint_fixture(b, true)
-        assert wait_colors(token, true, false)
-        let .Some(updated) = live_panel(token) else { assert false; return }
-        assert updated.tiles[1].stream == first_stream
-        let .Some(small) = Mac.get_image(updated.tiles[1].image) else { assert false; return }
-        let thumbnail_size = Mac.image_size(small)
-        let before = Mac.key_window(app())
-        let p = center(tile_screen_rect(updated, 1))
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            tick_at(mut state, p, now(), false) { _ => .None }
-            assert state.peek.is_none()
-        }
-        pump(0.15)
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            tick_at(mut state, p, now(), false) { _ => .None }
-        }
-
-        let pixels = (Mac.frame(a).w * Bitmap.backing_scale(a)).round()
-        std.sys.Stdio.eprintln("Checking a ${Mac.frame(a).w} pt peek at $pixels pixels")
-        let deadline = now() + 4.0
-        while now() < deadline {
-            let frame_pool = Mac.pool()
-            defer Mac.drain(frame_pool)
-            pump(0.05)
-            let ready = std.hot.with_box<App, bool>(token) { state =>
-                if state.peek is .Some(peek) && Mac.get_image(peek.image) is .Some(img) {
-                    Mac.image_size(img).x == pixels
-                } else { false }
-            }
-            if ready { break }
-        }
-        let shown = std.hot.with_box<App, Option<Peek>>(token) { state => state.peek }
-        let .Some(peek) = shown else { assert false; return }
-        assert Mac.visible(peek.panel) && Mac.ignores_mouse(peek.panel)
-        assert Mac.frame(peek.panel) == Mac.frame(a) && Mac.key_window(app()) == before
-        let .Some(full) = Mac.get_image(peek.image) else { assert false; return }
-        assert Mac.image_size(full).x == pixels && !bright(full)
-        for white in [true, false, true, false] {
-            let .Some(previous) = Mac.get_image(peek.image) else { assert false; return }
-            Mac.add_object(held, previous)
-            paint_fixture(a, white)
-            paint_fixture(b, !white)
-            assert wait_colors(token, !white, white)
-            let .Some(current) = Mac.get_image(peek.image) else { assert false; return }
-            assert Mac.image_size(current).x == pixels && bright(current) == white
-        }
-        let stale = Mac.retain(full)
-        defer Mac.release(stale)
-        let frame = Mac.frame(updated.panel)
-        let header = Point { x: frame.x + 42.0, y: frame.y + frame.h - 18.0 }
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            tick_at(mut state, header, now(), false) { _ => .None }
-            assert state.peek.is_none()
-        }
-        let restored = false
-        let restore_deadline = now() + 4.0
-        while now() < restore_deadline {
-            pump(0.05)
-            if live_panel(token) is .Some(panel) && Mac.get_image(panel.tiles[1].image) is .Some(img)
-                && Mac.image_size(img) == thumbnail_size {
-                restored = true
-                break
-            }
-        }
-        assert restored
-        let away = Point { x: f.x - 10.0, y: f.y - 10.0 }
-        let left = now()
-        let saved_delay = save_default(delay_key(false))
-        defer restore_default(delay_key(false), saved_delay)
-        Mac.save_integer(defaults(), 350, delay_key(false))
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            tick_at(mut state, away, left, false) { _ => .None }
-        }
-        for white in [true, false] {
-            paint_fixture(a, white)
-            paint_fixture(b, !white)
-            assert wait_colors(token, !white, white)
-        }
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            tick_at(mut state, away, left + 0.349, false) { _ => .None }
-            assert state.preview.is_some()
-            tick_at(mut state, away, left + 0.350, false) { _ => .None }
-            assert state.preview.is_none()
-            assert state.peek.is_none() && state.warm.len() == 2
-            open_preview(mut state, target, windows)
-            if state.preview is .Some(panel) {
-                assert panel.tiles[0].stream == first_stream && panel.tiles[0].captured
-                assert panel.tiles[1].captured
-            } else { assert false }
-            dismiss(mut state)
-        }
-        // Keep a menu's tracking loop open past the deadline. The normal
-        // hover timer cannot drive cleanup in this mode.
-        let until = Mac.date(Mac.class_named(c"NSDate"), keep_alive().to_f64() + 0.2)
-        let _ = Mac.next_event(app(), 0, until, ns("NSEventTrackingRunLoopMode"), false)
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            assert state.warm.is_empty()
-            assert Mac.associated(retired, Mac.sel(c"siphonStopped")).is_some()
-            open_preview(mut state, target, reversed)
-            receive(mut state, retired, stale)
-            if state.preview is .Some(panel) {
-                assert panel.tiles[0].stream.is_none() && panel.tiles[0].captured
-                let .Some(cached) = Mac.get_image(panel.tiles[0].image) else { assert false; return }
-                assert bright(cached)
-            } else { assert false }
-        }
-        paint_fixture(a, true)
-        paint_fixture(b, false)
-        assert wait_colors(token, false, true)
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            let .Some(panel) = state.preview else { assert false; return }
-            let .Some(replacement) = panel.tiles[1].stream else { assert false; return }
-            assert replacement != retired
-            receive(mut state, retired, stale)
-            unavailable(mut state, retired, true)
-            let .Some(after) = state.preview else { assert false; return }
-            assert after.tiles[1].stream == .Some(replacement) && after.tiles[1].captured
-            let .Some(image) = Mac.get_image(after.tiles[1].image) else { assert false; return }
-            assert bright(image)
-        }
-        paint_fixture(a, false)
-        assert wait_colors(token, false, false)
-        std.hot.with_box_mut<App, ()>(token) { state =>
-            let .Some(current) = state.preview else { assert false; return }
-            let .Some(live) = current.tiles[0].stream else { assert false; return }
-            unavailable(mut state, live, false)
-            if state.preview is .Some(blank) {
-                assert !blank.tiles[0].captured && blank.tiles[0].stream == .Some(live)
-                assert Mac.frame(blank.tiles[0].image) == image_area(232.0, 166.0, Appearance {})
-            } else { assert false }
-            receive(mut state, live, stale)
-            if state.preview is .Some(resumed) { assert resumed.tiles[0].captured }
-            unavailable(mut state, live, true)
-            if state.preview is .Some(panel) {
-                assert !panel.tiles[0].captured && panel.tiles[0].stream.is_none()
-                assert Mac.equal(panel.tiles[0].title, ns("Same"))
-                assert Mac.get_image(panel.tiles[0].image).is_some() == Mac.icon(target.application).is_some()
-                assert panel.tiles[1].captured
-            } else { assert false }
-            Mac.save_integer(defaults(), 0, ns("keepAliveSeconds"))
-            dismiss(mut state)
-            assert state.warm.is_empty()
-
-            open_preview(mut state, target, reversed)
-            if state.preview is .Some(panel) { assert panel.tiles[1].captured }
-            refresh_frames(mut state, now() + 3.0)
-            if state.preview is .Some(panel) { assert !panel.tiles[1].captured }
-            dismiss(mut state)
-            open_preview(mut state, target, reversed)
-            let .Some(reopened) = state.preview else { assert false; return }
-            assert !reopened.tiles[1].captured
-        }
+        let .Some(stream) = check_reordered_frames(fixture) else { assert false; return }
+        let .Some(stale) = check_live_peek(fixture, stream) else { assert false; return }
+        check_warm_reuse(fixture, stream)
+        check_late_frames(fixture, stream, stale)
+        check_capture_fallback(fixture, stale)
         std.sys.Stdio.eprintln("Live updates, reordering, peek, warm reuse, expiration, cache and fallback passed")
         live_passed("window frames")
-        capture_changes(token, target, a, b)
+        capture_changes(fixture)
     } }
 }
 
-priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac, Private, Ax, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
-    let windows: Vec<Window> = [capture_window(a), capture_window(b)]
+priv fn check_reordered_frames(fixture: CaptureFixture) -> Option<Obj>
+    needs { Mac, Private, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    std.hot.with_box_mut<App, ()>(token) { state => open_preview(mut state, fixture.target, fixture.windows) }
+    assert wait_colors(token, true, false)
+    std.sys.Stdio.eprintln("Two same-title windows produced distinct live images")
+    let .Some(original) = live_panel(token) else { return .None }
+    let .Some(stream) = original.tiles[0].stream else { return .None }
+    assert !Mac.boolean(Mac.associated(stream, Mac.sel(c"siphonOnMain")) ?? flag(true))
+    Mac.add_object(fixture.held, stream)
+    std.hot.with_box_mut<App, ()>(token) { state => apply_windows(mut state, fixture.target, fixture.reversed, center(fixture.target.icon)) }
+    assert wait_colors(token, false, true)
+    for white in [false, true, false, true] {
+        let .Some(panel) = live_panel(token) else { return .None }
+        let .Some(previous) = Mac.get_image(panel.tiles[1].image) else { return .None }
+        Mac.add_object(fixture.held, previous)
+        paint_fixture(fixture.a, white)
+        assert wait_colors(token, false, white)
+    }
+    paint_fixture(fixture.a, false)
+    paint_fixture(fixture.b, true)
+    assert wait_colors(token, true, false)
+    .Some(stream)
+}
+
+priv fn check_live_peek(fixture: CaptureFixture, stream: Obj) -> Option<Obj>
+    needs { Mac, Private, Ax, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    let .Some(updated) = live_panel(token) else { return .None }
+    assert updated.tiles[1].stream == .Some(stream)
+    let .Some(small) = Mac.get_image(updated.tiles[1].image) else { return .None }
+    let thumbnail_size = Mac.image_size(small)
+    let before = Mac.key_window(app())
+    let p = center(tile_screen_rect(updated, 1))
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, p, now(), false) { _ => .None }
+        assert state.peek.is_none()
+    }
+    pump(0.15)
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, p, now(), false) { _ => .None }
+    }
+
+    let pixels = (Mac.frame(fixture.a).w * Bitmap.backing_scale(fixture.a)).round()
+    std.sys.Stdio.eprintln("Checking a ${Mac.frame(fixture.a).w} pt peek at $pixels pixels")
+    let deadline = now() + 4.0
+    while now() < deadline {
+        let frame_pool = Mac.pool()
+        defer Mac.drain(frame_pool)
+        pump(0.05)
+        let ready = std.hot.with_box<App, bool>(token) { state =>
+            if state.peek is .Some(peek) && Mac.get_image(peek.image) is .Some(img) {
+                Mac.image_size(img).x == pixels
+            } else { false }
+        }
+        if ready { break }
+    }
+    let shown = std.hot.with_box<App, Option<Peek>>(token) { state => state.peek }
+    let .Some(peek) = shown else { return .None }
+    assert Mac.visible(peek.panel) && Mac.ignores_mouse(peek.panel)
+    assert Mac.frame(peek.panel) == Mac.frame(fixture.a) && Mac.key_window(app()) == before
+    let .Some(full) = Mac.get_image(peek.image) else { return .None }
+    assert Mac.image_size(full).x == pixels && !bright(full)
+    for white in [true, false, true, false] {
+        let .Some(previous) = Mac.get_image(peek.image) else { return .None }
+        Mac.add_object(fixture.held, previous)
+        paint_fixture(fixture.a, white)
+        paint_fixture(fixture.b, !white)
+        assert wait_colors(token, !white, white)
+        let .Some(current) = Mac.get_image(peek.image) else { return .None }
+        assert Mac.image_size(current).x == pixels && bright(current) == white
+    }
+    let frame = Mac.frame(updated.panel)
+    let header = Point { x: frame.x + 42.0, y: frame.y + frame.h - 18.0 }
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, header, now(), false) { _ => .None }
+        assert state.peek.is_none()
+    }
+    let restored = false
+    let restore_deadline = now() + 4.0
+    while now() < restore_deadline {
+        pump(0.05)
+        if live_panel(token) is .Some(panel) && Mac.get_image(panel.tiles[1].image) is .Some(img)
+            && Mac.image_size(img) == thumbnail_size {
+            restored = true
+            break
+        }
+    }
+    assert restored
+    .Some(full)
+}
+
+priv fn check_warm_reuse(fixture: CaptureFixture, stream: Obj)
+    needs { Mac, Private, Ax, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    let f = Mac.frame(fixture.target.screen)
+    let away = Point { x: f.x - 10.0, y: f.y - 10.0 }
+    let left = now()
+    let saved_delay = save_default(delay_key(false))
+    defer restore_default(delay_key(false), saved_delay)
+    Mac.save_integer(defaults(), 350, delay_key(false))
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, away, left, false) { _ => .None }
+    }
+    for white in [true, false] {
+        paint_fixture(fixture.a, white)
+        paint_fixture(fixture.b, !white)
+        assert wait_colors(token, !white, white)
+    }
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        tick_at(mut state, away, left + 0.349, false) { _ => .None }
+        assert state.preview.is_some()
+        tick_at(mut state, away, left + 0.350, false) { _ => .None }
+        assert state.preview.is_none()
+        assert state.peek.is_none() && state.warm.len() == 2
+        open_preview(mut state, fixture.target, fixture.windows)
+        if state.preview is .Some(panel) {
+            assert panel.tiles[0].stream == .Some(stream) && panel.tiles[0].captured
+            assert panel.tiles[1].captured
+        } else { assert false }
+        dismiss(mut state)
+    }
+}
+
+priv fn check_late_frames(fixture: CaptureFixture, retired: Obj, stale: Obj)
+    needs { Mac, Private, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    // Keep a menu's tracking loop open past the deadline. The normal
+    // hover timer cannot drive cleanup in this mode.
+    let until = Mac.date(Mac.class_named(c"NSDate"), keep_alive().to_f64() + 0.2)
+    let _ = Mac.next_event(app(), 0, until, ns("NSEventTrackingRunLoopMode"), false)
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        assert state.warm.is_empty()
+        assert stream_phase(retired) == .Retired
+        open_preview(mut state, fixture.target, fixture.reversed)
+        receive(mut state, retired, stale)
+        if state.preview is .Some(panel) {
+            assert panel.tiles[0].stream.is_none() && panel.tiles[0].captured
+            let .Some(cached) = Mac.get_image(panel.tiles[0].image) else { assert false; return }
+            assert bright(cached)
+        } else { assert false }
+    }
+    paint_fixture(fixture.a, true)
+    paint_fixture(fixture.b, false)
+    assert wait_colors(token, false, true)
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        let .Some(panel) = state.preview else { assert false; return }
+        let .Some(replacement) = panel.tiles[1].stream else { assert false; return }
+        assert replacement != retired
+        receive(mut state, retired, stale)
+        unavailable(mut state, retired, true)
+        let .Some(after) = state.preview else { assert false; return }
+        assert after.tiles[1].stream == .Some(replacement) && after.tiles[1].captured
+        let .Some(image) = Mac.get_image(after.tiles[1].image) else { assert false; return }
+        assert bright(image)
+    }
+}
+
+priv fn check_capture_fallback(fixture: CaptureFixture, stale: Obj)
+    needs { Mac, Private, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    paint_fixture(fixture.a, false)
+    assert wait_colors(token, false, false)
+    std.hot.with_box_mut<App, ()>(token) { state =>
+        let .Some(current) = state.preview else { assert false; return }
+        let .Some(live) = current.tiles[0].stream else { assert false; return }
+        unavailable(mut state, live, false)
+        if state.preview is .Some(blank) {
+            assert !blank.tiles[0].captured && blank.tiles[0].stream == .Some(live)
+            assert Mac.frame(blank.tiles[0].image) == image_area(232.0, 166.0, Appearance {})
+        } else { assert false }
+        receive(mut state, live, stale)
+        if state.preview is .Some(resumed) { assert resumed.tiles[0].captured }
+        unavailable(mut state, live, true)
+        if state.preview is .Some(panel) {
+            assert !panel.tiles[0].captured && panel.tiles[0].stream.is_none()
+            assert Mac.equal(panel.tiles[0].title, ns("Same"))
+            assert Mac.get_image(panel.tiles[0].image).is_some() == Mac.icon(fixture.target.application).is_some()
+            assert panel.tiles[1].captured
+        } else { assert false }
+        Mac.save_integer(defaults(), 0, ns("keepAliveSeconds"))
+        dismiss(mut state)
+        assert state.warm.is_empty()
+
+        open_preview(mut state, fixture.target, fixture.reversed)
+        if state.preview is .Some(panel) { assert panel.tiles[1].captured }
+        refresh_frames(mut state, now() + 3.0)
+        if state.preview is .Some(panel) { assert !panel.tiles[1].captured }
+        dismiss(mut state)
+        open_preview(mut state, fixture.target, fixture.reversed)
+        let .Some(reopened) = state.preview else { assert false; return }
+        assert !reopened.tiles[1].captured
+    }
+}
+
+priv fn capture_changes(fixture: CaptureFixture) needs { Mac, Private, Ax, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
+    let token = fixture.token
+    let target = fixture.target
+    let a = fixture.a
+    let b = fixture.b
     paint_fixture(a, true)
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         flush_captures(mut state)
-        open_preview(mut state, target, windows)
+        open_preview(mut state, target, fixture.windows)
     }
     assert wait_colors(token, true, false)
     std.hot.with_box_mut<App, ()>(token) { state =>
         dismiss(mut state)
         let g = Layout { frame: rect(100.0, 100.0, 248.0, 214.0), gap: EMPTY,
                          columns: 1, tile_w: 232.0, tile_h: 166.0, grid_h: 332.0 }
-        state.preview = .Some(present(state.delegate, target, windows, g))
+        state.preview = .Some(present(state.delegate, target, fixture.windows, g))
         start_captures(mut state)
         refresh_frames(mut state, now() + 3.0)
         let .Some(p) = state.preview else { assert false; return }
@@ -427,10 +474,10 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
         refresh_frames(mut state, now() + 3.0)
         let .Some(expired) = state.preview else { assert false; return }
         assert expired.tiles[0].stream.is_none() && !expired.tiles[0].captured
-        assert Mac.associated(silent, Mac.sel(c"siphonStopped")).is_some()
+        assert stream_phase(silent) == .Retired
         dismiss(mut state)
         Mac.save_integer(defaults(), 10, ns("keepAliveSeconds"))
-        open_preview(mut state, target, windows)
+        open_preview(mut state, target, fixture.windows)
     }
     assert wait_colors(token, true, false)
     std.hot.with_box_mut<App, ()>(token) { state =>
@@ -479,11 +526,17 @@ priv fn capture_changes(token: u64, target: Target, a: Obj, b: Obj) needs { Mac,
     std.hot.with_box_mut<App, ()>(token) { state =>
         let .Some(source) = compact.tiles[0].source else { assert false; return }
         let .Some(starting) = start_stream(state, source) else { assert false; return }
-        stop(state.delegate, starting)
+        assert stream_phase(starting) == .Starting
+        stop(state, starting)
         assert Mac.group_wait(state.captures, 0) != 0
         assert shutdown_captures(mut state)
         assert state.warm.is_empty() && state.preview.is_none()
     }
+    check_distant_capture(token, target, a, move resized)
+}
+
+priv fn check_distant_capture(token: u64, target: Target, a: Obj, move resized: Vec<Window>)
+    needs { Mac, Private, Mover, Bitmap, objc.BlockSys, std.sys.Stdio } {
     let .Some(s) = server() else {
         live_skipped("other-Space frames", "macOS doesn't offer the Space lookup")
         return
