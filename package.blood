@@ -44,7 +44,7 @@ Package {
             "siphon_switch_key", "CGEventTapCreate", "siphon_dock_click", "CGEventPost", "CGEventPostToPid", "CGEventSetType", "CGEventTapCreateForPid",
             "CGEventCreate", "CGEventCreateData", "CGEventCreateFromData", "CGEventSetTimestamp",
             "mutableCopy", "appendData:", "mach_absolute_time",
-            "CGEventTapEnable", "CGPreflightPostEventAccess", "CGPreflightScreenCaptureAccess",
+            "CGEventTapEnable", "CGEventTapIsEnabled", "CGEventSourceKeyState", "CGPreflightPostEventAccess", "CGPreflightScreenCaptureAccess",
             "CGRequestScreenCaptureAccess", "URLForApplicationWithBundleIdentifier:",
             "URLWithString:", "_Block_copy", "activate", "activateWithOptions:",
             "activationPolicy", "addItem:", "addItemWithTitle:action:keyEquivalent:",

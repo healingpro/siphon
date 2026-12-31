@@ -8,14 +8,72 @@ priv struct SwitchKeys {
     swipe: SwitchSwipe = SwitchSwipe {}
     active: bool = false
     consumed: Set<i64> = Set.new()
+    // Consumed keys whose release goes to the app. See the table above handle_key.
+    unsure: Set<i64> = Set.new()
     commands: Vec<SwitchCommand> = []
+    // Positions in commands where a new press, not a repeat, asked to open.
+    presses: Vec<u64> = []
+    port: u64 = 0
+    // The callback already turned the tap back on since the last refresh.
+    retried: bool = false
+}
+
+// Everything the keys need from macOS, so that tests can replace it.
+priv service SwitchHost {
+    fn config() -> SwitchConfig
+    fn start(mask: u64, context: u64) -> Option<(u64, u64)>
+    fn stop(port: u64, source: u64)
+    fn valid(port: u64) -> bool
+    fn is_on(port: u64) -> bool
+    fn turn_on(port: u64)
+    fn is_down(code: i64) -> bool
+    fn time() -> f64
+    fn front() -> i32
+    fn modifiers() -> u64
+    fn show(session: Switcher)
+    fn close(mut state: App)
+}
+
+priv layer LiveSwitchHost: SwitchHost needs { Mac } {
+    fn config() -> SwitchConfig { switch_config() }
+    fn start(mask: u64, context: u64) -> Option<(u64, u64)> {
+        let port = Mac.session_tap(1, 0, 0, mask, Mac.switch_handler(), context)
+        if port == 0 { return .None }
+        let source = Mac.source(0, port, 0)
+        if source == 0 {
+            Mac.invalidate(port)
+            Mac.cf_release(port)
+            return .None
+        }
+        listen(source, true)
+        .Some((port, source))
+    }
+    fn stop(port: u64, source: u64) {
+        Mac.enable_tap(port, false)
+        listen(source, false)
+        Mac.invalidate(port)
+        Mac.cf_release(source)
+        Mac.cf_release(port)
+    }
+    fn valid(port: u64) -> bool { Mac.port_valid(port) }
+    fn is_on(port: u64) -> bool { Mac.tap_on(port) }
+    fn turn_on(port: u64) { Mac.enable_tap(port, true) }
+    // Table 1 is the hardware, table 0 the login session. The session may not
+    // count a press that a tap swallowed, and the hardware has no posted keys.
+    fn is_down(code: i64) -> bool { Mac.key_down(1, code.to_u16()) || Mac.key_down(0, code.to_u16()) }
+    fn time() -> f64 { now() }
+    fn front() -> i32 { front_pid() }
+    fn modifiers() -> u64 { Mac.modifiers(Mac.class_named(c"NSEvent")) }
+    fn show(session: Switcher) { display_switch(session) }
+    fn close(mut state: App) { close_switcher(mut state) }
 }
 
 // Pair consumed downs with their ups, even if Option was released first.
 // Leave Command-Tab and Control-Tab entirely to macOS.
 priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64) -> bool {
     if kind == 11 {
-        return keys.consumed.remove(code)
+        let ours = keys.consumed.remove(code)
+        return !keys.unsure.remove(code) && ours
     }
     if kind != 12 && !keys.swipe.origin.is_empty() {
         let escape = keys.swipe.open && kind == 10 && code == 53
@@ -46,7 +104,8 @@ priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64)
     }
     if kind == 10 && code == trigger && chord {
         keys.active = true
-        let _ = keys.consumed.insert(code)
+        // Only a repeat finds its key already consumed.
+        if keys.consumed.insert(code) { keys.presses.push(keys.commands.len()) }
         keys.commands.push(if flags & 0x20000 == 0 { .Next } else { .Previous })
         return true
     }
@@ -88,96 +147,158 @@ priv fn search_key(mut keys: SwitchKeys, code: i64, event: u64) -> bool needs { 
 }
 
 // A reset forgets the open switcher or swipe but not who owns the held keys.
+// Fingers still on the trackpad can't start another swipe until they lift.
 priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig) -> SwitchKeys {
-    SwitchKeys { config, consumed: std.mem.take(mut keys.consumed) }
+    let blocked = keys.swipe.blocked || !keys.swipe.origin.is_empty()
+    SwitchKeys {
+        config, swipe: SwitchSwipe { blocked, time: keys.swipe.time }, port: keys.port, retried: keys.retried
+        consumed: std.mem.take(mut keys.consumed), unsure: std.mem.take(mut keys.unsure)
+    }
+}
+
+// Turn the tap on, then ask macOS which recorded keys are still down. In the
+// other order a release in between would go unseen. If the tap stays off, the
+// next refresh tries again.
+priv fn turn_on_tap(mut keys: SwitchKeys, gap: bool) needs { SwitchHost } {
+    SwitchHost.turn_on(keys.port)
+    if !SwitchHost.is_on(keys.port) { return }
+    keys.consumed.retain { code => SwitchHost.is_down(code) }
+    if gap { for code in keys.consumed.items() { let _ = keys.unsure.insert(code) } }
+}
+
+// Drop what was open or queued before the tap went off.
+priv fn cancel_keys(mut keys: SwitchKeys) {
+    keys = reset_keys(mut keys, keys.config)
+    keys.commands.push(.Cancel)
 }
 
 // Who gets a key and what the switcher does with it are separate questions.
 //
 // Event           Key belongs to   Switcher or swipe   Result
 // press           whoever takes it any                 siphon if the switcher uses it, else the app
-// repeat          siphon           switcher open       swallowed, acts like a press
-// repeat          siphon           otherwise           swallowed, cancels a swipe, never opens
+// repeat          siphon or unsure switcher open       swallowed, acts like a press
+// repeat          siphon or unsure otherwise           swallowed, cancels a swipe, never opens
 // repeat          app              any                 passed on, cancels what is open
 // release         siphon or app    any                 follows its press
+// release         unsure           any                 passed on
 // click           app              any                 passed on, cancels what is open
-// tap disabled    unchanged        any                 cancels what is open
-// new settings    unchanged        any                 closes what is open
 //
-// Without a tap (both switchers off, access removed or siphon quitting) apps
-// get every event and the record ends. An unseen release leaves its key in the
-// record until the next press.
+// While the tap is off, apps get every event and siphon sees none. When it is
+// on again, a recorded key that is up is no longer siphon's. One that is down
+// is unsure: it was held all along, or released and pressed again for the app.
+// Swallow its repeats but pass on its release. A release that the app doesn't
+// know is harmless, a missed one would leave the key stuck down.
+//
+// End or reset           Held keys              Queued commands          Switcher or swipe
+// accept, cancel         unchanged              later ones still run     closes
+// no windows found       unchanged              dropped until a new      never opens
+//                                               press, accept or cancel
+// another app in front   unchanged              dropped                  closes
+// modifier found up      unchanged              none                     closes
+// tap reported off       checked if back on     dropped                  closes
+// refresh finds tap off  checked                dropped                  closes
+// new settings           up ones forgotten,     dropped                  closes
+//                        unsure if tap was off
+// no tap wanted, no      forgotten              dropped                  closes
+// access, siphon quits
+//
+// Fingers that are down at any of these ends or resets, other than an accept
+// by lifting, are ignored until they lift or 5 s pass without a contact.
+//
+// The callback turns the tap back on once per refresh. If macOS turns it off
+// again before that, it waits for the refresh, which runs every 2 s. A
+// release hidden by secure input leaves its key in the record until the next
+// press.
+priv fn handle_key(mut keys: SwitchKeys, kind: u32, event: u64) -> bool needs { Mac, GestureInput, SwitchHost } {
+    if kind >= 0xfffffffe {
+        cancel_keys(mut keys)
+        if !keys.retried && keys.port != 0 && SwitchHost.valid(keys.port) {
+            keys.retried = true
+            turn_on_tap(mut keys, true)
+        }
+        return false
+    }
+    if kind == 29 {
+        if keys.config.fingers > 0 { switch_gesture(mut keys, event) }
+        return false
+    }
+    let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
+    let flags = Mac.input_flags(event)
+    // Field 8 marks a repeat.
+    let repeat = kind == 10 && Mac.input_field(event, 8) != 0
+    if kind == 10 && !repeat {
+        let _ = keys.consumed.remove(code)
+        let _ = keys.unsure.remove(code)
+    }
+    let owned = repeat && keys.consumed.contains(code)
+    // A repeat that can't act on an open switcher only cancels, like a click.
+    let action: u32 = if repeat && !(owned && keys.active) { 1 } else { kind }
+    let modifier = switch_modifier(keys.config)
+    let trigger = switch_trigger(keys.config)
+    if action == 10 && keys.active && flags & 0x1c0000 == modifier && code != trigger && code != 53
+       && search_key(mut keys, code, event) { return true }
+    switch_key_event(mut keys, action, code, flags) || owned
+}
+
 @c_fn("siphon_switch_key")
 pub fn switch_key(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
-    provide { std.Unsafe } { provide { Mac, GestureInput } {
-        let handled = std.hot.try_with_box_mut<SwitchKeys, bool>(context) { keys =>
-            if kind >= 0xfffffffe {
-                keys = reset_keys(mut keys, keys.config)
-                keys.commands.push(.Cancel)
-                return false
-            }
-            if kind == 29 {
-                if keys.config.fingers > 0 { switch_gesture(mut keys, event) }
-                return false
-            }
-            let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
-            let flags = Mac.input_flags(event)
-            // Field 8 marks a repeat.
-            let repeat = kind == 10 && Mac.input_field(event, 8) != 0
-            if kind == 10 && !repeat { let _ = keys.consumed.remove(code) }
-            let owned = repeat && keys.consumed.contains(code)
-            // A repeat that can't act on an open switcher only cancels, like a click.
-            let action: u32 = if repeat && !(owned && keys.active) { 1 } else { kind }
-            let modifier = switch_modifier(keys.config)
-            let trigger = switch_trigger(keys.config)
-            if action == 10 && keys.active && flags & 0x1c0000 == modifier && code != trigger && code != 53
-               && search_key(mut keys, code, event) { return true }
-            switch_key_event(mut keys, action, code, flags) || owned
-        }
+    provide { std.Unsafe } { provide { Mac, GestureInput, LiveSwitchHost } {
+        let handled = std.hot.try_with_box_mut<SwitchKeys, bool>(context) { keys => handle_key(mut keys, kind, event) }
         if handled ?? false { 0 } else { event }
     } }
 }
 
 priv fn stop_keyboard(mut state: App) needs { Mac } {
-    close_switcher(mut state)
+    provide { LiveSwitchHost } { stop_tap(mut state) }
+}
+
+priv fn stop_tap(mut state: App) needs { SwitchHost } {
+    SwitchHost.close(mut state)
     let .Some(tap) = std.mem.take(mut state.keyboard) else { return }
-    Mac.enable_tap(tap.port, false)
-    listen(tap.source, false)
-    Mac.invalidate(tap.port)
-    Mac.cf_release(tap.source)
-    Mac.cf_release(tap.port)
+    SwitchHost.stop(tap.port, tap.source)
     std.hot.box_drop<SwitchKeys>(tap.context)
 }
 
 priv fn refresh_keyboard(mut state: App) needs { Mac } {
-    let config = switch_config()
+    provide { LiveSwitchHost } { refresh_tap(mut state) }
+}
+
+priv fn refresh_tap(mut state: App) needs { SwitchHost } {
+    let config = SwitchHost.config()
     let enabled = state.trusted && (config.keyboard || config.fingers > 0)
-    if enabled && state.keyboard is .Some(tap) && tap.config == config && Mac.port_valid(tap.port) {
-        Mac.enable_tap(tap.port, true)
-        return
+    let gap = false
+    let keys = SwitchKeys { config }
+    if state.keyboard is .Some(tap) {
+        let valid = SwitchHost.valid(tap.port)
+        gap = !valid || !SwitchHost.is_on(tap.port)
+        if enabled && tap.config == config && valid {
+            std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys =>
+                keys.retried = false
+                if gap {
+                    cancel_keys(mut keys)
+                    turn_on_tap(mut keys, true)
+                }
+            }
+            return
+        }
+        keys = std.hot.with_box_mut<SwitchKeys, SwitchKeys>(tap.context) { keys => reset_keys(mut keys, config) }
+        keys.retried = false
     }
-    let keys = if state.keyboard is .Some(tap) {
-        std.hot.with_box_mut<SwitchKeys, SwitchKeys>(tap.context) { keys => reset_keys(mut keys, config) }
-    } else { SwitchKeys { config } }
-    stop_keyboard(mut state)
+    stop_tap(mut state)
     if !enabled { return }
     let context = std.hot.box_new(move keys)
     // Session tap for key down/up, flags changed and mouse downs (cancel).
     let mask: u64 = 0x2001c0a
     if config.fingers > 0 { mask |= 0x20000000 }
-    let port = Mac.session_tap(1, 0, 0, mask, Mac.switch_handler(), context)
-    if port != 0 {
-        let source = Mac.source(0, port, 0)
-        if source != 0 {
-            state.keyboard = .Some(Keyboard { config, port, source, context })
-            listen(source, true)
-            Mac.enable_tap(port, true)
-            return
-        }
-        Mac.invalidate(port)
-        Mac.cf_release(port)
+    let .Some(tap) = SwitchHost.start(mask, context) else {
+        std.hot.box_drop<SwitchKeys>(context)
+        return
     }
-    std.hot.box_drop<SwitchKeys>(context)
+    state.keyboard = .Some(Keyboard { config, port: tap.0, source: tap.1, context })
+    std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
+        keys.port = tap.0
+        turn_on_tap(mut keys, gap)
+    }
 }
 
 priv struct Candidate { application: Obj, window: Window, rank: u64 }
@@ -353,38 +474,58 @@ priv fn accept_switch(mut state: App) needs { Mac, Private, Ax } {
 }
 
 priv fn drive_switcher(mut state: App) -> bool needs { Mac, Private, Ax, objc.BlockSys } {
-    let .Some(tap) = state.keyboard else { return false }
-    let commands = std.hot.with_box_mut<SwitchKeys, Vec<SwitchCommand>>(tap.context) { keys =>
-        expire_swipe(mut keys, now())
-        std.mem.take(mut keys.commands)
+    provide { LiveSwitchHost } {
+        run_commands(mut state, { mut s, command => begin_switch(mut s, command) },
+                     { mut s => accept_switch(mut s) })
     }
-    if state.switcher is .Some(session) && session.front != front_pid() {
-        close_switcher(mut state)
-        std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys =>
-            keys.active = false
-            if keys.swipe.open { keys.swipe = SwitchSwipe { blocked: true, time: now() } }
-        }
+}
+
+priv fn run_commands(mut state: App, open: (mut App, SwitchCommand) -> (), accept: (mut App) -> ()) -> bool needs { SwitchHost } {
+    let .Some(tap) = state.keyboard else { return false }
+    let (commands, presses) = std.hot.with_box_mut<SwitchKeys, (Vec<SwitchCommand>, Vec<u64>)>(tap.context) { keys =>
+        expire_swipe(mut keys, SwitchHost.time())
+        (std.mem.take(mut keys.commands), std.mem.take(mut keys.presses))
+    }
+    if state.switcher is .Some(session) && session.front != SwitchHost.front() {
+        SwitchHost.close(mut state)
+        end_hold(tap.context)
         return true
     }
     if commands.is_empty() {
         // A disabled tap or a secure input transition can swallow modifier-up.
-        if state.switcher is .Some(session) && !session.trackpad && Mac.modifiers(Mac.class_named(c"NSEvent")) & switch_modifier(tap.config) == 0 {
-            close_switcher(mut state)
-            std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys => keys.active = false }
+        if state.switcher is .Some(session) && !session.trackpad && SwitchHost.modifiers() & switch_modifier(tap.config) == 0 {
+            SwitchHost.close(mut state)
+            end_hold(tap.context)
         }
         return state.switcher.is_some()
     }
-    for command in commands {
+    // After a scan without windows, only a new press may scan again. The rest
+    // of that hold has nothing to act on.
+    let empty = false
+    for i in 0..commands.len() {
+        let command = commands[i]
         if command == .Cancel || command == .Accept {
-            if command == .Accept { accept_switch(mut state) }
-            close_switcher(mut state)
+            if command == .Accept { accept(mut state) }
+            SwitchHost.close(mut state)
+            empty = false
         } else if std.mem.take(mut state.switcher) is .Some(session) {
             update_selection(mut session, command)
             state.switcher = .Some(move session)
-        } else if command == .Next || command == .Previous || command is .Swipe(_) { begin_switch(mut state, command) }
+        } else if (command == .Next || command == .Previous || command is .Swipe(_)) && (!empty || presses.contains(i)) {
+            open(mut state, command)
+            empty = state.switcher.is_none()
+        }
     }
-    if state.switcher is .Some(session) { display_switch(session) }
+    if state.switcher is .Some(session) { SwitchHost.show(session) }
     // With no window to show, a repeat must not try to open it again.
-    else { std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys => keys.active = false } }
+    else { end_hold(tap.context) }
     true
+}
+
+// The keys or fingers still down can't act until a new press or swipe.
+priv fn end_hold(context: u64) {
+    std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
+        keys.active = false
+        if keys.swipe.open { keys.swipe = SwitchSwipe { blocked: true, time: keys.swipe.time } }
+    }
 }
