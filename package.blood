@@ -11,7 +11,7 @@ Package {
             "cancel", "isCancelled", "operationCount",
             "URLByResolvingSymlinksInPath", "CGImageSourceCreateWithData", "CGImageSourceCreateThumbnailAtIndex",
 
-            "siphon_test_player", "siphon_test_app", "volatileDomainForName:", "setVolatileDomain:forName:", "setEventHandler:andSelector:forEventClass:andEventID:", "descriptorForKeyword:",
+            "siphon_test_player", "siphon_test_app", "siphon_test_jump_app", "volatileDomainForName:", "setVolatileDomain:forName:", "setEventHandler:andSelector:forEventClass:andEventID:", "descriptorForKeyword:",
             "int32Value", "typeCodeValue", "descriptorWithString:", "descriptorWithDescriptorType:data:",
 
             "isFileURL", "lastPathComponent", "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:",
