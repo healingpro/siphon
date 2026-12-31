@@ -37,8 +37,7 @@ priv fn cancel_swipe(mut keys: SwitchKeys) {
 priv fn valid_contacts(contacts: Vec<Contact>) -> bool {
     for i in 0..contacts.len() {
         let c = contacts[i]
-        if !(c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) { return false }
-        for j in 0..i { if contacts[j].id == c.id && contacts[j].slot == c.slot { return false } }
+        if !(c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) || has_finger(contacts.slice(0, i), c) { return false }
     }
     true
 }
@@ -133,12 +132,21 @@ priv struct Touch { contact: Contact, mask: i64, touching: bool }
 // Only a finger that reports its own lift can accept. A finger that is missing,
 // canceled or no longer touching without that report is gone too, but cancels.
 priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
+    if cancelled && fingers.is_empty() {
+        // It names no finger, so those from the last frame still have to lift.
+        keys.swipe.time = time
+        cancel_swipe(mut keys)
+        return
+    }
     let contacts: Vec<Contact> = []
     let resting: Vec<Contact> = []
+    let seen: Vec<Contact> = []
     let cancel = cancelled
     let lifted = false
     for touch in fingers {
-        if touch.mask & 128 != 0 { cancel = true }
+        // A finger that is listed twice can't be both lifted and touching.
+        if touch.mask & 128 != 0 || has_finger(seen, touch.contact) { cancel = true }
+        seen.push(touch.contact)
         if !touch.touching { if touch.mask & 2 != 0 && has_finger(keys.swipe.origin, touch.contact) { lifted = true } }
         // Ignore resting contacts, but never treat a change to resting as a lift.
         else if touch.mask & 512 != 0 { resting.push(touch.contact) }
@@ -169,7 +177,12 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
     defer Mac.cf_release(hid.raw)
     // Digitizer type 11, field numbers start at type << 16. Skip displays.
     if GestureInput.kind(kind, hid) != 11 || GestureInput.integer(integer, hid, 0xb0019) != 0 { return }
-    let .Some(touches) = GestureInput.children(children, hid) else { return }
+    let cancelled = GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
+    let .Some(touches) = GestureInput.children(children, hid) else {
+        // Nobody knows whether a trackpad sends these during a normal swipe, so only a cancel counts.
+        if cancelled { swipe_frame(mut keys, [], true, SwitchHost.time()) }
+        return
+    }
     let fingers: Vec<Touch> = []
     for i in 0..Mac.count(touches) {
         let touch = Mac.at(touches, i)
@@ -184,7 +197,7 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
             mask: GestureInput.integer(integer, touch, 0xb0007), touching: GestureInput.integer(integer, touch, 0xb0009) != 0
         })
     }
-    swipe_frame(mut keys, fingers, GestureInput.integer(integer, hid, 0xb0007) & 128 != 0, SwitchHost.time())
+    swipe_frame(mut keys, fingers, cancelled, SwitchHost.time())
 }
 
 // Recover from a lost lift without committing a stale selection. Fingers that

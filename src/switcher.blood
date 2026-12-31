@@ -16,6 +16,8 @@ priv struct SwitchKeys {
     // Counts resets, so that a batch taken before one can stop.
     resets: u64 = 0
     port: u64 = 0
+    // The events that the tap was made for.
+    mask: u64 = 0
     // The callback already turned the tap back on since the last refresh.
     retried: bool = false
 }
@@ -147,13 +149,13 @@ priv fn search_key(mut keys: SwitchKeys, code: i64, event: u64) -> bool needs { 
 }
 
 // A reset forgets the open switcher or swipe but not the keys siphon swallowed.
-// The tap was off, so their owner is no longer sure. Fingers still on the
+// If the tap was off, their owner is no longer sure. Fingers still on the
 // trackpad can't start another swipe until they lift.
-priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig) -> SwitchKeys {
+priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig, was_off: bool) -> SwitchKeys {
     spend_fingers(mut keys)
-    let unsure = keys.consumed.clone()
+    let unsure = if was_off { keys.consumed.clone() } else { std.mem.take(mut keys.unsure) }
     SwitchKeys {
-        config, swipe: std.mem.replace(mut keys.swipe, SwitchSwipe {}), port: keys.port, retried: keys.retried
+        config, swipe: std.mem.replace(mut keys.swipe, SwitchSwipe {}), port: keys.port, mask: keys.mask, retried: keys.retried
         resets: keys.resets + 1
         consumed: std.mem.take(mut keys.consumed), unsure
     }
@@ -161,7 +163,7 @@ priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig) -> SwitchKeys {
 
 // Drop what was open or queued before the tap went off.
 priv fn cancel_keys(mut keys: SwitchKeys) {
-    keys = reset_keys(mut keys, keys.config)
+    keys = reset_keys(mut keys, keys.config, true)
     keys.commands.push(.Cancel)
 }
 
@@ -191,18 +193,27 @@ priv fn cancel_keys(mut keys: SwitchKeys) {
 // modifier found up       unchanged      none                      closes
 // tap reported off        unsure         dropped                   closes
 // refresh finds tap off   unsure         dropped                   closes
-// new settings, new tap   unsure         dropped                   closes
+// new settings            unchanged      dropped                   closes
+// tap replaced            unsure         dropped                   closes
 // macOS makes no new tap  unchanged      unchanged                 stays with the old tap
 // the same, old tap dead  unsure         dropped                   closes
 // no tap wanted, no       forgotten      dropped                   closes
 // access, siphon quits
 //
-// A hold ends at its accept or cancel, or where a new press asks again. A reset
-// during a scan also stops the commands that were taken before it.
+// A hold ends at its accept or cancel. After a scan without windows a new press
+// also asks again, but not after another app came to the front. A reset during a
+// scan also stops the commands that were taken before it.
+//
+// New settings count at once, also while the tap is still the old one. It is
+// replaced when it died, or has to start or stop reporting the trackpad. Until
+// macOS makes a new one, a feature that is off does nothing with what the old one
+// reports.
 //
 // Fingers on the trackpad at any of these ends, at a reset or when the keyboard
 // switcher opens are spent. Each is ignored until it lifts, or 5 s pass without
 // a frame. Resting isn't lifting. Only fingers that aren't spent start a swipe.
+// Frames don't say which trackpad they come from. With two in use at once, a frame
+// from one makes siphon forget the spent fingers on the other.
 //
 // The callback turns the tap back on once per refresh. If macOS turns it off
 // again before that, it waits for the refresh, which runs every 2 s. A
@@ -219,7 +230,8 @@ priv fn handle_key(mut keys: SwitchKeys, kind: u32, event: u64) -> bool needs { 
         return false
     }
     if kind == 29 {
-        if keys.config.fingers > 0 { switch_gesture(mut keys, event) }
+        // With the trackpad feature off every touch is one too many. It only spends the finger.
+        switch_gesture(mut keys, event)
         return false
     }
     let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
@@ -264,27 +276,34 @@ priv fn refresh_keyboard(mut state: App) needs { Mac } {
 }
 
 // Make the new tap before the old one goes. If macOS won't, the old one keeps
-// working with its settings, or a dead one keeps its record, until the next refresh.
+// working, or a dead one keeps its record, until the next refresh.
 priv fn refresh_tap(mut state: App) needs { SwitchHost } {
     let config = SwitchHost.config()
     if !state.trusted || !config.keyboard && config.fingers == 0 {
         stop_tap(mut state)
         return
     }
+    // Session tap for key down/up, flags changed and mouse downs (cancel).
+    let mask: u64 = 0x2001c0a
+    if config.fingers > 0 { mask |= 0x20000000 }
+    if state.keyboard is .Some(tap) && tap.config != config {
+        SwitchHost.close(mut state)
+        std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys => keys = reset_keys(mut keys, config, false) }
+        state.keyboard = .Some(Keyboard { config, ..tap })
+    }
     let old = state.keyboard
     let valid = old is .Some(tap) && SwitchHost.valid(tap.port)
-    if !(valid && old is .Some(tap) && tap.config == config) {
+    let fits = old is .Some(tap) && std.hot.with_box<SwitchKeys, bool>(tap.context) { keys => keys.mask == mask }
+    if !valid || !fits {
         let context = if old is .Some(tap) { tap.context } else { std.hot.box_new(SwitchKeys { config }) }
-        // Session tap for key down/up, flags changed and mouse downs (cancel).
-        let mask: u64 = 0x2001c0a
-        if config.fingers > 0 { mask |= 0x20000000 }
         if SwitchHost.start(mask, context) is .Some(made) {
             SwitchHost.close(mut state)
             if old is .Some(tap) { SwitchHost.stop(tap.port, tap.source) }
             state.keyboard = .Some(Keyboard { config, port: made.0, source: made.1, context })
             std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
-                keys = reset_keys(mut keys, config)
+                keys = reset_keys(mut keys, config, true)
                 keys.port = made.0
+                keys.mask = mask
                 keys.retried = false
             }
             SwitchHost.turn_on(made.0)
@@ -509,16 +528,17 @@ priv fn run_commands(mut state: App, open: (mut App, SwitchCommand) -> (), accep
     let lost = state.switcher is .Some(session) && session.front != SwitchHost.front()
     if lost {
         SwitchHost.close(mut state)
-        end_hold(tap.context)
+        end_hold(tap.context, false)
     }
     let (commands, presses, resets) = std.hot.with_box_mut<SwitchKeys, (Vec<SwitchCommand>, Vec<u64>, u64)>(tap.context) { keys =>
-        (std.mem.take(mut keys.commands), std.mem.take(mut keys.presses), keys.resets)
+        let (commands, presses) = take_commands(mut keys)
+        (move commands, move presses, keys.resets)
     }
     if commands.is_empty() {
         // A disabled tap or a secure input transition can swallow modifier-up.
         if state.switcher is .Some(session) && !session.trackpad && SwitchHost.modifiers() & switch_modifier(tap.config) == 0 {
             SwitchHost.close(mut state)
-            end_hold(tap.context)
+            end_hold(tap.context, false)
         }
         return lost || state.switcher.is_some()
     }
@@ -526,11 +546,13 @@ priv fn run_commands(mut state: App, open: (mut App, SwitchCommand) -> (), accep
     // of that hold has nothing to act on.
     let empty = false
     let ended = false
+    let scanned = false
     for i in 0..commands.len() {
         let command = commands[i]
         ended = ends_hold(command)
         if ended {
-            if command == .Accept { accept(mut state) }
+            // The tap may have gone off during a scan without a notice so far.
+            if command == .Accept && (!scanned || SwitchHost.is_on(tap.port)) { accept(mut state) }
             SwitchHost.close(mut state)
             empty = false
         } else if std.mem.take(mut state.switcher) is .Some(session) {
@@ -538,6 +560,7 @@ priv fn run_commands(mut state: App, open: (mut App, SwitchCommand) -> (), accep
             state.switcher = .Some(move session)
         } else if (command == .Next || command == .Previous || command is .Swipe(_)) && (!empty || presses.contains(i)) {
             open(mut state, command)
+            scanned = true
             empty = state.switcher.is_none()
         }
         // A scan or an accept takes time. The tap may have gone off or changed
@@ -549,8 +572,12 @@ priv fn run_commands(mut state: App, open: (mut App, SwitchCommand) -> (), accep
     }
     if state.switcher is .Some(session) { SwitchHost.show(session, tap.config) }
     // With no window to show, a repeat must not try to open it again.
-    else if !ended { end_hold(tap.context) }
+    else if !ended { end_hold(tap.context, true) }
     true
+}
+
+priv fn take_commands(mut keys: SwitchKeys) -> (Vec<SwitchCommand>, Vec<u64>) {
+    (std.mem.take(mut keys.commands), std.mem.take(mut keys.presses))
 }
 
 priv fn ends_hold(command: SwitchCommand) -> bool { command == .Accept || command == .Cancel }
@@ -562,17 +589,18 @@ priv fn was_reset(state: App, context: u64, resets: u64) -> bool {
 
 // The switcher closed, or never opened, in the middle of a hold. Its keys or
 // fingers can't act until a new press or swipe. Drop what it queued, up to its
-// accept or cancel or a new press.
-priv fn end_hold(context: u64) {
+// accept or cancel, or up to a new press if that may ask again.
+priv fn end_hold(context: u64, may_ask: bool) {
     std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
         let from = keys.commands.len()
+        let again = may_ask && !keys.presses.is_empty()
         if keys.commands.find_index({ c => ends_hold(c) }) is .Some(i) { from = i + 1 }
-        else if keys.presses.is_empty() {
+        else if !again {
             keys.active = false
             if keys.swipe.open { spend_fingers(mut keys) }
         }
-        if !keys.presses.is_empty() { from = std.num.min(from, keys.presses[0]) }
+        if again { from = std.num.min(from, keys.presses[0]) }
         keys.commands = keys.commands[from..keys.commands.len()].to_vec()
-        keys.presses = [i - from for i in keys.presses]
+        keys.presses = [i - from for i in keys.presses if i >= from]
     }
 }
