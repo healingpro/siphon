@@ -108,6 +108,9 @@ jobs:
 
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
@@ -117,15 +120,57 @@ jobs:
       - id: diff
         name: Check for documentation-only changes
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          # A passing run on main counts only if its commit has this marker in ci.yml.
+          # Older runs could be green after skipping the builds on top of broken code.
+          # Change the marker if this step is ever found to skip builds wrongly.
+          TRUST_MARKER: ci-proven-base-v1
         shell: bash
         run: |
-          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          base=
+          case $EVENT in
+            pull_request)
+              base=$PR_BASE
+              ;;
+            push)
+              if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]]; then
+                echo "First push. Running both builds."
+                exit 0
+              fi
+              url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100"
+              if ! runs=$(curl --fail --silent --show-error --max-time 30 \
+                    -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$url") ||
+                 ! passed=$(jq -r --arg self "$GITHUB_RUN_ID" '.workflow_runs[]
+                    | select(.head_branch == "main" and .conclusion == "success"
+                        and (.event == "push" or .event == "workflow_dispatch")
+                        and (.id | tostring) != $self)
+                    | .head_sha' <<<"$runs"); then
+                echo "Cannot list passing CI runs. Running both builds."
+                exit 0
+              fi
+              # Newest first. git grep also fails for a commit that is not here.
+              while read -r sha; do
+                if [[ "$sha" =~ ^[0-9a-f]{40}$ ]] &&
+                   git grep -qF -e "$TRUST_MARKER" "$sha" -- .github/workflows/ci.yml 2>/dev/null; then
+                  base=$sha
+                  break
+                fi
+              done <<<"$passed"
+              ;;
+          esac
+
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "No comparison base. Running both builds."
             exit 0
           fi
+          echo "Comparing with $base"
 
-          if git diff --quiet --no-renames "$BASE" HEAD -- . \
-            ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**'; then
+          # tests/conventions.py reads the pull request template.
+          if git diff --quiet --no-renames "$base" HEAD -- . \
+            ':!*.md' ':!LICENSE' ':!.agents/skills/**' ':!.claude/skills' ':!.github/ISSUE_TEMPLATE/**' &&
+            git diff --quiet --no-renames "$base" HEAD -- .github/pull_request_template.md; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
           fi

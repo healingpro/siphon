@@ -99,15 +99,19 @@ jobs:
           defaults write com.apple.dock minimize-to-application -bool true
           old_pid=$(pgrep -x Dock || true)
           killall Dock || true
+          restarted=0
           for _ in $(seq 40); do
             new_pid=$(pgrep -x Dock | head -n 1 || true)
             if [[ -n "$new_pid" && "$new_pid" != "$old_pid" ]] && \
                osascript -e 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' >/dev/null 2>&1; then
               sleep 0.8
+              restarted=1
               break
             fi
             sleep 0.15
           done
+          [[ $restarted == 1 && $(defaults read com.apple.dock minimize-to-application) == 1 ]] ||
+            { echo "The Dock preference was not applied" >&2; exit 1; }
           make test-windows 2>&1 | tee preferences.log
 
       - name: Test with Stage Manager
@@ -136,7 +140,8 @@ jobs:
               fi
               sleep 0.15
             done
-            sleep 1
+            echo "The Dock did not restart" >&2
+            return 1
           }
           export SIPHON_DOCK_FOLDER="$(mktemp -d /tmp/siphon-stack.XXXXXX)"
           export SIPHON_DOCK_FOLDER="$(cd "$SIPHON_DOCK_FOLDER" && pwd -P)"
@@ -151,7 +156,15 @@ jobs:
               echo "== auto-hide $autohide, magnification $magnification"
               defaults write com.apple.dock autohide -bool $autohide
               defaults write com.apple.dock magnification -bool $magnification
-              restart_dock
+              hide=0 zoom=0
+              [[ $autohide == false ]] || hide=1
+              [[ $magnification == false ]] || zoom=1
+              # The old Dock can write its own settings back while it quits.
+              restart_dock &&
+                [[ $(defaults read com.apple.dock orientation) == "${CHECK#dock-}" ]] &&
+                [[ $(defaults read com.apple.dock autohide) == "$hide" ]] &&
+                [[ $(defaults read com.apple.dock magnification) == "$zoom" ]] ||
+                { echo "Dock configuration not applied" >&2; failed=1; continue; }
               log="dock-$autohide-$magnification.log"
               {
                 make test-dock 2>&1 | tee "$log" &&

@@ -17,7 +17,7 @@ $(BINARY): $(APP_INPUTS)
 	mkdir -p $(CONTENTS)/MacOS
 	cp native/Info.plist $(CONTENTS)/
 	blood build -o $@
-	codesign --force --sign - $(APP)
+	codesign --force --sign - $(APP) || { rm -f $@; exit 1; }
 
 run: app
 	open $(APP)
@@ -33,6 +33,9 @@ test-guards:
 	tests/guards.sh
 	python3 -B tests/harness/test_run.py
 	python3 -B tests/test_ci.py
+	python3 -B tests/test_selectors.py
+	python3 -B tests/test_ci_changes.py
+	python3 -B tests/test_workflows.py
 	tests/native.sh -k 'Spaces guard:'
 
 test-unit: test-guards
