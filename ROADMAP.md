@@ -2,7 +2,9 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
-**Current state.** Phases 1 through 6 are complete. Phases 7 through 9 are underway.
+**Current state.** Phases 1 through 6 are complete. Phases 7 and 8 have all features implemented, with the manual checks below still open. Phase 9 has folder previews and navigation. Media playback is the next unchecked feature.
+
+**Verification on December 31, 2026.** All ten Graphical regression jobs passed on the first attempt for each of [#42 (c121671)](https://github.com/healingpro/siphon/actions/runs/52985303383), [#43 (6e82d6e)](https://github.com/healingpro/siphon/actions/runs/52985308893), [#45 (7510274)](https://github.com/healingpro/siphon/actions/runs/52985314495) and [#46 (7e0c8e1)](https://github.com/healingpro/siphon/actions/runs/52985319880). These runs tested the individual PR commits before they landed on main at `8328a05`. Each matrix covered GUI, Spaces and three Dock edges on macOS 15 and 26. The Stage Manager step intentionally omits minimized and hidden windows and live Dock frames.
 
 The first preview opens after 250 ms by default. Switching apps while the panel is open is immediate. Moving away dismisses it after 350 ms by default. Both delays are adjustable in Settings → Timing. Previews cover every Space, newest focus first. Windows and apps can be filtered in Settings → Windows. Hovering a live thumbnail shows a full-size preview without changing focus. Settings → Appearance previews thumbnail size, backgrounds, titles and the app header as you adjust them. Settings → Capture controls thumbnail quality, frame rate and stream keep-alive. Thumbnails have window controls, a right-click menu, middle-click to close and swipes to minimize or maximize.
 
@@ -119,7 +121,9 @@ The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions
 - [x] **Quick quit:** Command-right-click quits, and adding Option force quits.
 - [x] **Active app indicator:** the active app is marked on the Dock.
 
-**Local verification.** On macOS 27.4 with a bottom Dock, auto-hide and magnification off, a disposable app activated, hid, reactivated and minimized both same-titled windows. The indicator covered the active icon without taking mouse input. Separate disposable processes exited on normal and forced quit gestures. The macOS 15 and 26 graphical matrix is still pending.
+**Local verification.** On macOS 27.4 with a bottom Dock, auto-hide and magnification off, a disposable app activated, hid, reactivated and minimized both same-titled windows. The indicator covered the active icon without taking mouse input. Separate disposable processes exited on normal and forced quit gestures.
+
+**Remaining verification.** The matrix checked Dock crossings and folder previews on all three edges with auto-hide and magnification each on and off, at default and instant timing. It did not run the [Dock click and Quick quit checks](tests/README.md#dock-clicks). On macOS 15 and 26, use a disposable app to verify inactive activation, hide, minimize, indicator placement and mouse pass-through, and restoration of standard clicks. Check normal quit with a cancelled save prompt and force quit with a fresh disposable process. Record the commit, OS and Dock settings here.
 
 **Done when:** the user can choose minimize, hide or standard macOS behavior (one at a time), and clicking an inactive app still activates it.
 
@@ -140,7 +144,9 @@ The first [macOS 15 Spaces attempt](https://github.com/healingpro/siphon/actions
 
 **Trackpad.** The [contact simulator](tests/switch_swipe_tests.blood) posted individual three- and four-finger contacts through the session event tap. Both counts activated the intended window on both axes. The live picker kept focus unchanged while cycling and reversing across same-titled windows. The test also checked a resting contact, returning to the original selection and Escape. It rejected mismatched counts, off-axis movement, short swipes, replaced fingers and unrelated lifts. Activation and repeat thresholds were tested at all 16 sensitivity settings. The recognizer reads private digitizer fields because AppKit did not consistently expose movement in the simulation.
 
-**Pending.** The macOS 15 and 26 graphical matrix has not run on this change. Physical trackpad behavior alongside system gestures and placement on a second physical monitor remain unverified.
+**Graphical verification.** The [switcher run on 7510274](https://github.com/healingpro/siphon/actions/runs/52985314495) confirmed the keyboard switcher, Command-Tab previews and simulated trackpad contacts on both macOS 15 and 26.
+
+**Remaining verification.** On a physical trackpad, try three- and four-finger switching alongside macOS gestures. With a second physical display connected, verify picker placement on the selected monitor and the monitor under the pointer. Record the commit, macOS version, gesture settings and display layout here.
 
 **Done when:** canceling keeps the current focus, selecting activates the intended window, and turning the switcher off restores system shortcuts.
 
