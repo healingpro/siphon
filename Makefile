@@ -4,6 +4,10 @@ BINARY = $(CONTENTS)/MacOS/siphon
 BLOOD_SOURCES := $(shell find src objc -type d -o -name '*.blood')
 APP_INPUTS := package.blood package.lock workspace.blood $(BLOOD_SOURCES) native/Info.plist
 GUI_TEST = tests/native.sh
+# macOS ties permissions to the signature, and an ad-hoc one changes with every build.
+# A certificate with this name in the keychain keeps them. See CONTRIBUTING.md.
+SIGN_NAME = siphon local signing
+SIGN_AS := $(if $(shell security find-certificate -c "$(SIGN_NAME)" 2>/dev/null),$(SIGN_NAME),-)
 
 .PHONY: app run test test-unit test-gui test-app test-denied test-live test-dock test-spaces test-actions test-windows
 app: $(BINARY)
@@ -17,7 +21,7 @@ $(BINARY): $(APP_INPUTS)
 	mkdir -p $(CONTENTS)/MacOS
 	cp native/Info.plist $(CONTENTS)/
 	blood build -o $@
-	codesign --force --sign - $(APP) || { rm -f $@; exit 1; }
+	codesign --force --sign "$(SIGN_AS)" $(APP) || { rm -f $@; exit 1; }
 
 run: app
 	open $(APP)

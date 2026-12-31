@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pinch-recognizer
+expected_outcome: |
+  A pure recognizer that measures in physical units, locks one kind, follows fingers by identity, separates lift from cancel, and has negative tests.

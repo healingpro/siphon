@@ -1,0 +1,5 @@
+interface:
+  display_name: "Trackpad Gestures"
+  short_description: "Build, tune and test siphon's trackpad gestures"
+policy:
+  allow_implicit_invocation: true

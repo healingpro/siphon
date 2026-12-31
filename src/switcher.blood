@@ -6,9 +6,14 @@ priv enum SwitchCommand { Swipe(i64), Lower(i64), Next, Previous, Accept, Cancel
 priv struct SwitchKeys {
     config: SwitchConfig = SwitchConfig {}
     swipe: SwitchSwipe = SwitchSwipe {}
+    // The latest trackpad frame and the one before it.
+    frame: Vec<Touch> = []
+    earlier: Vec<Touch> = []
     wake: Option<Obj> = .None
     active: bool = false
     consumed: Set<i64> = Set.new()
+    // Mouse buttons whose press siphon swallowed during a swipe.
+    buttons: Set<i64> = Set.new()
     // Consumed keys whose release goes to the app. See the table above handle_key.
     unsure: Set<i64> = Set.new()
     commands: Vec<SwitchCommand> = []
@@ -38,7 +43,8 @@ priv service SwitchHost {
     fn close(mut state: App)
 }
 
-priv const SWITCH_INPUT_MASK: u64 = 0x2001c0a
+// Mouse buttons down and up, key down and up, flags changed.
+priv const SWITCH_INPUT_MASK: u64 = 0x6001c1e
 priv const GESTURE_MASK: u64 = 0x20000000
 
 @derive(Copy)
@@ -122,6 +128,16 @@ priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64)
         let ours = keys.consumed.remove(code)
         return !keys.unsure.remove(code) && ours
     }
+    // A swiping hand easily clicks the trackpad by accident. The click would end
+    // the swipe and go to the window behind the picker.
+    if kind == 2 || kind == 4 || kind == 26 { return keys.buttons.remove(code) }
+    if kind == 1 || kind == 3 || kind == 25 {
+        let _ = keys.buttons.remove(code)
+        if keys.swipe.open {
+            let _ = keys.buttons.insert(code)
+            return true
+        }
+    }
     if kind != 12 && !keys.swipe.origin.is_empty() {
         let escape = keys.swipe.open && kind == 10 && code == 53
         cancel_swipe(mut keys)
@@ -204,7 +220,7 @@ priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig, was_off: bool) ->
     SwitchKeys {
         config, wake: keys.wake, swipe: std.mem.replace(mut keys.swipe, SwitchSwipe {}), taps: keys.taps, mask: keys.mask, retried: keys.retried
         resets: keys.resets + 1
-        consumed: std.mem.take(mut keys.consumed), unsure
+        consumed: std.mem.take(mut keys.consumed), unsure, buttons: std.mem.take(mut keys.buttons)
     }
 }
 
@@ -224,7 +240,8 @@ priv fn cancel_keys(mut keys: SwitchKeys) {
 // repeat          app              any                 passed on, cancels what is open
 // release         siphon or app    any                 follows its press
 // release         unsure           any                 passed on
-// click           app              any                 passed on, cancels what is open
+// click           siphon           swipe open          swallowed with its release, the swipe goes on
+// click           app              otherwise           passed on, cancels what is open
 //
 // While the tap is off or replaced, apps get every event and siphon sees none.
 // A recorded key was held all along, or released and maybe pressed again for the
@@ -281,7 +298,8 @@ priv fn handle_key(mut keys: SwitchKeys, kind: u32, event: u64) -> bool needs { 
         switch_gesture(mut keys, event)
         return false
     }
-    let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
+    // Field 9 is the key, 3 the mouse button.
+    let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else if kind == 12 { 0 } else { Mac.input_field(event, 3) }
     let flags = Mac.input_flags(event)
     // Field 8 marks a repeat.
     let repeat = kind == 10 && Mac.input_field(event, 8) != 0
@@ -290,8 +308,8 @@ priv fn handle_key(mut keys: SwitchKeys, kind: u32, event: u64) -> bool needs { 
         let _ = keys.unsure.remove(code)
     }
     let owned = repeat && keys.consumed.contains(code)
-    // A repeat that can't act on an open switcher only cancels, like a click.
-    let action: u32 = if repeat && !(owned && keys.active && !keys.unsure.contains(code)) { 1 } else { kind }
+    // A repeat that can't act on an open switcher only cancels.
+    let action: u32 = if repeat && !(owned && keys.active && !keys.unsure.contains(code)) { 0 } else { kind }
     let modifier = switch_modifier(keys.config)
     let trigger = switch_trigger(keys.config)
     if action == 10 && keys.active && flags & 0x1c0000 == modifier && code != trigger && code != 53
@@ -344,7 +362,6 @@ priv fn refresh_tap(mut state: App) needs { SwitchHost } {
         stop_tap(mut state)
         return
     }
-    // Session tap for key down/up, flags changed and mouse downs (cancel).
     let mask: u64 = SWITCH_INPUT_MASK
     if config.fingers > 0 { mask |= GESTURE_MASK }
     if state.keyboard is .Some(tap) && tap.config != config {

@@ -1,0 +1,42 @@
+namespace siphon
+
+// Listen: symbol(c"MTRegisterContactFrameCallbackWithRefcon"), then symbol(c"MTDeviceStart") with mode 0.
+// Finish: symbol(c"MTUnregisterContactFrameCallback") with the same handler, then symbol(c"MTDeviceStop").
+// Pass std.hot.box_new_shared<RawFrames>(RawFrames {}) as the context. Release the array from
+// symbol(c"MTDeviceCreateList") last. surface() fills in hundredths of a millimetre.
+
+// One MultitouchSupport contact record. Private layout, 96 bytes.
+@repr(C) @derive(Copy)
+priv struct RawContact {
+    frame: i32, _pad: i32, timestamp: f64
+    id: i32, state: i32, finger: i32, hand: i32
+    x: f32, y: f32, vx: f32, vy: f32
+    capacitance: f32, pressure: f32, angle: f32, major: f32, minor: f32
+    ax: f32, ay: f32, avx: f32, avy: f32
+    _f14: f32, _f15: f32, density: f32
+}
+
+priv extern service Multitouch {
+    @indirect fn list(fp: u64) -> Option<Obj>
+    @indirect fn listen(fp: u64, device: Obj, callback: std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> ()>, context: u64) -> bool
+    @indirect fn unlisten(fp: u64, device: Obj, callback: std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> ()>)
+    @indirect fn start(fp: u64, device: Obj, mode: i32) -> i32
+    @indirect fn stop(fp: u64, device: Obj) -> i32
+    @indirect fn surface(fp: u64, device: Obj, mut width: i32, mut height: i32) -> i32
+    @c_symbol("siphon_raw_touch") fn handler() -> std.ffi.CFn<fn(u64, u64, i32, f64, i32, u64) -> ()>
+}
+
+priv struct RawFrames { frames: u64 = 0, last: Vec<RawContact> = [] }
+
+// Runs on a MultitouchSupport thread. The records are only valid during the call.
+@c_fn("siphon_raw_touch")
+pub fn raw_touch(_device: u64, records: u64, count: i32, _time: f64, _frame: i32, context: u64) {
+    provide { std.Unsafe } {
+        let copied: Vec<RawContact> = []
+        if records != 0 && count > 0 {
+            let first = std.ffi.Ptr.from_raw<RawContact>(records)
+            for i in 0..count.to_u64() { copied.push(first.read_at(i)) }
+        }
+        let _ = std.hot.try_with_box_mut<RawFrames, ()>(context) { s => s.frames += 1; s.last = move copied }
+    }
+}

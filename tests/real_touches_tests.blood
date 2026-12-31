@@ -1,0 +1,140 @@
+namespace siphon
+
+// Real hands on a real trackpad. The file says how and when they were recorded.
+priv struct RealFrame { time: f64, touches: Vec<Touch> }
+
+// Every recording of one gesture, with the time in seconds from its first frame.
+priv fn real_touches(name: str) -> Vec<Vec<RealFrame>> needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let heading = "gesture $name"
+    let found: Vec<Vec<RealFrame>> = []
+    let wanted = false
+    for line in std.sys.Fs.read_text("tests/real_touches.txt")?.split("\n") {
+        if line.starts_with("gesture ") {
+            wanted = line == heading
+            if wanted { found.push([]) }
+            continue
+        }
+        if !wanted || line.is_empty() || line.starts_with("scroll ") { continue }
+        let words = line.split(" ")
+        let touches: Vec<Touch> = []
+        for word in words.slice(1, words.len()) {
+            let v = word.split(",")
+            touches.push(Touch {
+                contact: Contact { id: std.num.parse_i64(v[0])?, slot: std.num.parse_i64(v[1])?, x: std.num.parse_f64(v[2])?, y: std.num.parse_f64(v[3])? }
+                mask: std.num.parse_i64(v[4])?, touching: v[5] == "1"
+            })
+        }
+        let last = found.len() - 1
+        found[last].push(RealFrame { time: std.num.parse_f64(words[0])? / 1000.0, touches })
+    }
+    found
+}
+
+priv fn replay(frames: Vec<RealFrame>, fingers: u64, vertical: bool) -> SwitchKeys {
+    let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+    for f in frames { swipe_frame(mut keys, f.touches, false, 10.0 + f.time) }
+    keys
+}
+
+// How many recordings switch windows, and never the wrong way.
+priv fn real_switches(names: Vec<(str, bool, i64)>, fingers: u64) -> u64 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let switched: u64 = 0
+    for (name, vertical, sign) in names {
+        let takes = real_touches(name)?
+        assert takes.len() == 3
+        for frames in takes {
+            let commands = replay(frames, fingers, vertical).commands
+            for command in commands {
+                if command is .Swipe(steps) { assert steps * sign >= 0 }
+            }
+            if commands.contains(.Accept) { switched += 1 } else { let _ = dbg("$name: $commands") }
+        }
+    }
+    switched
+}
+
+test "real hands: swipes switch windows at least as often as before" {
+    provide { std.sys.Host } {
+        let three: Vec<(str, bool, i64)> = [
+            ("three-right", false, 1), ("three-left", false, -1), ("three-up", true, 1), ("three-down", true, -1)
+            ("three-flick-right", false, 1), ("three-flick-left", false, -1), ("three-flick-up", true, 1), ("three-flick-down", true, -1)
+            ("three-slow-right", false, 1), ("three-slow-up", true, 1)
+            ("left-hand-right", false, 1), ("left-hand-left", false, -1), ("left-hand-up", true, 1), ("left-hand-down", true, -1), ("left-hand-flick", false, 1)
+        ]
+        let four: Vec<(str, bool, i64)> = [
+            ("four-right", false, 1), ("four-left", false, -1), ("four-up", true, 1), ("four-down", true, -1)
+            ("four-flick-right", false, 1), ("four-flick-left", false, -1)
+        ]
+        // Out of 45 and 18. The last one is a steep diagonal.
+        assert real_switches(three, 3)? == 45
+        assert real_switches(four, 4)? >= 17
+    }
+}
+
+test "real hands: resting, tapping, pinching and twisting never open the picker" {
+    provide { std.sys.Host } {
+        for name in ["three-rest", "three-tap", "three-tiny", "three-close", "three-open", "three-close-still-thumb"
+                     "three-clockwise", "three-counterclockwise", "four-rest", "four-close", "four-open"
+                     "five-rest", "five-close", "five-open", "left-hand-close", "palm-rest", "one-move", "two-right", "two-up"] {
+            let takes = real_touches(name)?
+            assert takes.len() == 3
+            for frames in takes {
+                for fingers in [3u64, 4] {
+                    for vertical in [false, true] {
+                        let commands = replay(frames, fingers, vertical).commands
+                        if !commands.is_empty() { let _ = dbg("$name with $fingers fingers: $commands") }
+                        assert commands.is_empty()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "real hands: reversing the vertical direction makes down the next window" {
+    provide { std.sys.Host } {
+        let ways: Vec<(str, i64)> = [("three-up", 1), ("three-down", -1)]
+        for (name, sign) in ways {
+            for frames in real_touches(name)? {
+                for reverse_vertical in [false, true] {
+                    let keys = SwitchKeys { config: SwitchConfig { fingers: 3, vertical: true, reverse_vertical } }
+                    for f in frames { swipe_frame(mut keys, f.touches, false, 10.0 + f.time) }
+                    assert keys.commands == [.Swipe(if reverse_vertical { -sign } else { sign }), .Accept]
+                }
+            }
+        }
+        // The setting never touches horizontal swipes.
+        for frames in real_touches("three-right")? {
+            let keys = SwitchKeys { config: SwitchConfig { fingers: 3, reverse_vertical: true } }
+            for f in frames { swipe_frame(mut keys, f.touches, false, 10.0 + f.time) }
+            assert keys.commands == [.Swipe(1), .Accept]
+        }
+    }
+}
+
+test "real hands: a four-finger flick moves one window" {
+    provide { std.sys.Host } {
+        for frames in real_touches("four-flick-left")? { assert replay(frames, 4, false).commands == [.Swipe(-1), .Accept] }
+    }
+}
+
+// Seen in three failed swipes: the lift, then the frame from before it once more.
+test "real hands: a frame repeated right after a lift changes nothing" {
+    provide { std.sys.Host } {
+        for (name, fingers, vertical) in [("three-up", 3u64, true), ("three-down", 3, true), ("three-right", 3, false), ("four-left", 4, false)] {
+            for frames in real_touches(name)? {
+                let plain = replay(frames, fingers, vertical).commands
+                assert plain.contains(.Accept)
+                for i in 1..frames.len() {
+                    if !frames[i].touches.any({ f => !f.touching && f.mask & 2 != 0 }) { continue }
+                    let repeated: Vec<RealFrame> = []
+                    for j in 0..frames.len() {
+                        repeated.push(frames[j].clone())
+                        if j == i { repeated.push(RealFrame { time: frames[i].time + 0.0002, touches: frames[i - 1].touches.clone() }) }
+                    }
+                    assert replay(repeated, fingers, vertical).commands == plain
+                }
+            }
+        }
+    }
+}

@@ -119,7 +119,8 @@ priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Privat
         }
         else if selector == Mac.sel(c"changeSwitcher:") {
             save_switch_setting(s, sender)
-            if sender == s.fingers.control.raw || sender == s.direction.control.raw || sender == s.sensitivity.control.raw {
+            if sender == s.fingers.control.raw || sender == s.direction.control.raw || sender == s.reverse_vertical.control.raw
+               || sender == s.sensitivity.control.raw {
                 refresh_swipe_controls(s, switch_config())
             }
             if sender == s.fingers.control.raw || sender == s.direction.control.raw {

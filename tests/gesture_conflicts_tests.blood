@@ -58,10 +58,12 @@ test "AppKit gesture warnings update on selection and follow Settings search" {
         defer restore_swipe_preferences(prefs)
         Mac.remove_key(defaults(), ns("switchVertical"))
         Mac.remove_key(defaults(), ns("switchReverseRows"))
+        Mac.remove_key(defaults(), ns("switchReverseVertical"))
         Mac.remove_key(defaults(), ns("switchSensitivity"))
         refresh_switch_settings(s)
         assert Mac.selected(s.direction.control) == 0 && Mac.integer(s.sensitivity.control) == 10
         assert !switch_config().reverse_rows && Mac.get_state(s.reverse_rows.control) == 0
+        assert !switch_config().reverse_vertical && Mac.get_state(s.reverse_vertical.control) == 0
         let malformed = Mac.dictionary(Mac.class_named(c"NSDictionary"), ns("2"), ns("mode"))
         assert gesture_pref(malformed, "mode") == .Some(-1)
         assert gesture_pref(malformed, "missing").is_none()
@@ -85,6 +87,16 @@ test "AppKit gesture warnings update on selection and follow Settings search" {
                 assert Mac.contains(Mac.value(s.sensitivity.detail), ns(if speed == 5 { "0.5×" } else { "2.0×" }))
             }
             assert Mac.is_enabled(s.reverse_rows.control) == (option == 1)
+            // The second choice above is vertical.
+            assert Mac.is_enabled(s.reverse_vertical.control) == (option == 2)
+            if option == 2 {
+                assert !Mac.is_hidden(s.reverse_vertical.control)
+                assert Mac.equal(Mac.value(s.direction.detail), ns("Up for next, down for previous."))
+                Mac.state(s.reverse_vertical.control, 1)
+                handle(delegate, Mac.sel(c"changeSwitcher:"), s.reverse_vertical.control.raw)
+                assert switch_config().reverse_vertical && Mac.get_state(s.reverse_vertical.control) == 1
+                assert Mac.equal(Mac.value(s.direction.detail), ns("Down for next, up for previous."))
+            }
             if option == 1 {
                 assert !Mac.is_hidden(s.reverse_rows.control)
                 Mac.state(s.reverse_rows.control, 1)
@@ -129,7 +141,7 @@ priv struct SavedSwipePref { name: Obj, value: Option<Obj> }
 
 priv fn swipe_preferences() -> Vec<SavedSwipePref> needs { Mac } {
     let prefs: Vec<SavedSwipePref> = []
-    for name in ["switchFingers", "switchVertical", "switchReverseRows", "switchSensitivity"] {
+    for name in ["switchFingers", "switchVertical", "switchReverseRows", "switchReverseVertical", "switchSensitivity"] {
         prefs.push(SavedSwipePref { name: ns(name), value: save_default(ns(name)) })
     }
     prefs
