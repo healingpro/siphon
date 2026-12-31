@@ -125,7 +125,7 @@ The exclusion check starts with the panel dismissed. When changing app switching
 
 ### Check the runner without a desktop
 
-Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log.
+Run `make test-guards` to exercise both process exits, missing or contradictory coverage markers and an uncached AppKit selection with its gate unset. Plain Blood reports disabled tests as skips. The graphical Make targets require a positive native verdict with zero skipped tests. Use a direct Blood selection for intentional partial runs. A native verdict alone cannot prove individual frame checks ran, so also use `tests/require-live.sh` on each configuration's own log. The guards also run the workflow steps that change the Dock and that decide which builds a push needs, with stand-ins for the Dock, Git and GitHub.
 
 ### Dispatch and audit GitHub Actions
 
