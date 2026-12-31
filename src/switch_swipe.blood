@@ -74,6 +74,30 @@ priv fn swipe_steps(travel: f64, previous: i64, second_step: f64) -> i64 {
 // as wide, a Magic Trackpad's 0.72.
 priv const TRACKPAD_ASPECT: f64 = 0.65
 
+// How much the distances between fingers changed since they landed, as a part of
+// the trackpad's width. A swiping hand keeps its shape, however it tilts. Before a
+// real swipe had moved 11 mm they changed by 4.4 mm or less, in a pinch by 9 to 23.
+priv fn spread_change(before: Vec<Contact>, after: Vec<Contact>) -> f64 {
+    let sum: f64 = 0.0
+    let pairs: f64 = 0.0
+    for i in 0..after.len() {
+        for j in 0..i {
+            let .Some(a) = before.find({ c => c.id == after[i].id && c.slot == after[i].slot }) else { continue }
+            let .Some(b) = before.find({ c => c.id == after[j].id && c.slot == after[j].slot }) else { continue }
+            let change = apart(after[i], after[j]) - apart(a, b)
+            sum += change * change
+            pairs += 1.0
+        }
+    }
+    if pairs == 0.0 { 0.0 } else { std.f64.sqrt(sum / pairs) }
+}
+
+priv fn apart(a: Contact, b: Contact) -> f64 {
+    let x = a.x - b.x
+    let y = (a.y - b.y) * TRACKPAD_ASPECT
+    std.f64.sqrt(x * x + y * y)
+}
+
 // Contacts touch. Resting fingers can't swipe, but they haven't lifted either.
 priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool,
                      resting: Vec<Contact> = [], landed: bool = false) {
@@ -150,20 +174,22 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         let along = if keys.config.vertical { dy } else { dx }
         let across = if keys.config.vertical { dx } else { dy }
         let tilt = if keys.config.vertical { across } else { across * TRACKPAD_ASPECT }
-        if !keys.swipe.open && tilt.abs() >= 0.10 { cancel_swipe(mut keys); return }
-        if keys.swipe.open && across.abs() >= 0.10 {
+        if !keys.swipe.open && tilt.abs() >= 0.10 && (keys.config.vertical || tilt.abs() > along.abs()) { cancel_swipe(mut keys); return }
+        if keys.swipe.open && tilt.abs() >= 0.10 {
             // Once locked on, one trailing finger can arc across the pad. Real
             // four-finger flicks drifted 0.19 sideways while moving 0.27 along.
             // Cancel if most fingers turn away from the selected axis.
             // During reversal the along-axis distance goes through zero.
             // Judge drift against the hand's reach before that reversal.
-            if (keys.config.vertical || required == 4) && across.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
+            if (keys.config.vertical || required == 4) && tilt.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
         }
         cross_low = std.f64.min(cross_low, across)
         cross_high = std.f64.max(cross_high, across)
         cross_total += across
         tilt_total += tilt
-        let aligned = along.abs() >= 1.3 * tilt.abs()
+        // A hand arcs in a sideways flick, so single fingers run steeper than the
+        // hand. Every finger must still move the same way, and the hand decides.
+        let aligned = !keys.config.vertical || along.abs() >= 1.3 * across.abs()
         forward = forward && aligned && along * scale >= 0.03
         backward = backward && aligned && along * scale <= -0.03
         total += along
@@ -171,9 +197,17 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         highest = std.f64.max(highest, along)
     }
     if off_axis * 2 > required { cancel_swipe(mut keys); return }
+    let spread = spread_change(keys.swipe.origin, contacts)
+    // The hand closes, opens or twists after all. Fingers do drift apart while
+    // browsing, so allow 12 mm, and more after a long way.
+    if keys.swipe.open && spread >= std.f64.max(0.10, 0.8 * keys.swipe.reach) { cancel_swipe(mut keys); return }
     if !keys.swipe.open {
         if !forward && !backward { return }
-        if total.abs() < 1.6 * tilt_total.abs() { return }
+        // Sideways this is 40 degrees on glass, 5 short of the diagonal.
+        if total.abs() < (if keys.config.vertical { 1.6 } else { 1.2 }) * tilt_total.abs() { return }
+        // A pinch that slides changes its shape as much as it moves.
+        let moved = total.abs() / required.to_f64() * (if keys.config.vertical { TRACKPAD_ASPECT } else { 1.0 })
+        if spread >= moved { return }
         keys.swipe.browse_after = time + 0.25
         if required == 3 { keys.swipe.second_step = 0.09 }
     }

@@ -58,8 +58,9 @@ Along the swipe, in normalized units before dividing by sensitivity:
 |---|---|
 | 0.03 to open, 0.018 to return to zero | First step and its hysteresis |
 | `second_step`, then 0.05 each, minus 0.012 going back | Further steps |
-| 0.10 across (times 0.65 when sideways) | Drift that cancels before the picker opens. Once open, a swipe cancels only if most fingers turn away |
-| 1.3 each, 1.6 in total | How much further along than across the fingers must move to open. Sideways swipes first multiply the across part by `TRACKPAD_ASPECT` (0.65) |
+| 0.10 across (times 0.65 when sideways, and only if a finger moves further across than along) | Drift that cancels before the picker opens. Once open, a swipe cancels only if most fingers turn away |
+| 0.8 of the hand's reach, at least 0.10 | How much the distances between fingers may change (root mean square, as a part of the trackpad's width) before an open swipe cancels. To open, they must change less than the hand moved |
+| 1.3 each and 1.6 in total for vertical, 1.2 in total for sideways | How much further along than across the fingers must move to open. Sideways swipes first multiply the across part by `TRACKPAD_ASPECT` (0.65) |
 
 `second_step` also changes during a swipe: a quick flick pushes it out so that the whole flick counts as one step. Read `swipe_sample` before changing any single number, because the grid limits and `browse_after` depend on it.
 
@@ -83,7 +84,8 @@ From 189 recordings on macOS 27.4 with the built-in trackpad:
 - **macOS can repeat an old frame right after a lift.** An exact copy of the frame from before the lift arrives 0.2 to 0.4 ms later with a newer timestamp, so the lifted finger seems to be back. It canceled 3 of 15 vertical three-finger swipes in a live trial. `swipe_frame` skips it.
 - **Hands arc.** In quick four-finger flicks one finger drifted up to 0.19 sideways while all four moved the right way. Judge most fingers, not the worst one: a rule that canceled on any finger lost 4 of 5 live flicks.
 - **Renumbering is normal.** Identities changed about 1,400 times, often for the remaining fingers in the frame where another lifts. Slots stayed.
-- **Fast fingers jump.** A renumbered finger moved up to 0.12 between frames in three-finger swipes, and up to 0.16 in five-finger pinches. An earlier limit of 0.05 lost them and canceled the swipe. Following slots within 0.15 raised the swipes that switch windows from 22 to 58 of 63. The rules above and `TRACKPAD_ASPECT` brought it to 62.
+- **Fast fingers jump.** A renumbered finger moved up to 0.12 between frames in three-finger swipes, and up to 0.16 in five-finger pinches. An earlier limit of 0.05 lost them and canceled the swipe. Following slots within 0.15 raised the swipes that switch windows from 22 to 58 of 63. The rules above and `TRACKPAD_ASPECT` brought it to 62, and judging a sideways swipe by the whole hand instead of each finger to 63. `real_touches_tests.blood` also replays every swipe turned, stretched and sped up. Extend it before you change a limit: a value that passes only the recordings may break a few degrees away.
+- **Finger spacing tells a swipe from a pinch.** A swiping hand keeps its shape at any angle, so distances between fingers separate the two better than any angle does. In the recordings they had changed by at most 4.4 mm when a swipe had to be recognized, and by 9 to 23 mm in a three- or four-finger pinch. A twist changes them less, so some sliding twists still pass.
 - **Still fingers go quiet,** for up to 845 ms while touching. A short timeout would end a gesture that someone is holding.
 - **Resting, tapping, pinching and twisting never opened the picker.** In the resting recordings the hand moved less than 0.5 mm, so none reproduced a picker that opens while fingers land.
 

@@ -53,21 +53,89 @@ priv fn real_switches(names: Vec<(str, bool, i64)>, fingers: u64) -> u64 needs {
     switched
 }
 
-test "real hands: swipes switch windows at least as often as before" {
+// Name, vertical, and the way its steps go.
+priv fn three_swipes() -> Vec<(str, bool, i64)> {
+    [
+        ("three-right", false, 1), ("three-left", false, -1), ("three-up", true, 1), ("three-down", true, -1)
+        ("three-flick-right", false, 1), ("three-flick-left", false, -1), ("three-flick-up", true, 1), ("three-flick-down", true, -1)
+        ("three-slow-right", false, 1), ("three-slow-up", true, 1)
+        ("left-hand-right", false, 1), ("left-hand-left", false, -1), ("left-hand-up", true, 1), ("left-hand-down", true, -1), ("left-hand-flick", false, 1)
+    ]
+}
+
+priv fn four_swipes() -> Vec<(str, bool, i64)> {
+    [
+        ("four-right", false, 1), ("four-left", false, -1), ("four-up", true, 1), ("four-down", true, -1)
+        ("four-flick-right", false, 1), ("four-flick-left", false, -1)
+    ]
+}
+
+test "real hands: every swipe switches windows" {
     provide { std.sys.Host } {
-        let three: Vec<(str, bool, i64)> = [
-            ("three-right", false, 1), ("three-left", false, -1), ("three-up", true, 1), ("three-down", true, -1)
-            ("three-flick-right", false, 1), ("three-flick-left", false, -1), ("three-flick-up", true, 1), ("three-flick-down", true, -1)
-            ("three-slow-right", false, 1), ("three-slow-up", true, 1)
-            ("left-hand-right", false, 1), ("left-hand-left", false, -1), ("left-hand-up", true, 1), ("left-hand-down", true, -1), ("left-hand-flick", false, 1)
-        ]
-        let four: Vec<(str, bool, i64)> = [
-            ("four-right", false, 1), ("four-left", false, -1), ("four-up", true, 1), ("four-down", true, -1)
-            ("four-flick-right", false, 1), ("four-flick-left", false, -1)
-        ]
-        // Out of 45 and 18. The last one is a steep diagonal.
-        assert real_switches(three, 3)? == 45
-        assert real_switches(four, 4)? >= 17
+        assert real_switches(three_swipes(), 3)? == 45
+        assert real_switches(four_swipes(), 4)? == 18
+    }
+}
+
+// The same hand, turned on the glass, larger or smaller, faster or slower.
+// Empty if a finger would leave the trackpad. It was 124.8 x 76.8 mm.
+priv fn vary(frames: Vec<RealFrame>, cos: f64, sin: f64, size: f64, pace: f64) -> Vec<RealFrame> {
+    let mid_x: f64 = 0.0
+    let mid_y: f64 = 0.0
+    let count: f64 = 0.0
+    for f in frames { for t in f.touches { mid_x += t.contact.x; mid_y += t.contact.y; count += 1.0 } }
+    if count == 0.0 { return [] }
+    mid_x = mid_x / count
+    mid_y = mid_y / count
+    let out: Vec<RealFrame> = []
+    for f in frames {
+        let touches: Vec<Touch> = []
+        for t in f.touches {
+            let x = (t.contact.x - mid_x) * 124.8 * size
+            let y = (t.contact.y - mid_y) * 76.8 * size
+            let c = Contact { x: (x * cos - y * sin) / 124.8 + 0.5, y: (x * sin + y * cos) / 76.8 + 0.5, ..t.contact }
+            if c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 { return [] }
+            touches.push(Touch { contact: c, ..t })
+        }
+        out.push(RealFrame { time: f.time / pace, touches })
+    }
+    out
+}
+
+@timeout(ms: 60000)
+test "real hands: swipes still work when tilted, stretched or sped up" {
+    provide { std.sys.Host } {
+        // Degrees with their cosine and sine.
+        let turns: Vec<(i64, f64, f64)> = [(-25, 0.906308, -0.422618), (-15, 0.965926, -0.258819), (-5, 0.996195, -0.087156), (0, 1.000000, 0.000000), (5, 0.996195, 0.087156), (15, 0.965926, 0.258819), (25, 0.906308, 0.422618)]
+        let swipes: Vec<(Vec<Vec<RealFrame>>, bool, i64, u64)> = []
+        for (name, vertical, sign) in three_swipes() { swipes.push((real_touches(name)?, vertical, sign, 3)) }
+        for (name, vertical, sign) in four_swipes() { swipes.push((real_touches(name)?, vertical, sign, 4)) }
+        for (turn, cos, sin) in turns {
+            let tried: Vec<u64> = [0, 0]
+            let worked: Vec<u64> = [0, 0]
+            for size in [0.8f64, 1.0, 1.25] { for pace in [0.7f64, 1.0, 1.4] {
+                for (takes, vertical, sign, fingers) in swipes { for take in takes {
+                    let frames = vary(take, cos, sin, size, pace)
+                    if frames.is_empty() { continue }
+                    let axis: u64 = if vertical { 1 } else { 0 }
+                    tried[axis] += 1
+                    let commands = replay(frames, fingers, vertical).commands
+                    for command in commands {
+                        if command is .Swipe(steps) { assert steps * sign >= 0 }
+                    }
+                    if commands.contains(.Accept) { worked[axis] += 1 }
+                    // A swipe up or down is never a sideways one.
+                    if vertical { assert replay(frames, fingers, false).commands.is_empty() }
+                } }
+            } }
+            let _ = dbg("$turn degrees: sideways ${worked[0]} of ${tried[0]}, vertical ${worked[1]} of ${tried[1]}")
+            assert tried[0] > 170 && tried[1] > 140
+            assert worked[1] == tried[1]
+            // Some recorded flicks already ran at 31 degrees. Turned 10 more
+            // they are too close to a diagonal to call.
+            if turn >= -5 { assert worked[0] == tried[0] }
+            else { assert worked[0] * 10 >= tried[0] * 9 }
+        }
     }
 }
 
@@ -136,5 +204,52 @@ test "real hands: a frame repeated right after a lift changes nothing" {
                 }
             }
         }
+    }
+}
+
+// Slide the whole hand by this many millimetres, from its first movement on.
+priv fn slide(frames: Vec<RealFrame>, distance: f64, vertical: bool) -> Vec<RealFrame> {
+    let total = frames[frames.len() - 1].time
+    let start = total
+    let first: Vec<Contact> = []
+    for f in frames { for t in f.touches {
+        if first.find({ c => c.slot == t.contact.slot }) is .Some(c) {
+            if ((c.x - t.contact.x).abs() > 0.015 || (c.y - t.contact.y).abs() > 0.02) && f.time < start { start = f.time }
+        } else { first.push(t.contact) }
+    } }
+    let out: Vec<RealFrame> = []
+    for f in frames {
+        let d = distance * std.f64.max(0.0, f.time - start) / std.f64.max(total - start, 0.001)
+        let touches: Vec<Touch> = []
+        for t in f.touches {
+            let c = t.contact
+            if vertical { c.y += d / 76.8 } else { c.x += d / 124.8 }
+            if c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 { return [] }
+            touches.push(Touch { contact: c, ..t })
+        }
+        out.push(RealFrame { time: f.time, touches })
+    }
+    out
+}
+
+test "real hands: a pinch or twist that slides rarely switches windows" {
+    provide { std.sys.Host } {
+        let names: Vec<(str, u64)> = [
+            ("three-close", 3), ("three-open", 3), ("three-close-still-thumb", 3), ("three-clockwise", 3)
+            ("three-counterclockwise", 3), ("left-hand-close", 3), ("four-close", 4), ("four-open", 4)
+        ]
+        let tried: u64 = 0
+        let switched: u64 = 0
+        for (name, fingers) in names {
+            for take in real_touches(name)? { for distance in [-40.0f64, -30.0, -20.0, -10.0, 10.0, 20.0, 30.0, 40.0] { for vertical in [false, true] {
+                let frames = slide(take, distance, vertical)
+                if frames.is_empty() { continue }
+                tried += 1
+                if replay(frames, fingers, vertical).commands.contains(.Accept) { switched += 1 }
+            } } }
+        }
+        let _ = dbg("$switched of $tried sliding pinches and twists switched windows")
+        // It was 65 before finger spacing counted. Lower it with every improvement.
+        assert tried > 250 && switched <= 16
     }
 }

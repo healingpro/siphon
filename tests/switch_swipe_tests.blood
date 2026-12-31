@@ -125,7 +125,7 @@ test "swipe tracks identities through reordering, skipped steps, reversal and st
 test "swipe rejects stationary, opposing, diagonal, duplicate and out of range contacts" {
     let hand = hand_at(3, 0.1, 0.0)
     let origin = hand_at(3, 0.0, 0.0)
-    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.1, 0.14)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
+    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.1, 0.2)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
         let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
         swipe_sample(mut keys, origin, 0.0, false, false)
         swipe_sample(mut keys, [c, hand[1], hand[2]], 0.1, false, false)
@@ -153,12 +153,27 @@ test "delayed Escape release cannot accept a canceled gesture" {
 
 test "a sideways swipe may tilt as far as the trackpad's shape allows" {
     for fingers in [3u64, 4] {
-        // The limit is 1.6 times as far along as across, or 32 degrees on glass.
-        let cases: Vec<(f64, bool, bool)> = [(0.09, false, true), (0.10, false, false), (0.07, true, false), (-0.09, false, true), (-0.10, false, false)]
+        // The limit is 40 degrees on glass, or 0.128 across for 0.1 along.
+        let cases: Vec<(f64, bool, bool)> = [(0.12, false, true), (0.135, false, false), (0.07, true, false), (-0.12, false, true), (-0.135, false, false)]
         for (dy, vertical, opens) in cases {
             let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
             swipe_sample(mut keys, hand_at(fingers, 0.0, 0.0), 0.0, false, false)
             swipe_sample(mut keys, hand_at(fingers, 0.1, dy), 0.1, false, false)
+            assert keys.swipe.open == opens
+        }
+    }
+}
+
+test "one steep finger doesn't stop a sideways flick" {
+    // It may run up to 45 degrees on glass. Vertical swipes stay stricter.
+    let cases: Vec<(f64, bool, bool)> = [(0.15, false, true), (0.16, false, false), (0.084, true, false), (0.07, true, true)]
+    for fingers in [3u64, 4] {
+        for (across, vertical, opens) in cases {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+            swipe_sample(mut keys, hand_at(fingers, 0.0, 0.0), 0.0, false, false)
+            let hand = if vertical { hand_at(fingers, 0.0, 0.1) } else { hand_at(fingers, 0.1, 0.0) }
+            if vertical { hand[0].x += across } else { hand[0].y += across }
+            swipe_sample(mut keys, hand, 0.1, false, false)
             assert keys.swipe.open == opens
         }
     }
