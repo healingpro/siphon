@@ -1,0 +1,251 @@
+namespace siphon
+
+// These tests build keyboard events and hand them to the tap callback. They
+// never post one, so nothing reaches the desktop.
+priv extern service SwitchKeyEvent {
+    fn make(source: u64, code: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent"
+    fn set_flags(event: u64, flags: u64) = "CGEventSetFlags"
+    @indirect fn deliver(handler: u64, proxy: u64, kind: u32, event: u64, context: u64) -> u64
+}
+
+// Return whether siphon swallowed the event. macOS marks repeats in field 8.
+priv fn send_key(context: u64, kind: u32, code: i64, flags: u64, repeat: bool) -> bool needs { Mac, SwitchKeyEvent } {
+    let event = SwitchKeyEvent.make(0, code.to_u16(), kind != 11)
+    assert event != 0
+    defer Mac.cf_release(event)
+    SwitchKeyEvent.set_flags(event, flags)
+    Mac.set_input_field(event, 8, if repeat { 1 } else { 0 })
+    let result = SwitchKeyEvent.deliver(Mac.switch_handler().raw(), 0, kind, event, context)
+    assert result == 0 || result == event
+    result == 0
+}
+
+priv fn sent_commands(context: u64) -> Vec<SwitchCommand> {
+    std.hot.with_box_mut<SwitchKeys, Vec<SwitchCommand>>(context) { keys => std.mem.take(mut keys.commands) }
+}
+
+test "switcher keys: a held shortcut stays swallowed after the modifier is released" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for activation in 0i64..4 {
+            for navigation in 0i64..3 {
+                let config = SwitchConfig { activation, navigation }
+                let context = std.hot.box_new(SwitchKeys { config })
+                let modifier = switch_modifier(config)
+                let trigger = switch_trigger(config)
+                assert send_key(context, 10, trigger, modifier, false)
+                assert send_key(context, 10, trigger, modifier, true)
+                assert !send_key(context, 12, 58, 0, false)
+                assert send_key(context, 10, trigger, 0, true)
+                assert send_key(context, 11, trigger, 0, false)
+                // Holding the shortcut still steps, and the late repeat does nothing.
+                assert sent_commands(context) == [.Next, .Next, .Accept]
+                // The next plain press belongs to the app again.
+                assert !send_key(context, 10, trigger, 0, false)
+                assert !send_key(context, 11, trigger, 0, false)
+                std.hot.box_drop<SwitchKeys>(context)
+            }
+        }
+    } }
+}
+
+test "switcher keys: a held Escape stays swallowed after it cancels" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert send_key(context, 10, 53, 0x80000, false)
+        assert send_key(context, 10, 53, 0x80000, true)
+        assert !send_key(context, 12, 58, 0, false)
+        assert send_key(context, 10, 53, 0, true)
+        assert send_key(context, 11, 53, 0, false)
+        assert sent_commands(context) == [.Next, .Cancel]
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+test "switcher keys: a held Escape stays swallowed after it cancels a swipe" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for keyboard in [false, true] {
+            let origin: Vec<Contact> = [Contact { id: 1, slot: 1, x: 0.5, y: 0.5 }]
+            let keys = SwitchKeys { config: SwitchConfig { keyboard, fingers: 3 }, swipe: SwitchSwipe { origin, open: true } }
+            let context = std.hot.box_new(move keys)
+            assert send_key(context, 10, 53, 0, false)
+            assert send_key(context, 10, 53, 0, true)
+            assert send_key(context, 11, 53, 0, false)
+            assert sent_commands(context) == [.Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a held search key stays swallowed after the modifier is released" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert send_key(context, 10, 51, 0x80000, false)
+        assert send_key(context, 10, 51, 0x80000, true)
+        assert !send_key(context, 12, 58, 0, false)
+        assert send_key(context, 10, 51, 0, true)
+        assert send_key(context, 11, 51, 0, false)
+        assert sent_commands(context) == [.Next, .Delete, .Delete, .Accept]
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+test "switcher keys: a key held before the modifier stays with the app" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for activation in 0i64..4 {
+            let config = SwitchConfig { activation }
+            let context = std.hot.box_new(SwitchKeys { config })
+            let modifier = switch_modifier(config)
+            let trigger = switch_trigger(config)
+            assert !send_key(context, 10, trigger, 0, false)
+            assert !send_key(context, 12, 58, modifier, false)
+            assert !send_key(context, 10, trigger, modifier, true)
+            assert !send_key(context, 11, trigger, modifier, false)
+            assert sent_commands(context).is_empty()
+            // A fresh press with the modifier still down opens the switcher.
+            assert send_key(context, 10, trigger, modifier, false)
+            assert send_key(context, 11, trigger, modifier, false)
+            assert sent_commands(context) == [.Next]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a key the app holds still cancels a swipe" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let codes: Vec<i64> = [0, 53]
+        for code in codes {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            assert !send_key(context, 10, code, 0, false)
+            std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
+                keys.swipe.origin = [Contact { id: 1, slot: 1, x: 0.5, y: 0.5 }]
+                keys.swipe.open = true
+            }
+            assert !send_key(context, 10, code, 0, true)
+            assert !send_key(context, 11, code, 0, false)
+            assert sent_commands(context) == [.Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+// Secure input can hide a release from the tap.
+test "switcher keys: a press after a missed release starts over" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert !send_key(context, 12, 58, 0, false)
+        assert !send_key(context, 10, 48, 0, false)
+        assert !send_key(context, 10, 48, 0, true)
+        assert !send_key(context, 11, 48, 0, false)
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+// The app gets the release of every press it received and nothing of a press
+// siphon swallowed.
+test "switcher keys: every order keeps a key with whoever got its press" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let codes: Vec<i64> = [48, 49, 53, 51, 0, 123, 124, 125, 126, 122]
+        let masks: Vec<u64> = [0x80000, 0x40000, 0x100000, 0x20000]
+        let random = std.rand.seeded(20261231)
+        let kept_by_app: u64 = 0
+        let kept_by_siphon: u64 = 0
+        let missed: u64 = 0
+        for round in 0i64..48 {
+            let config = SwitchConfig {
+                activation: round % 4, navigation: round / 4 % 3
+                keyboard: round % 8 != 7, fingers: 3
+            }
+            let modifier = switch_modifier(config)
+            let context = std.hot.box_new(SwitchKeys { config })
+            let flags: u64 = 0
+            // Keys that are down, with whether siphon swallowed the press.
+            let down: Map<i64, bool> = Map.new()
+            for step in 0..400 {
+                let code = codes[random.below(codes.len())]
+                let action = random.below(20)
+                if action < 14 {
+                    if down.lookup(code) is .Some(swallowed) {
+                        let repeat = action < 8
+                        let result = send_key(context, if repeat { 10 } else { 11 }, code, flags, repeat)
+                        if result != swallowed {
+                            dbg("round $round step $step code $code flags $flags repeat $repeat pressed=$swallowed now=$result")
+                        }
+                        assert result == swallowed
+                        if !repeat { let _ = down.remove(code) }
+                        else if swallowed && flags & modifier == 0 { kept_by_siphon += 1 }
+                        else if !swallowed && flags & 0x1c0000 == modifier && code == switch_trigger(config) { kept_by_app += 1 }
+                    } else { down.insert(code, send_key(context, 10, code, flags, false)) }
+                } else if action < 17 {
+                    // Favor the switcher's own modifier.
+                    flags = flags ^ (if action < 16 { modifier } else { masks[random.below(masks.len())] })
+                    assert !send_key(context, 12, 58, flags, false)
+                } else if action == 17 {
+                    assert !send_key(context, 1, 0, flags, false)
+                } else if action == 18 {
+                    std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
+                        keys.swipe = SwitchSwipe { origin: [Contact { id: 1, slot: 1, x: 0.5, y: 0.5 }], open: true }
+                    }
+                } else if down.remove(code).is_some() { missed += 1 }
+            }
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // Prove the hard orders came up.
+        assert kept_by_app > 50 && kept_by_siphon > 50 && missed > 50
+    } }
+}
+
+test "switcher search: punctuation is ordinary text" {
+    let lines: Vec<str> = ["TextEdit !important.css", "Mail Inbox", "Sheets US$ rates", "Notes ^top 'quoted' a\\b"]
+    assert search_windows(lines, "!imp") == [0]
+    assert search_windows(lines, "!") == [0]
+    assert search_windows(lines, "US$") == [2]
+    assert search_windows(lines, "$") == [2]
+    assert search_windows(lines, "^top") == [3]
+    assert search_windows(lines, "'quoted'") == [3]
+    assert search_windows(lines, "'") == [3]
+    assert search_windows(lines, "a\\ notes") == [3]
+    assert search_windows(lines, "!mail").is_empty()
+}
+
+test "switcher search: every word has to match, in any order" {
+    let lines: Vec<str> = ["Sheets US$ rates", "Sheets EU rates", "Mail US$"]
+    assert search_windows(lines, "rates US$") == [0]
+    assert search_windows(lines, "  US$   rates ") == [0]
+    assert search_windows(lines, "   ") == [0, 1, 2]
+    assert search_windows([], "US$").is_empty()
+}
+
+// The library's own ranking is the reference for text without operators.
+test "switcher search: plain text keeps the library's ranking" {
+    let words: Vec<str> = ["Safari", "Résumé", "TextEdit", "Budget", "budget", "Quarterly", "Mail", "Inbox",
+                           "main.swift", "Straße", "Kelvin \u{212a}", "日本語", "foo-bar", "a", "x_y"]
+    let queries: Vec<str> = ["a", "s", "k", "bu", "bud", "txed", "Qrt bdgt", "RÉM", "é", "日", "budget budget",
+                             "ma in", "a a a", "main.swift", "foo-bar x_y", "r t e", "zzzz", "mail  safari"]
+    let random = std.rand.seeded(7)
+    // Cover short lists and the library's separate path for 64 or more lines.
+    let sizes: Vec<u64> = [1, 5, 40, 200]
+    let reordered: u64 = 0
+    for size in sizes {
+        let lines: Vec<str> = []
+        for i in 0..size {
+            let line: Vec<str> = []
+            for j in 0..random.below(5) { line.push(words[random.below(words.len())].clone()) }
+            lines.push(std.text.join(line, " "))
+        }
+        for query in queries {
+            let matcher = fuzzy.Matcher.new(.Insensitive)
+            let expected = [hit.index for hit in matcher.rank_lines(query, lines, 0, .Fuzzy)]
+            assert search_windows(lines, query) == expected
+            for i in 0..expected.len() { if i > 0 && expected[i] < expected[i - 1] { reordered += 1 } }
+        }
+    }
+    assert reordered > 50
+    // Better score, then the shorter line, then the original order.
+    let ties: Vec<str> = ["Mail budget overview", "Mail budget", "Mail b-u-d-g-e-t", "Mail budget"]
+    assert search_windows(ties, "budget") == [1, 3, 0, 2]
+}

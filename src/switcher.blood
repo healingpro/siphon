@@ -17,6 +17,7 @@ priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64)
     if kind == 11 {
         return keys.consumed.remove(code)
     }
+    let held = kind == 10 && keys.consumed.contains(code)
     if kind != 12 && !keys.swipe.origin.is_empty() {
         let escape = keys.swipe.open && kind == 10 && code == 53
         cancel_swipe(mut keys)
@@ -25,7 +26,7 @@ priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64)
             return true
         }
     }
-    if !keys.config.keyboard { return false }
+    if !keys.config.keyboard { return held }
     let modifier = switch_modifier(keys.config)
     let trigger = switch_trigger(keys.config)
     let chord = flags & 0x1c0000 == modifier
@@ -58,7 +59,7 @@ priv fn switch_key_event(mut keys: SwitchKeys, kind: u32, code: i64, flags: u64)
             return true
         }
     }
-    false
+    held
 }
 
 @derive(Copy)
@@ -101,6 +102,17 @@ pub fn switch_key(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
             }
             let code = if kind == 10 || kind == 11 { Mac.input_field(event, 9) } else { 0 }
             let flags = Mac.input_flags(event)
+            // An app gets the release of every press it received and nothing of
+            // a press siphon swallowed. Field 8 marks a repeat.
+            if kind == 10 {
+                if Mac.input_field(event, 8) == 0 {
+                    // Secure input can hide the last release.
+                    let _ = keys.consumed.remove(code)
+                } else if !keys.consumed.contains(code) {
+                    if !keys.swipe.origin.is_empty() { cancel_swipe(mut keys) }
+                    return false
+                }
+            }
             let modifier = switch_modifier(keys.config)
             let trigger = switch_trigger(keys.config)
             if kind == 10 && keys.active && flags & 0x1c0000 == modifier && code != trigger && code != 53
@@ -159,9 +171,20 @@ priv struct Switcher {
 
 priv fn search_windows(lines: Vec<str>, query: str) -> Vec<u64> {
     if query.trim().is_empty() { return [i for i in 0..lines.len()] }
+    // rank_lines reads ! ^ ' $ and backslashes as operators. Score each word
+    // as typed and keep its order: best score, shorter line, then list order.
     let matcher = fuzzy.Matcher.new(.Insensitive)
-    let ranked = matcher.rank_lines(query, lines, 0, .Fuzzy)
-    [hit.index for hit in ranked]
+    let words = std.text.split_whitespace(query)
+    let ranked: Vec<(i64, u64, u64)> = []
+    for i in 0..lines.len() {
+        let score: i64 = 0
+        for word in words {
+            let .Some(points) = matcher.score_only(word, lines[i]) else { break }
+            score += points
+        } else { ranked.push((-score, lines[i].len(), i)) }
+    }
+    ranked.sort()
+    [hit.2 for hit in ranked]
 }
 
 priv fn update_selection(mut session: Switcher, command: SwitchCommand) {
