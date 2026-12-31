@@ -1,5 +1,6 @@
 import contextlib
 import io
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,12 @@ def markers(suites):
 
 
 class Coverage(unittest.TestCase):
+    def test_appkit_fixture_stays_in_native_guards(self):
+        def commands(target):
+            return subprocess.check_output(["make", "-n", target], text=True)
+        self.assertNotIn("tests/harness/test_run.py", commands("test-portable"))
+        self.assertIn("tests/harness/test_run.py", commands("test-guards"))
+
     def test_workflow_contract(self):
         regular = Path(".github/workflows/ci.yml").read_text()
         self.assertNotIn("macos-", regular)
