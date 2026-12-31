@@ -200,12 +200,13 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     // thresholds prevent oscillation near the boundary.
     let lower = keys.swipe.lower
     if required == 3 && !keys.config.vertical {
-        let y = cross_total - cross_low - cross_high
+        let median = cross_total - cross_low - cross_high
+        let y = if keys.config.reverse_rows { median } else { -median }
         if !keys.swipe.open { keys.swipe.row_origin = y }
         // Ignore excess motion past either row so reversal stays local.
         keys.swipe.row_origin = std.num.clamp(keys.swipe.row_origin, y - 0.02, y + 0.14)
         let down = keys.swipe.row_origin - y
-        lower = down >= (if lower { 0.045 } else { 0.105 })
+        lower = keys.swipe.grid_total > 0 && down >= (if lower { 0.045 } else { 0.105 })
     }
     if keys.swipe.steps == steps && keys.swipe.lower == lower { return }
     keys.swipe.lower = lower

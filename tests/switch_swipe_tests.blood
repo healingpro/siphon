@@ -304,6 +304,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
             prefs.push(SavedSwipePref { name: ns(name), value: save_default(ns(name)) })
         }
         defer restore_swipe_preferences(prefs)
+        Mac.remove_key(defaults(), ns("switchReverseRows"))
         defer std.hot.with_box_mut<App, ()>(token) { state => stop_keyboard(mut state) }
         for name in ["optionTab", "switchPosition", "switchDisplay"] { Mac.save_integer(defaults(), 0, ns(name)) }
         let counts: Vec<u32> = [3, 4]
@@ -398,7 +399,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                 }
                 pump_events(0.35)
                 if count == 3 && !vertical {
-                    touch_frame(run, .Move, 0.07, [.Lower(1)], -0.14)
+                    touch_frame(run, .Move, 0.07, [.Lower(1)], 0.14)
                     assert std.hot.with_box_mut<App, bool>(token) { state => drive_switcher(mut state) }
                     pump_events(0.03)
                     assert Mac.key_window(app()) == .Some(a)
@@ -565,10 +566,11 @@ test "short continuation browses after a flick and small corrections stay put" {
     assert keys.commands == [.Swipe(1), .Swipe(2), .Accept]
 }
 
-test "a deliberate downward turn holds the picker and the same column" {
-    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+test "reversed row direction moves up to the lower row and holds the column" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3, reverse_rows: true } }
     swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
     swipe_sample(mut keys, hand_at(3, 0.04, 0.0), 0.1, false, false)
+    keys.swipe.grid_total = 10
     swipe_sample(mut keys, hand_at(3, 0.04, -0.14), 0.4, false, false)
     assert keys.swipe.open && keys.commands == [.Swipe(1), .Lower(1)]
     swipe_sample(mut keys, hand_at(3, 0.04, -0.08), 0.45, false, false)
@@ -625,4 +627,15 @@ test "a long sweep can reverse one column without retracing the overshoot" {
         swipe_sample(mut keys, hand_at(3, sign * 0.27, 0.0), 0.6, false, false)
         assert keys.swipe.steps.abs() == 1
     }
+}
+
+test "grid follows positive downward digitizer motion by default and returns up" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.04, 0.0), 0.1, false, false)
+    keys.swipe.grid_total = 10
+    swipe_sample(mut keys, hand_at(3, 0.04, 0.14), 0.4, false, false)
+    assert keys.commands == [.Swipe(1), .Lower(1)]
+    swipe_sample(mut keys, hand_at(3, 0.04, 0.0), 0.5, false, false)
+    assert keys.commands == [.Swipe(1), .Lower(1), .Swipe(1)]
 }
