@@ -6,9 +6,11 @@ priv struct Contact { id: i64, slot: i64, x: f64, y: f64 }
 // Follow fingers, not hands. One frame can hold fingers of a canceled hand next
 // to new ones, so a flag for the hand can't say who may swipe.
 priv struct SwitchSwipe {
-    // Where the fingers of this swipe began. All of them still touch.
+    // Where the fingers began, adjusted on rejoining after an edge slip.
     origin: Vec<Contact> = []
     open: bool = false
+    // Preserve the last three-finger displacement while only the survivors remain.
+    travel: f64 = 0.0
     browse_after: f64 = 0.0
     second_step: f64 = 0.15
     reach: f64 = 0.0
@@ -64,7 +66,7 @@ priv fn swipe_steps(travel: f64, previous: i64, second_step: f64) -> i64 {
 
 // Contacts touch. Resting fingers can't swipe, but they haven't lifted either.
 priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool,
-                     resting: Vec<Contact> = []) {
+                     resting: Vec<Contact> = [], landed: bool = false) {
     expire_swipe(mut keys, time)
     keys.swipe.time = time
     let here = contacts.clone()
@@ -78,13 +80,34 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         cancel_swipe(mut keys)
         return
     }
+    if required == 3 && keys.swipe.open {
+        let holding = keys.swipe.origin.len() < 3
+        if contacts.len() < 3 {
+            let down = keys.swipe.here.filter { c => has_finger(keys.swipe.origin, c) }
+            // A resting thumb outside the swipe never delays a real release.
+            if contacts.all({ c => has_finger(keys.swipe.origin, c) }) && !down.is_empty()
+                && (lifted || down.len() == keys.swipe.origin.len() && (holding || contacts.len() == 2)) {
+                if lifted { keys.swipe.origin = move down }
+                return
+            }
+        } else if holding {
+            // The trackpad may mark a surviving slot as landing. Require
+            // a touchdown in the frame and both survivors, then rebase.
+            if !landed || keys.swipe.origin.len() != 2 || !three_slots(contacts)
+                || !keys.swipe.origin.all({ c => has_finger(contacts, c) }) {
+                cancel_swipe(mut keys)
+                return
+            }
+            keys.swipe.origin = contacts.clone()
+            for c in mut keys.swipe.origin {
+                if keys.config.vertical { c.y -= keys.swipe.travel } else { c.x -= keys.swipe.travel }
+            }
+            return
+        }
+    }
     if contacts.len() < required {
         if keys.swipe.open {
             let known = contacts.all { c => has_finger(keys.swipe.origin, c) }
-            // Resting is still physical contact. Hold the last selection
-            // only while all three original fingers are accounted for.
-            if required == 3 && contacts.len() == 2 && known && !lifted
-                && keys.swipe.origin.all({ c => has_finger(keys.swipe.here, c) }) { return }
             keys.commands.push(if lifted && known && keys.swipe.steps != 0 { .Accept } else { .Cancel })
             spend_fingers(mut keys)
         } else { keys.swipe.origin.clear() }
@@ -139,6 +162,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     let travel = (total - lowest - highest) / (required.to_f64() - 2.0)
     // A quick flick moves one window. Track its reach while the picker
     // opens so holding still never advances it. Further motion browses.
+    keys.swipe.travel = travel
     keys.swipe.reach = std.f64.max(keys.swipe.reach, travel.abs())
     let scaled = travel * scale
     if required == 3 && time < keys.swipe.browse_after {
@@ -162,7 +186,7 @@ priv fn three_slots(hand: Vec<Contact>) -> bool {
 
 // A built-in trackpad can reassign one or all three identities while
 // the same slots keep touching. Require an explicit identity update
-// (0x20) with movement and no touch transition, plus continuous positions.
+// (0x20) and continuous positions. A stationary finger can be renumbered too.
 priv fn renumbered_hand(previous: Vec<Contact>, fingers: Vec<Touch>) -> bool {
     if fingers.len() != 3 || !three_slots(previous) { return false }
     if !fingers.any({ f => f.mask & 0x20 != 0 }) { return false }
@@ -175,7 +199,7 @@ priv fn renumbered_hand(previous: Vec<Contact>, fingers: Vec<Touch>) -> bool {
         if fingers.any({ other => other.contact.slot != c.slot && other.contact.id == c.id }) { return false }
         if (old.x - c.x).abs() > 0.05 || (old.y - c.y).abs() > 0.05 { return false }
         if c.id != old.id {
-            if f.mask != 0x24 && f.mask != 0x64 { return false }
+            if f.mask != 0x20 && f.mask != 0x60 && f.mask != 0x24 && f.mask != 0x64 { return false }
             changed = true
         }
     }
@@ -191,7 +215,7 @@ priv fn update_identities(mut contacts: Vec<Contact>, fingers: Vec<Touch>) {
 // Leaving range can clear the identity in the same frame as the lift.
 // Require both other fingers to corroborate the missing contact by slot.
 priv fn cleared_lift(origin: Vec<Contact>, fingers: Vec<Touch>, up: Touch) -> bool {
-    if up.contact.id != 0 || up.mask != 0x43 || !three_slots(origin) || fingers.len() != 3 { return false }
+    if up.contact.id != 0 || (up.mask != 0x43 && up.mask != 0x03) || !three_slots(origin) || fingers.len() != 3 { return false }
     if !origin.any({ c => c.slot == up.contact.slot }) { return false }
     for c in origin {
         if c.slot == up.contact.slot { continue }
@@ -217,6 +241,7 @@ priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, 
     }
     let contacts: Vec<Contact> = []
     let resting: Vec<Contact> = []
+    let landed: bool = false
     let seen: Vec<Contact> = []
     let cancel = cancelled
     let lifted = false
@@ -230,9 +255,12 @@ priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, 
         }
         // Ignore resting contacts, but never treat a change to resting as a lift.
         else if touch.mask & 512 != 0 { resting.push(touch.contact) }
-        else { contacts.push(touch.contact) }
+        else {
+            contacts.push(touch.contact)
+            if touch.mask & 2 != 0 { landed = true }
+        }
     }
-    swipe_sample(mut keys, contacts, time, lifted, cancel, resting)
+    swipe_sample(mut keys, contacts, time, lifted, cancel, resting, landed)
 }
 
 // AppKit can report direct touches (no normalizedPosition) or omit moves

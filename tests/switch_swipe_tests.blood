@@ -17,7 +17,7 @@ priv extern service TouchFixture {
 }
 
 @derive(Copy, Eq)
-priv enum TouchPhase { Begin, Move, End, Cancel, Replace, Rest, ForeignLift }
+priv enum TouchPhase { Begin, Move, End, Cancel, Replace, Rest, ForeignLift, Edge, Return }
 
 @derive(Copy)
 priv struct TouchRun { context: u64, count: u32, vertical: bool, scale: f64 }
@@ -42,8 +42,9 @@ priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f
         let x = 0.32 + 0.05 * i.to_f64() + (if vertical { 0.0 } else { offset })
         let y = 0.45 + (if vertical { offset } else { 0.0 })
         let id = if phase == .Replace && i == 1 || phase == .ForeignLift { 42 } else { i }
-        let flags: u32 = if resting { 512 } else { mask }
-        let child = TouchFixture.finger(finger, 0, time, i, id, flags, x, y, 0.0, 0.0, 0.0, down, down, 0)
+        let edge = phase == .Edge && i == count
+        let flags: u32 = if edge { 66 } else if phase == .Return && i == count { 98 } else if resting { 512 } else { mask }
+        let child = TouchFixture.finger(finger, 0, time, i, id, flags, x, y, 0.0, 0.0, 0.0, down && !edge, down && !edge, 0)
         TouchFixture.append(append, parent, child, 0)
         Mac.cf_release(child.raw)
     }
@@ -110,8 +111,8 @@ test "swipe tracks identities through reordering, skipped steps, reversal and st
         swipe_sample(mut keys, hand, 0.5, false, false)
         swipe_sample(mut keys, hand_at(n, -0.165, 0.0), 1.2, false, false)
         swipe_sample(mut keys, hand_at(n - 1, -0.165, 0.0), 1.3, true, false)
-        swipe_sample(mut keys, hand_at(n, 0.0, 0.0), 1.4, false, false)
-        swipe_sample(mut keys, hand_at(n, 0.1, 0.0), 1.5, false, false)
+        if n == 3 { assert keys.swipe.open; swipe_sample(mut keys, [], 1.35, true, false) }
+        if n == 4 { swipe_sample(mut keys, hand_at(n, 0.1, 0.0), 1.5, false, false) }
         swipe_sample(mut keys, [], 1.6, true, false)
         if n == 3 { assert keys.commands == [.Swipe(1), .Swipe(5), .Swipe(-3), .Accept] }
         else { assert keys.commands == [.Swipe(1), .Swipe(4), .Swipe(-2), .Accept] }
@@ -380,6 +381,10 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                 let panel = check_picker(token, a, b, 0)
                 assert panel != 0
                 if count == 3 {
+                    touch_frame(run, .Edge, 0.07, [])
+                    assert check_picker(token, a, b, panel) == panel
+                    touch_frame(run, .Return, 0.07, [])
+                    assert check_picker(token, a, b, panel) == panel
                     touch_frame(run, .Rest, 0.07, [])
                     assert check_picker(token, a, b, panel) == panel
                     touch_frame(run, .Move, 0.07, [])
