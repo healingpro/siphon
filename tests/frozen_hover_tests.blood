@@ -1,0 +1,476 @@
+namespace siphon
+
+// The pointer rests on the icon of a frozen app. These tests run siphon's own
+// first scan and retries against scripted Accessibility answers and a virtual
+// clock. They need no desktop or permissions, and nothing sleeps.
+
+priv const FROZEN: f64 = 1000.0
+priv const NO_VALUE: i32 = -25212
+
+priv enum Answer { Flag(bool), Text(str), Pair(f64, f64), Windows(Vec<str>), Missing, Refused }
+
+// One Accessibility call siphon must make. `limit` is the timeout it must ask
+// for. `takes` is how long the app needs. A longer wait than the limit times out.
+priv struct Expected { target: str, name: str, limit: f64, takes: f64, answer: Answer }
+
+priv struct Script {
+    owner: Obj
+    application: Obj
+    clock: f64 = 0.0
+    steps: Vec<Expected> = []
+    next: u64 = 0
+    limits: Map<str, f64> = Map.new()
+    answered: Vec<str> = []
+    log: Vec<str> = []
+    problem: str = "" // The first divergence. Later ones are consequences.
+}
+
+priv fn expect(target: str, name: str, limit: f64, takes: f64, answer: Answer) -> Expected {
+    Expected { target: target.clone(), name: name.clone(), limit, takes, answer: answer.clone() }
+}
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+priv fn diverge(mut script: Script, problem: str) {
+    if !script.problem.is_empty() { return }
+    let before = if script.log.is_empty() { "none" } else { std.text.join(script.log, "\n  ") }
+    script.problem = "$problem\ncalls before it:\n  $before"
+}
+
+priv fn target_name(script: Script, element: Obj) -> str needs { Mac } {
+    if Mac.equal(element, script.owner) { return "app" }
+    if Mac.kind(element, Mac.class_named(c"NSString")) { return string_value(element) }
+    "unknown element"
+}
+
+// Check a call against the script, charge its time and return the answer.
+// `.None` means the app did not answer in time.
+priv fn answer_call(mut script: Script, element: Obj, name: str) -> Option<Answer> needs { Mac } {
+    let target = target_name(script, element)
+    let call = "$target.$name"
+    let limit = script.limits.lookup(target) ?? 0.0
+    let made = "$call limit=$limit at=${script.clock}"
+    let wanted = if script.next < script.steps.len() {
+        let step = script.steps[script.next]
+        "${step.target}.${step.name}"
+    } else { "no call" }
+    if wanted != call {
+        if script.answered.contains(call) {
+            diverge(mut script, "repeated read: $made, expected $wanted")
+            return .None
+        }
+        let later = false
+        for i in script.next..script.steps.len() {
+            if "${script.steps[i].target}.${script.steps[i].name}" == call { later = true }
+        }
+        diverge(mut script, "${if later { "wrong order" } else { "unexpected call" }}: $made, expected $wanted")
+        return .None
+    }
+    let step = script.steps[script.next].clone()
+    if !near(limit, step.limit) {
+        diverge(mut script, "wrong timeout: $made, expected limit=${step.limit}")
+        return .None
+    }
+    script.next += 1
+    // Compare as f32, the precision siphon passes to Accessibility.
+    if step.takes.to_f32() > limit.to_f32() {
+        script.clock += limit
+        script.log.push("$made timed out")
+        return .None
+    }
+    script.clock += step.takes
+    script.log.push("$made answered after ${step.takes}")
+    if step.answer is .Refused { return .None }
+    script.answered.push(call)
+    .Some(step.answer)
+}
+
+priv layer ScriptedAx(token: u64): Ax needs { Mac, TestValues } {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
+        let answer = std.hot.with_box_mut<Script, Option<Answer>>(token) { s => answer_call(mut s, element, string_value(name)) }
+        match answer {
+            .None | .Some(.Refused) => { return AX_CANNOT_COMPLETE }
+            .Some(.Missing) => { return NO_VALUE }
+            .Some(.Flag(value)) => { raw = Mac.retain(flag(value)).raw }
+            .Some(.Text(value)) => { raw = Mac.retain(ns(value)).raw }
+            .Some(.Pair(x, y)) => {
+                let pair = Point { x, y }
+                raw = TestValues.create(if string_value(name) == "AXPosition" { 1 } else { 2 }, mut pair).raw
+            }
+            .Some(.Windows(names)) => {
+                let list = create(c"NSMutableArray")
+                for title in names { Mac.add_object(list, ns(title)) }
+                raw = list.raw
+            }
+        }
+        0
+    }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        // A made-up ID could match someone's real window, so siphon gets none.
+        result = 0
+        let answer = std.hot.with_box_mut<Script, Option<Answer>>(token) { s => answer_call(mut s, element, "id") }
+        if answer.is_none() { AX_CANNOT_COMPLETE } else { NO_VALUE }
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 {
+        std.hot.with_box_mut<Script, ()>(token) { s =>
+            let target = target_name(s, element)
+            if seconds == 0.0 { let _ = s.limits.remove(target) } else { s.limits.insert(target, seconds.to_f64()) }
+        }
+        0
+    }
+    fn clock() -> f64 { std.hot.with_box<Script, f64>(token) { s => s.clock } }
+}
+
+// A test process has no NSRunningApplication that counts as running. This
+// stands in for the app under the pointer. No real process can have its PID.
+priv const TEST_PID: u64 = 0x7fffffff
+
+priv extern service TestApp {
+    @c_symbol("siphon_test_app") fn handler() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+}
+
+@c_fn("siphon_test_app")
+pub fn test_app(app: Obj, selector: u64) -> u64 {
+    provide { Mac } {
+        if selector == Mac.sel(c"processIdentifier") { return TEST_PID }
+        if selector == Mac.sel(c"isActive") && Mac.associated(app, Mac.sel(c"siphonFront")).is_some() { return 1 }
+        0
+    }
+}
+
+priv fn stand_in_app(front: bool) -> Obj needs { Mac, TestApp } {
+    if Mac.optional_class(c"SiphonTestApp").is_none() {
+        let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonTestApp", 0)
+        assert Mac.method(cls, Mac.sel(c"processIdentifier"), TestApp.handler().raw(), c"i@:")
+        assert Mac.method(cls, Mac.sel(c"isActive"), TestApp.handler().raw(), c"B@:")
+        assert Mac.method(cls, Mac.sel(c"isTerminated"), TestApp.handler().raw(), c"B@:")
+        Mac.register(cls)
+    }
+    let app = create(c"SiphonTestApp")
+    if front { Mac.associate(app, Mac.sel(c"siphonFront"), flag(true), 1) }
+    app
+}
+
+priv fn new_script(front: bool) -> u64 needs { Mac, TestApp } {
+    let application = stand_in_app(front)
+    std.hot.box_new(move Script { owner: Mac.ax_app(Mac.pid(application)), application })
+}
+
+priv fn drop_script(token: u64) needs { Mac } {
+    Mac.release(std.hot.with_box<Script, Obj>(token) { s => s.owner })
+    Mac.release(scripted_app(token))
+    std.hot.box_drop<Script>(token)
+}
+
+priv fn scripted_app(token: u64) -> Obj { std.hot.with_box<Script, Obj>(token) { s => s.application } }
+
+// Set the time and the calls the next scan must make. Leftovers are a divergence.
+priv fn at(token: u64, time: f64, steps: Vec<Expected>) {
+    std.hot.with_box_mut<Script, ()>(token) { s =>
+        finish(mut s)
+        s.clock = time
+        s.steps = steps.clone()
+        s.next = 0
+    }
+}
+
+priv fn finish(mut script: Script) {
+    if script.next < script.steps.len() {
+        let step = script.steps[script.next]
+        diverge(mut script, "unused response: ${step.target}.${step.name}")
+    }
+    if !script.limits.is_empty() { diverge(mut script, "timeout left on ${script.limits.keys_view()[0]}") }
+}
+
+priv fn hold_budget(token: u64, began: f64, budget: f64) {
+    std.hot.with_box_mut<Script, ()>(token) { s =>
+        if s.clock - began > budget + 0.000001 { diverge(mut s, "overrun: ${s.clock - began} of $budget") }
+    }
+}
+
+priv fn problem(token: u64) -> str {
+    std.hot.with_box_mut<Script, str>(token) { s => finish(mut s); s.problem.clone() }
+}
+
+priv fn verify_script(token: u64) needs { std.sys.Stdio } {
+    let found = problem(token)
+    if !found.is_empty() { std.sys.Stdio.eprintln("Scripted Accessibility: $found") }
+    assert found == ""
+}
+
+// Only the fields a scan and its retries read are real. The rest stay empty.
+priv fn hover_state() -> App needs { Mac } {
+    assert show_minimized() && !current_space_only()
+    let none = Obj { raw: 0 }
+    App {
+        delegate: none, menu: Menu { status: none, access: none, record: none }, system: none
+        folders: none, players: none, tv: none, worker: none, style: Appearance {}, cache: none, captures: none
+    }
+}
+
+priv fn hover_target(token: u64) -> Target needs { Mac } {
+    Target { application: scripted_app(token), icon: rect(600.0, 0.0, 48.0, 48.0), screen: ns("screen") }
+}
+
+// What show_preview_live does around opening the panel.
+priv fn rest_on_icon(mut state: App, token: u64) -> WindowList needs { std.sys.Stdio, Mac, Private, Ax } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let began = Ax.clock()
+    let first = first_scan(state, scripted_app(token)) { Ax.clock() }
+    hold_budget(token, began, 0.2)
+    verify_script(token)
+    let listed = first.listed.clone()
+    keep_scan(mut state, move first, hover_target(token), Ax.clock())
+    listed
+}
+
+priv struct Retried { complete: bool, expired: bool, titles: Vec<str>, frames: Vec<Rect>, active: Vec<bool> }
+
+// Each tick has its own autorelease pool, so progress must be retained.
+priv fn retry(mut state: App, token: u64) -> Option<Retried> needs { std.sys.Stdio, Mac, Private, Ax } {
+    let pool = Mac.pool()
+    defer Mac.drain(pool)
+    let began = Ax.clock()
+    let retried = retry_scan(mut state) { Ax.clock() }
+    hold_budget(token, began, 0.2)
+    verify_script(token)
+    let .Some(result) = move retried else { return .None }
+    .Some(Retried {
+        complete: result.listed.complete, expired: result.expired
+        titles: [string_value(w.title) for w in result.listed.windows]
+        frames: [w.frame for w in result.listed.windows]
+        active: [w.active for w in result.listed.windows]
+    })
+}
+
+priv fn pending_times(state: App) -> (f64, f64) {
+    if state.pending is .Some(p) { (p.pause, p.until) } else { (-1.0, -1.0) }
+}
+
+priv fn frozen_first_read() -> Vec<Expected> { [expect("app", "AXHidden", 0.08, FROZEN, .Missing)] }
+
+test "frozen hover: retries keep each answer and finish once the app responds" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let token = new_script(true)
+        defer drop_script(token)
+        provide { ScriptedAx(token) } {
+            let state = hover_state()
+            at(token, 0.0, frozen_first_read())
+            let first = rest_on_icon(mut state, token)
+            assert !first.complete && first.windows.is_empty()
+            assert near(Ax.clock(), 0.08)
+            let (pause, until) = pending_times(state)
+            assert near(pause, 0.28) && until == 2.5
+
+            // Nothing is read before the pause ends, then exactly one read is.
+            at(token, pause - 0.000001, [])
+            assert retry(mut state, token).is_none()
+            at(token, pause, frozen_first_read())
+            assert retry(mut state, token) is .Some(second) && !second.complete && !second.expired
+            let (pause, until) = pending_times(state)
+            assert near(pause, 0.56) && until == 2.5
+
+            // The app wakes, then stalls once its focused window is known.
+            at(token, pause + 0.000001, [
+                expect("app", "AXHidden", 0.08, 0.01, .Flag(false))
+                expect("app", "AXFocusedWindow", 0.19, 0.01, .Text("First"))
+                expect("First", "AXRole", 0.18, 0.01, .Text("AXWindow"))
+                expect("app", "AXWindows", 0.17, FROZEN, .Missing)
+            ])
+            assert retry(mut state, token) is .Some(third) && !third.complete && third.titles.is_empty()
+            let (pause, until) = pending_times(state)
+            assert near(pause, 0.960001) && until == 2.5
+
+            // It lists its windows, then stalls on the first title.
+            at(token, pause, [
+                expect("app", "AXWindows", 0.2, 0.01, .Windows(["First", "Second"]))
+                expect("First", "AXRole", 0.19, 0.01, .Text("AXWindow"))
+                expect("First", "AXPosition", 0.18, 0.01, .Pair(10.0, 20.0))
+                expect("First", "AXSize", 0.17, 0.01, .Pair(300.0, 200.0))
+                expect("First", "AXMinimized", 0.16, 0.01, .Flag(false))
+                expect("First", "id", 0.15, 0.01, .Missing)
+                expect("First", "AXTitle", 0.14, FROZEN, .Missing)
+            ])
+            assert retry(mut state, token) is .Some(fourth) && !fourth.complete && fourth.titles.is_empty()
+            let (pause, until) = pending_times(state)
+            assert near(pause, 1.360001) && until == 2.5
+
+            // Only the unanswered title and the second window are left.
+            at(token, pause, [
+                expect("First", "AXTitle", 0.2, 0.01, .Text("Draft"))
+                expect("Second", "AXRole", 0.19, 0.01, .Text("AXWindow"))
+                expect("Second", "AXPosition", 0.18, 0.01, .Pair(30.0, 40.0))
+                expect("Second", "AXSize", 0.17, 0.01, .Pair(500.0, 400.0))
+                expect("Second", "AXMinimized", 0.16, 0.01, .Flag(false))
+                expect("Second", "id", 0.15, 0.01, .Missing)
+                expect("Second", "AXTitle", 0.14, 0.01, .Text("Notes"))
+            ])
+            let .Some(last) = retry(mut state, token) else { assert false; return }
+            assert last.complete && !last.expired
+            assert last.titles == ["Draft", "Notes"] && last.active == [true, false]
+            assert last.frames == [rect(10.0, 20.0, 300.0, 200.0), rect(30.0, 40.0, 500.0, 400.0)]
+            clear_pending(mut state)
+        }
+    } }
+}
+
+test "frozen hover: the first answer has 0.08 seconds" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        for takes in [0.079999f64, 0.08, 0.080001] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                let state = hover_state()
+                let steps: Vec<Expected> = [expect("app", "AXHidden", 0.08, takes, .Flag(false))]
+                if takes <= 0.08 { steps.push(expect("app", "AXWindows", 0.2 - takes, 0.0, .Windows([]))) }
+                at(token, 0.0, steps)
+                let listed = rest_on_icon(mut state, token)
+                assert listed.complete == (takes <= 0.08)
+                assert state.pending.is_none() == (takes <= 0.08)
+                clear_pending(mut state)
+            }
+        }
+    } }
+}
+
+test "frozen hover: a scan stops at its 0.2 second budget" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        // The window list arrives with 10 ms left, just before the end, exactly
+        // at the end, or too late. The second case leaves no time for a read.
+        for takes in [0.11f64, 0.119999, 0.12, 0.120001] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                let state = hover_state()
+                let steps: Vec<Expected> = [
+                    expect("app", "AXHidden", 0.08, 0.08, .Flag(false))
+                    expect("app", "AXWindows", 0.12, takes, .Windows(["First"]))
+                ]
+                if takes == 0.11 { steps.push(expect("First", "AXRole", 0.01, FROZEN, .Missing)) }
+                at(token, 0.0, steps)
+                assert !rest_on_icon(mut state, token).complete
+                assert near(Ax.clock(), if takes == 0.11 { 0.2 } else { 0.08 + std.f64.min(takes, 0.12) })
+                // A list that arrived is kept. A late one is requested again.
+                let (pause, _) = pending_times(state)
+                at(token, pause, [if takes <= 0.12 { expect("First", "AXRole", 0.2, FROZEN, .Missing) }
+                                  else { expect("app", "AXWindows", 0.2, FROZEN, .Missing) }])
+                assert retry(mut state, token) is .Some(again) && !again.complete
+                clear_pending(mut state)
+            }
+        }
+    } }
+}
+
+test "frozen hover: no read starts with 5 ms or less left" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        for left in [0.004999f64, 0.005, 0.005001] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                let owner = std.hot.with_box<Script, Obj>(token) { s => s.owner }
+                at(token, 0.0, if left > 0.005 { [expect("app", "AXHidden", left, 0.0, .Flag(true))] } else { [] })
+                let busy = false
+                let hidden = ax_flag_read(owner, "AXHidden", left, mut busy)
+                let _ = Ax.timeout(owner, 0.0)
+                verify_script(token)
+                assert hidden == (left > 0.005) && busy == (left <= 0.005)
+            }
+        }
+    } }
+}
+
+test "frozen hover: retries stop 2.5 seconds after the hover began" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        for start in [2.499999f64, 2.5, 2.500001] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                let state = hover_state()
+                at(token, 0.0, frozen_first_read())
+                let _ = rest_on_icon(mut state, token)
+                at(token, start, if start < 2.5 { frozen_first_read() } else { [] })
+                assert retry(mut state, token).is_some() == (start < 2.5)
+                assert state.pending.is_some() == (start < 2.5)
+                clear_pending(mut state)
+            }
+        }
+        // A retry that ends at 2.3 leaves no room for another 0.2 second pause.
+        for ends in [2.299999f64, 2.3, 2.300001] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                let state = hover_state()
+                at(token, 0.0, frozen_first_read())
+                let _ = rest_on_icon(mut state, token)
+                at(token, ends, [expect("app", "AXHidden", 0.08, 0.0, .Refused)])
+                assert retry(mut state, token) is .Some(result) && result.expired == (ends >= 2.3)
+                clear_pending(mut state)
+                // The first scan follows the same rule when keeping its progress.
+                at(token, 0.0, frozen_first_read())
+                let first = first_scan(state, scripted_app(token)) { Ax.clock() }
+                keep_scan(mut state, move first, hover_target(token), ends)
+                assert state.pending.is_some() == (ends < 2.3)
+                verify_script(token)
+                clear_pending(mut state)
+            }
+        }
+    } }
+}
+
+test "frozen hover: the script reports each kind of divergence" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let hidden = expect("app", "AXHidden", 0.2, 0.01, .Flag(false))
+        let windows = expect("app", "AXWindows", 0.19, 0.01, .Windows([]))
+        let cases: Vec<(str, Vec<Expected>)> = [
+            ("", [hidden.clone(), windows.clone()])
+            ("unexpected call: app.AXWindows", [hidden.clone()])
+            ("unused response: app.AXTitle", [hidden.clone(), windows.clone(), expect("app", "AXTitle", 0.18, 0.0, .Missing)])
+            ("wrong order: app.AXHidden", [windows.clone(), hidden.clone()])
+            ("wrong timeout: app.AXHidden", [expect("app", "AXHidden", 0.08, 0.01, .Flag(false))])
+            ("unexpected call: app.AXHidden", [expect("First", "AXHidden", 0.2, 0.01, .Flag(false))])
+        ]
+        for (wanted, steps) in cases {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                at(token, 0.0, steps)
+                let _ = read_windows(scripted_app(token), [], true, false, 0.2)
+                let found = problem(token)
+                if wanted.is_empty() { assert found == "" }
+                else { assert found.starts_with(wanted) && found.contains("calls before it:") }
+                if wanted == "unexpected call: app.AXWindows" { assert found.contains("app.AXHidden limit=") }
+            }
+        }
+        // Dropping the progress between two scans asks the same question again.
+        let again = new_script(false)
+        defer drop_script(again)
+        provide { ScriptedAx(again) } {
+            at(again, 0.0, [hidden.clone(), windows.clone()])
+            let _ = read_windows(scripted_app(again), [], true, false, 0.2)
+            let _ = read_windows(scripted_app(again), [], true, false, 0.2)
+        }
+        assert problem(again).starts_with("repeated read: app.AXHidden")
+        // A 0.3 second scan of a frozen app breaks a 0.2 second budget.
+        let slow = new_script(false)
+        defer drop_script(slow)
+        provide { ScriptedAx(slow) } {
+            at(slow, 0.0, [expect("app", "AXHidden", 0.3, FROZEN, .Missing)])
+            let _ = read_windows(scripted_app(slow), [], true, false, 0.3)
+            hold_budget(slow, 0.0, 0.2)
+        }
+        assert problem(slow).starts_with("overrun:")
+    } }
+}

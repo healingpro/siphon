@@ -61,6 +61,7 @@ For live folder crossings, pin a temporary folder containing a subfolder named `
 
 - Run `make test-windows` to interrupt AX before the first result, between results and while retaining minimized tab titles across a pool drain. `make test-actions` drops both ends of a confirmed swipe, checks the unchanged target and dismisses the incomplete gesture before exercising normal input.
 - Run `blood test -k 'missing swipe end'`, `blood test -k 'delayed Escape'` and `blood test -k 'small display matrix'` without a desktop. These cover retry eligibility, cancellation with a late key release, and edge placement with small and magnified icons at negative and zero origins.
+- Run `blood test -k 'frozen hover:'` without a desktop to drive the first scan and its retries against [scripted Accessibility answers](frozen_hover_tests.blood) and a virtual clock. A mismatch prints the first divergence and the calls before it. Opening the panel and real app timeouts still need `make test-windows` and `make test-spaces`.
 - The AppKit actions, capture and widgets checks inject a mismatched same-title window ID, a retired stream callback and denied player commands. They use local fixtures and preserve system privacy grants. See [review guidance](REVIEW.md).
 
 ### Option-Tab
