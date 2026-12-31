@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: vertical-swipe-too-sensitive
+expected_outcome: |
+  Finds that thresholds are in per-axis normalized units on a non-square trackpad, scales by physical size, and tests both axes without a desktop.

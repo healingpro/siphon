@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: picker-opens-while-landing
+expected_outcome: |
+  siphon's own settle logic in Blood, based on event time, with values that name their source and tests that fail without it.
