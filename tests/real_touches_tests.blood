@@ -124,17 +124,17 @@ test "real hands: swipes still work when tilted, stretched or sped up" {
                         if command is .Swipe(steps) { assert steps * sign >= 0 }
                     }
                     if commands.contains(.Accept) { worked[axis] += 1 }
-                    // A swipe up or down is never a sideways one.
-                    if vertical { assert replay(frames, fingers, false).commands.is_empty() }
+                    // A swipe up or down is never a sideways one, until it tilts far.
+                    if vertical && turn.abs() <= 15 { assert replay(frames, fingers, false).commands.is_empty() }
                 } }
             } }
             let _ = dbg("$turn degrees: sideways ${worked[0]} of ${tried[0]}, vertical ${worked[1]} of ${tried[1]}")
             assert tried[0] > 170 && tried[1] > 140
             assert worked[1] == tried[1]
-            // Some recorded flicks already ran at 31 degrees. Turned 10 more
-            // they are too close to a diagonal to call.
-            if turn >= -5 { assert worked[0] == tried[0] }
-            else { assert worked[0] * 10 >= tried[0] * 9 }
+            // Some recorded flicks already ran at 31 degrees. Turned 25 more
+            // they pass the limit of 55.
+            if turn >= -15 { assert worked[0] == tried[0] }
+            else { assert worked[0] * 100 >= tried[0] * 97 }
         }
     }
 }
@@ -250,6 +250,48 @@ test "real hands: a pinch or twist that slides rarely switches windows" {
         }
         let _ = dbg("$switched of $tried sliding pinches and twists switched windows")
         // It was 65 before finger spacing counted. Lower it with every improvement.
-        assert tried > 250 && switched <= 16
+        assert tried > 250 && switched <= 9
+    }
+}
+
+// macOS can cancel a finger under a resting hand and renumber it, for one frame.
+test "a finger canceled for one frame under a resting hand doesn't spend it" {
+    for back in [true, false] {
+        for fingers in [3u64, 4] {
+            let keys = SwitchKeys { config: SwitchConfig { fingers } }
+            let hand = [Touch { contact: c, mask: 0x40, touching: true } for c in hand_at(fingers, 0.0, 0.0)]
+            swipe_frame(mut keys, hand, false, 10.0)
+            let glitch = hand.clone()
+            glitch[0].touching = false
+            glitch[0].mask = 0xe3
+            glitch[0].contact.id = 90
+            swipe_frame(mut keys, glitch, false, 10.008)
+            assert keys.commands.is_empty() && !keys.swipe.blocked
+            // It is back, or it did leave.
+            let after = hand.clone()
+            after[0].contact.id = 91
+            after[0].mask = 0x20
+            if !back { let _ = after.remove(0)? }
+            swipe_frame(mut keys, after, false, 10.016)
+            for f in mut after { f.contact.x += 0.1; f.mask = 0x44 }
+            swipe_frame(mut keys, after, false, 10.1)
+            for f in mut after { f.touching = false; f.mask = 0x42 }
+            swipe_frame(mut keys, after, false, 10.2)
+            assert keys.commands == (if back { [.Swipe(1), .Accept] } else { [] })
+        }
+    }
+}
+
+test "real hands: steep flicks switch and sliding pinches don't" {
+    provide { std.sys.Host } {
+        let flicks: Vec<(str, i64, u64)> = [("steep-right", 1, 8), ("steep-left", -1, 6)]
+        for (name, sign, count) in flicks {
+            let takes = real_touches(name)?
+            assert takes.len() == count
+            for frames in takes { assert replay(frames, 4, false).commands == [.Swipe(sign), .Accept] }
+        }
+        let pinches = real_touches("sliding-pinch")?
+        assert pinches.len() == 5
+        for frames in pinches { assert !replay(frames, 3, false).commands.contains(.Accept) }
     }
 }
