@@ -433,6 +433,8 @@ priv fn swipe_index(count: u64, current: bool, steps: i64) -> u64 {
     ((offset % n + n) % n).to_u64()
 }
 
+// A shortcut acts on the app in front now, not on the one in front when its key went down a
+// timer tick earlier. Right after a click or an app start the front app still changes.
 priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Private, Ax, objc.BlockSys } {
     dismiss(mut state)
     state.hover = Hover {}
@@ -495,13 +497,13 @@ priv fn display_switch(session: Switcher, config: SwitchConfig) needs { Mac } {
     Mac.show(session.panel)
 }
 
-priv fn accept_switch(mut state: App) needs { Mac, Private, Ax } {
+priv fn accept_switch(mut state: App) needs { Mac, Private, Ax, SwitchHost } {
     let .Some(session) = state.switcher else { return }
     let .Some(index) = chosen(session) else { return }
     let choice = session.choices[index]
     let application = choice.application
     let window = choice.window
-    if front_pid() != session.front || Mac.terminated(application) || is_excluded(application) { return }
+    if SwitchHost.front() != session.front || Mac.terminated(application) || is_excluded(application) { return }
     // An app may focus another window while the user holds the gesture.
     if session.trackpad && session.choices[0].rank == 0 {
         let owner = Mac.later(Mac.ax_app(session.front))

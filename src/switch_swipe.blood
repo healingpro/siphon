@@ -134,6 +134,7 @@ priv struct Touch { contact: Contact, mask: i64, touching: bool }
 priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
     if cancelled && fingers.is_empty() {
         // It names no finger, so those from the last frame still have to lift.
+        expire_swipe(mut keys, time)
         keys.swipe.time = time
         cancel_swipe(mut keys)
         return

@@ -251,6 +251,8 @@ priv struct Desk {
     chosen: Vec<u32> = []
     declined: u64 = 0
     help: str = ""
+    // How often an accept asked the app in front for its focused window.
+    reads: u64 = 0
     started: u64 = 0
     turned_on: u64 = 0
     time: f64 = 0.0
@@ -687,7 +689,9 @@ test "switcher keys: a key that may belong to the app doesn't move the selection
         assert send_key(context, 10, 48, 0x80000, false)
         assert drive(mut state, desk) && state.switcher.is_some()
         assert send_key(context, 10, 124, 0x80000, true)
-        assert sent_commands(context) == [.Cancel]
+        // It cancels, and the picker is closed before the next shortcut.
+        assert drive(mut state, desk)
+        assert state.switcher.is_none() && outcome(desk) == (1, [])
         assert !send_key(context, 11, 124, 0x80000, false)
         // A new press moves it again, and so do its repeats.
         assert send_key(context, 10, 48, 0x80000, false)
@@ -866,7 +870,11 @@ priv fn play(story: str) -> (u64, Vec<u32>) needs { Mac, GestureInput, SwitchKey
             } else if word == "new-tap" {
                 with_desk(desk) { mut d => d.fails = false }
                 refresh_tap(mut state)
-            } else if word == "wait" { with_desk(desk) { mut d => d.time += 5.0 } }
+            } else if word == "wait" {
+                // 5 seconds, or as many milliseconds as it says.
+                let wait = if words.len() > 1 { (std.num.parse_i64(words[1]) ?? 0).to_f64() / 1000.0 } else { 5.0 }
+                with_desk(desk) { mut d => d.time += wait }
+            }
             else if word == "wait-less" { with_desk(desk) { mut d => d.time += 4.999 } }
             else {
                 let x = 0.3
@@ -1038,6 +1046,28 @@ test "switcher swipe: a canceled frame without fingers cancels" {
             ("1 2 3 | 1 2 3 @40 | 1l 1 2 @40 | 1l 2l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
             ("1 2 3 | 1 2 3 @40 | 1l 2 @40", 1, 1)
         ])
+    } }
+}
+
+test "switcher swipe: a canceled frame after a pause finds the old fingers gone" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        let swipe = "1 2 3 | 1 2 3 @40 | 1l 2l 3l @40"
+        let beside = "8r 1 2 3 | 8r 1 2 3 @40 | 8r 1l 2l 3l @40"
+        for (wait, gone) in [(4999u64, 0u64), (5000, 1), (5001, 1), (6000, 1)] {
+            check_stories([
+                // The swipe was canceled or is still open, and no timer runs during the pause.
+                ("1 2 3 | 1 2 3 @40 | escape | + wait $wait | + none ! | + $swipe", 1 + gone, gone)
+                ("1 2 3 | 1 2 3 @40 | + wait $wait | + none ! | + $swipe", 1 + gone, gone)
+                ("1 2 3 | 1 2 3 @40 | + wait $wait | + ! | + $swipe", 1 + gone, gone)
+                // Old fingers that lift before the next swipe are free either way.
+                ("1 2 3 | 1 2 3 @40 | escape | + wait $wait | + none ! | 1l 2l 3l | $swipe", 2, 1)
+                // A finger rests the whole time and says nothing during the pause.
+                ("8r 1 2 3 | 8r 1 2 3 @40 | escape | + wait $wait | + none ! | + $beside", 1 + gone, gone)
+                // It still sends frames, so only the time since the last one counts.
+                ("8r | + wait 4999 | + 8r | + wait $wait | + none ! | + $beside", 1, 1)
+                ("8r | tab | escape | + wait 4999 | + 8r | + wait $wait | + none ! | + 8 1 2 | 8 1 2 @40 | 8l 1l 2l @40", 1 + gone, gone)
+            ])
+        }
     } }
 }
 
@@ -1403,6 +1433,78 @@ test "switcher keys: another app in front ends only the hold before it" {
     std.hot.box_drop<Desk>(desk)
 }
 
+test "switcher keys: a press acts on the app in front when the timer runs" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // Option goes up after the timer ran, or before.
+        for quick in [false, true] {
+            with_desk(desk) { mut d => d = Desk { windows: [true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert send_key(context, 11, 48, OPTION, false)
+            if quick { assert !send_key(context, 12, 58, 0, false) }
+            // A click brings another app to the front, with its own list and focused window.
+            with_desk(desk) { mut d => d.front = 2; d.lines = ["New", "Old", "Older"]; d.current = true }
+            assert drive(mut state, desk)
+            if !quick {
+                assert state.switcher is .Some(session) && session.front == 2 && session.lines == ["New", "Old", "Older"]
+                assert !send_key(context, 12, 58, 0, false)
+                assert drive(mut state, desk)
+            }
+            // The next window after the focused one.
+            assert state.switcher.is_none() && outcome(desk) == (1, [78])
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// Counts the reads of the app in front and answers none, so nothing gets raised.
+priv layer SilentAx(desk: u64): Ax {
+    fn attribute(_element: Obj, _name: Obj, mut _raw: u64) -> i32 {
+        with_desk(desk) { mut d => d.reads += 1 }
+        AX_CANNOT_COMPLETE
+    }
+    fn window_id(_element: Obj, mut _result: u32) -> i32 { AX_CANNOT_COMPLETE }
+    fn timeout(_element: Obj, _seconds: f32) -> i32 { 0 }
+    fn clock() -> f64 { 100.0 }
+}
+
+test "switcher swipe: a new front app or a chosen app that quit stops the accept" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, Private, GestureInput, FakeSwitchHost(desk), SilentAx(desk) } {
+        // Nothing changes during the scan, another app comes to the front, or the chosen app quits.
+        for way in 0..3 {
+            with_desk(desk) { mut d => d = Desk { config: SwitchConfig { fingers: 3 }, windows: [true], current: true } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            open_swipe(context)
+            send_frame(context, 0.0, lifts(0.4), false)
+            // Any running app will do. An app object without a process counts as terminated.
+            let application = if way == 2 { Mac.autorelease(create(c"NSRunningApplication")) } else { Mac.at(Mac.running(workspace()), 0) }
+            assert Mac.terminated(application) == (way == 2) && !is_excluded(application)
+            assert run_commands(mut state, { mut s, command =>
+                fake_scan(mut s, desk, command)
+                let .Some(session) = std.mem.take(mut s.switcher) else { return }
+                session.choices[1].application = application
+                s.switcher = .Some(move session)
+                if way == 1 { with_desk(desk) { mut d => d.front = 2 } }
+            }, { mut s =>
+                assert s.switcher is .Some(session) && selected(session) == .Some(78)
+                accept_switch(mut s)
+            })
+            // Only an accept that goes on asks the front app for its focused window.
+            assert state.switcher.is_none() && state.jump.is_none()
+            assert (std.hot.with_box<Desk, u64>(desk) { d => d.reads } > 0) == (way == 0)
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
 test "switcher keys: a search without a match switches to nothing" {
     let desk = std.hot.box_new(Desk {})
     provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
@@ -1472,7 +1574,7 @@ priv extern service TouchChange {
 
 // Build the event that macOS sends for these fingers, without posting it.
 // Fingers on a display have the same layout and one more mark.
-priv fn gesture_event(touches: Vec<Touch>, displays: Vec<i64>, cancelled: bool) -> u64 needs { Mac, TouchFixture, TouchChange } {
+priv fn gesture_event(touches: Vec<Touch>, displays: Vec<i64>, mask: u32) -> u64 needs { Mac, TouchFixture, TouchChange } {
     let time: u64 = 1
     let hand = symbol(c"IOHIDEventCreateDigitizerEvent")
     let finger = symbol(c"IOHIDEventCreateDigitizerFingerEvent")
@@ -1480,7 +1582,7 @@ priv fn gesture_event(touches: Vec<Touch>, displays: Vec<i64>, cancelled: bool) 
     let serialize = symbol(c"IOHIDEventCreateData")
     let change = symbol(c"IOHIDEventSetIntegerValue")
     assert hand != 0 && finger != 0 && append != 0 && serialize != 0 && change != 0
-    let parent = TouchFixture.hand(hand, 0, time, 3, 0, 0, if cancelled { 128 } else { 4 }, 0, 0.4, 0.4, 0.0, 0.0, 0.0, true, true, 0)
+    let parent = TouchFixture.hand(hand, 0, time, 3, 0, 0, mask, 0, 0.4, 0.4, 0.0, 0.0, 0.0, true, true, 0)
     defer Mac.cf_release(parent.raw)
     for touch in touches {
         let c = touch.contact
@@ -1513,7 +1615,13 @@ priv fn gesture_event(touches: Vec<Touch>, displays: Vec<i64>, cancelled: bool) 
 
 priv fn deliver_touches(context: u64, touches: Vec<Touch>, displays: Vec<i64>, cancelled: bool)
     needs { Mac, GestureInput, TouchFixture, TouchChange, SwitchHost } {
-    let event = gesture_event(touches, displays, cancelled)
+    deliver_masked(context, touches, displays, if cancelled { 128 } else { 4 })
+}
+
+// The same with the mask of the whole frame.
+priv fn deliver_masked(context: u64, touches: Vec<Touch>, displays: Vec<i64>, mask: u32)
+    needs { Mac, GestureInput, TouchFixture, TouchChange, SwitchHost } {
+    let event = gesture_event(touches, displays, mask)
     defer Mac.cf_release(event)
     assert !std.hot.with_box_mut<SwitchKeys, bool>(context) { keys => handle_key(mut keys, 29, event) }
 }
@@ -1537,6 +1645,69 @@ test "switcher swipe: a trackpad event reaches the swipe finger by finger" {
             deliver_touches(context, touches, [], way == 2)
             let end: SwitchCommand = if way == 1 || way == 2 { .Cancel } else { .Accept }
             assert sent_commands(context) == (if way == 4 { [] } else { [.Swipe(1), end] })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// macOS sets several bits at once: 1 for in range, 2 for a change of touching, 4 for a move,
+// 128 for canceled and 512 for resting.
+test "switcher swipe: a mask with several bits means what each bit means" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 } })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let canceled: Vec<SwitchCommand> = [.Swipe(1), .Cancel]
+        let accepted: Vec<SwitchCommand> = [.Swipe(1), .Accept]
+        // The last frame of an open swipe: the frame's mask, the first finger's mask, whether
+        // that finger touches, and whether it accepts. The other two lift.
+        let ends: Vec<(u32, i64, bool, bool)> = [
+            (4, 2, false, true), (4, 3, false, true), (4, 6, false, true), (4, 7, false, true)
+            (5, 3, false, true), (7, 3, false, true)
+            (128, 3, false, false), (132, 3, false, false), (135, 3, false, false)
+            (4, 128, true, false), (4, 132, true, false), (4, 132, false, false), (4, 135, false, false)
+        ]
+        for (frame, mask, touching, accepts) in ends {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            let touches = lifts(0.4)
+            touches[0].mask = mask
+            touches[0].touching = touching
+            deliver_masked(context, touches, [], frame)
+            let commands = sent_commands(context)
+            if commands != (if accepts { accepted } else { canceled }) { dbg((frame, mask, touching, commands.clone())) }
+            assert commands == (if accepts { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // All three go with the same mask. Without bit 2 none of them reports a lift.
+        for mask in [3i64, 1, 5] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            let touches = lifts(0.4)
+            for i in 0..3 { touches[i].mask = mask }
+            deliver_touches(context, touches, [], false)
+            assert sent_commands(context) == (if mask == 3 { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // A frame that lists no fingers. Those from before still have to lift.
+        for frame in [4u32, 5, 128, 132] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            deliver_masked(context, [], [], frame)
+            deliver_touches(context, lifts(0.4), [], false)
+            assert sent_commands(context) == (if frame < 128 { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // A fourth finger that rests beside the swipe, or that is one too many.
+        for mask in [512i64, 516, 517, 4, 5] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] {
+                let touches = hand(x)
+                touches.push(touch_of(4, .Resting, x))
+                touches[3].mask = mask
+                deliver_touches(context, touches, [], false)
+            }
+            deliver_touches(context, lifts(0.4), [], false)
+            assert sent_commands(context) == (if mask >= 512 { accepted } else { [] })
             std.hot.box_drop<SwitchKeys>(context)
         }
     } }
