@@ -98,7 +98,7 @@ jobs:
           defaults write -g AppleWindowTabbingMode always
           defaults write com.apple.dock minimize-to-application -bool true
           tests/restart-dock.sh minimize-to-application=1
-          [[ $(defaults read -g AppleWindowTabbingMode) == always ]] ||
+          { tabs=$(defaults read -g AppleWindowTabbingMode) && [[ $tabs == always ]]; } ||
             { echo "::error::Dock setup: tabs are not preferred"; exit 1; }
           make test-windows 2>&1 | tee preferences.log
 

@@ -38,19 +38,27 @@ defaults() {
     case $verb in
     write)
         case $1 in
-        -array-add) return 0 ;;
+        -array-add)
+            # Only the folder of this run may be added, as a tile the Dock keeps.
+            [[ $domain.$key == com.apple.dock.persistent-others && $2 == *"directory-tile"*"/state/folder/<"* ]] ||
+                return 64
+            : >"$STATE/tile"
+            return 0 ;;
         -bool) if [[ $2 == true ]]; then value=1; else value=0; fi ;;
         -float) value=$2 ;;
         *) value=$1 ;;
         esac
         echo "$value" >"$STATE/$domain.$key" ;;
-    read) [[ ! -e $STATE/$domain.$key ]] || echo "$(<"$STATE/$domain.$key")" ;;
+    read)
+        [[ ! -e $STATE/$domain.$key ]] || echo "$(<"$STATE/$domain.$key")"
+        [[ $key != "$UNREADABLE" ]] ;;
     *) return 64 ;;
     esac
 }
 # WRITEBACK names settings the old Dock saves over while quitting.
 # STUCK lists the restarts (1, 2, ... or "all") after which the old Dock stays.
-# KILL is what killall returns.
+# KILL is what killall returns. LATE is how often the old Dock is still seen after that.
+# UNREADABLE names a setting whose read prints its value and fails.
 killall() {
     [[ $1 == Dock ]] || return 64
     local count=$(($(<"$STATE/kills") + 1)) key
@@ -63,10 +71,19 @@ killall() {
 }
 # PIDS replaces the answer, and LOST is what the first question returns without one.
 pgrep() {
+    [[ $* == "-x Dock" ]] || return 64
+    if (( $(<"$STATE/kills") && $(<"$STATE/late") )); then
+        echo $(($(<"$STATE/late") - 1)) >"$STATE/late"
+        echo 100
+        return
+    fi
     if [[ -n $LOST && ! -e $STATE/asked ]]; then : >"$STATE/asked"; return "$LOST"; fi
     printf '%b\n' "${PIDS:-$(<"$STATE/pid")}"
 }
-osascript() { return "$SCRIPT"; }
+osascript() {
+    [[ $# == 2 && $1 == -e && $2 == 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' ]] || return 64
+    return "$SCRIPT"
+}
 sleep() { [[ $1 != "$BROKEN_SLEEP" ]]; }
 screencapture() { return 0; }
 python3() { echo "$*" >>"$STATE/contracts"; return "$CONTRACT"; }
@@ -110,15 +127,16 @@ TOOLS = ("bash", "cat", "env", "mkdir", "tee")
 
 def checked(name, script):
     """Refuse to run a script that could reach a program by another way than its plain name."""
-    found = re.search(r"""(?<![\w.$}/:-])/(usr|bin|sbin|opt|System|Applications|Library)\b|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
+    # The one path in the steps is where they create their folder.
+    found = re.search(r"""(?<![\w.$}/:<-])/(?!tmp/siphon-stack\.X|dev/null\b)\w|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
                       re.sub(r"\A#!/bin/bash\n", "", script))
     if found:
         raise AssertionError(f"{name}: this test does not run a script with {found[0]!r}")
     return script
 
 
-def step_script(workflow, name):
-    """The `run: |` block of the one step called `name`, as GitHub would hand it to the shell."""
+def step_block(workflow, name):
+    """The lines of the one step called `name`."""
     lines = (WORKFLOWS / workflow).read_text().splitlines()
     starts = [i for i, line in enumerate(lines) if re.match(r" {6}- ", line)]
     blocks = [lines[a:b] for a, b in zip(starts, starts[1:] + [len(lines)])]
@@ -127,11 +145,24 @@ def step_script(workflow, name):
     if len(found) != 1:
         raise AssertionError(f"{workflow}: expected one step named {name!r}, found {len(found)}. "
                              "If the step was renamed, update this test.")
-    for i, line in enumerate(found[0]):
+    return found[0]
+
+
+def step_env(workflow, name, **matrix):
+    """The step's own `env:` mapping, with the matrix filled in."""
+    found = re.search(r"^        env:\n((?:          .*\n)+)", "\n".join(step_block(workflow, name)) + "\n", re.M)
+    pairs = [line.strip().split(": ", 1) for line in found[1].splitlines()] if found else []
+    return {key: re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda value: matrix[value[1]], text) for key, text in pairs}
+
+
+def step_script(workflow, name):
+    """The `run: |` block of the one step called `name`, as GitHub would hand it to the shell."""
+    block = step_block(workflow, name)
+    for i, line in enumerate(block):
         key = re.match(r"( {6}(?:- | {2}))run: \|\s*$", line)
         if key:
             body = []
-            for text in found[0][i + 1:]:
+            for text in block[i + 1:]:
                 if text.strip() and len(text) - len(text.lstrip()) <= len(key[1]):
                     break
                 body.append(text)
@@ -153,8 +184,8 @@ class Steps(unittest.TestCase):
             for tool in TOOLS:
                 (tools / tool).symlink_to(shutil.which(tool, path="/bin:/usr/bin"))
             restart = scripts / "restart-dock.sh"
-            restart.write_text(checked(restart.name, (WORKFLOWS.parents[1] / "tests/restart-dock.sh").read_text()))
-            restart.chmod(0o755)
+            shutil.copy(WORKFLOWS.parents[1] / "tests/restart-dock.sh", restart)  # With its mode.
+            checked(restart.name, restart.read_text())
             for key, value in {"com.apple.dock.orientation": "bottom", "com.apple.dock.autohide": "0",
                                "com.apple.dock.magnification": "0", "com.apple.dock.minimize-to-application": "0",
                                "com.apple.dock.largesize": "64", "-g.AppleWindowTabbingMode": "manual"}.items():
@@ -162,26 +193,28 @@ class Steps(unittest.TestCase):
                 (state / f"loaded.{key}").write_text(value + "\n")
             (state / "kills").write_text("0\n")
             (state / "pid").write_text("100\n")
+            (state / "late").write_text(env.pop("LATE", "0") + "\n")
             (root / "fakes.sh").write_text(FAKES)
             (root / "step.sh").write_text(checked(name, script))
             output = root / "output"
             output.touch()
             environment = {"PATH": str(tools), "HOME": folder, "STATE": str(state), "BASH_ENV": str(root / "fakes.sh"),
                            "GITHUB_OUTPUT": str(output), "WRITEBACK": "", "STUCK": "", "KILL": "0", "PIDS": "",
-                           "LOST": "", "SCRIPT": "0", "BROKEN_SLEEP": "", "CONTRACT": "0", "MAKE": "0", **env}
+                           "LOST": "", "SCRIPT": "0", "BROKEN_SLEEP": "", "UNREADABLE": "", "CONTRACT": "0", "MAKE": "0", **env}
             # What GitHub runs for `shell: bash`.
             done = sp.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "step.sh"], cwd=root,
                           env=environment, capture_output=True, text=True, timeout=30)
             done.runs, done.contracts = ([line.split() for line in (state / file).read_text().splitlines()]
                                          if (state / file).exists() else [] for file in ("runs", "contracts"))
             done.outputs = output.read_text().splitlines()
+            done.tile = (state / "tile").exists()
             return done
 
     def tabs(self, **env):
         return self.run_step("graphical.yml", TABS, **env)
 
     def matrix(self, edge="left", **env):
-        return self.run_step("graphical.yml", MATRIX, CHECK="dock-" + edge, **env)
+        return self.run_step("graphical.yml", MATRIX, **step_env("graphical.yml", MATRIX, check="dock-" + edge), **env)
 
     def assert_tabs_rejected(self, done, reason):
         self.assertNotEqual(done.returncode, 0, done.stderr)
@@ -208,6 +241,15 @@ class Steps(unittest.TestCase):
                                   "expected minimize-to-application=1, found 0")
         self.assert_tabs_rejected(self.tabs(WRITEBACK="-g.AppleWindowTabbingMode"), "tabs are not preferred")
 
+    def test_a_setting_that_cannot_be_read_is_rejected(self):
+        self.assert_tabs_rejected(self.tabs(UNREADABLE="AppleWindowTabbingMode"), "tabs are not preferred")
+        self.assert_tabs_rejected(self.tabs(UNREADABLE="minimize-to-application"),
+                                  "expected minimize-to-application=1, found nothing")
+
+    def test_a_slow_restart_is_waited_for(self):
+        self.assertEqual(self.tabs(LATE="39").returncode, 0)
+        self.assert_tabs_rejected(self.tabs(LATE="40"), "the Dock did not restart")
+
     def test_an_unproven_restart_is_rejected(self):
         cases = [({"STUCK": "all"}, "the Dock did not restart"),
                  ({"SCRIPT": "1"}, "the Dock did not restart"),
@@ -228,7 +270,9 @@ class Steps(unittest.TestCase):
     def test_matrix_passes_when_the_dock_restarts(self):
         for edge in ("bottom", "left", "right"):
             with self.subTest(edge):
-                self.assert_matrix(self.matrix(edge), edge, CONFIGURATIONS, 0)
+                done = self.matrix(edge)
+                self.assert_matrix(done, edge, CONFIGURATIONS, 0)
+                self.assertTrue(done.tile)
 
     def test_one_bad_configuration_does_not_stop_the_others(self):
         done = self.matrix(STUCK="2")
@@ -258,6 +302,12 @@ class Steps(unittest.TestCase):
         # Without this shell a failing `make ... | tee` passes.
         self.assertIn("    defaults:\n      run:\n", text)
         self.assertIn("\n        shell: bash\n    steps:\n", text)
+        self.assertEqual(text.count("shell:"), 1)
+        # No other step may change what the tested ones set up.
+        blocks = re.split(r"(?m)^(?=      - )", text)
+        self.assertEqual([next((n for n in (TABS, "Test with Stage Manager", MATRIX) if f"name: {n}\n" in block), block)
+                          for block in blocks if re.search(r"\bdefaults [a-z]|killall|restart-dock", block)],
+                         [TABS, "Test with Stage Manager", MATRIX])
         self.assertNotRegex(text, r"continue-on-error|if: false|make .*\|\| *true|contract\.py .*\|\| *true")
         self.assertNotRegex(text, r"(?m)^    if:")
         for name, condition, commands in STEPS:
@@ -270,7 +320,8 @@ class Steps(unittest.TestCase):
 
     def test_a_script_cannot_reach_a_real_program(self):
         for line in ("/usr/bin/defaults read x", "x=$(/usr/bin/pgrep Dock)", "PATH=/usr/bin killall Dock",
-                     "command killall Dock", 'open "/Applications/Notes.app"', "sudo killall Dock"):
+                     "command killall Dock", 'open "/Applications/Notes.app"', "sudo killall Dock",
+                     "/private/tmp/tool", "x=$(/tmp/tool)"):
             with self.subTest(line), self.assertRaises(AssertionError):
                 checked("step", line + "\n")
 

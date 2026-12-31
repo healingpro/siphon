@@ -53,7 +53,7 @@ def cic_expand(value, context):
 
 def cic_run(sha, number=1, event="push", branch="main", conclusion="success",
             status="completed"):
-    return {"id": number, "head_sha": sha, "event": event, "head_branch": branch, "conclusion": conclusion,
+    return {"run_number": number, "head_sha": sha, "event": event, "head_branch": branch, "conclusion": conclusion,
             "status": status}
 
 
@@ -114,7 +114,7 @@ class CicChanges(unittest.TestCase):
         output.touch()
         environment = dict(self.git_env, PATH=f"{state / 'bin'}:/usr/bin:/bin", CIC_STATE=str(state),
                            GITHUB_OUTPUT=str(output), GITHUB_API_URL="https://api.invalid",
-                           GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID=str(CIC_SELF))
+                           GITHUB_REPOSITORY="o/r", GITHUB_RUN_NUMBER=str(CIC_SELF))
         environment.update({key: cic_expand(value, context) for key, value in env.items()})
         done = sp.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                       cwd=self.repo, env=environment, capture_output=True, text=True, timeout=10)
@@ -149,7 +149,7 @@ class CicChanges(unittest.TestCase):
     def test_4_bad_answers_build(self):
         run = cic_run(self.good)
         passing = json.dumps({"workflow_runs": [run]})
-        nameless = {key: value for key, value in run.items() if key != "id"}
+        nameless = {key: value for key, value in run.items() if key != "run_number"}
         answers = {"no answer": ("", 28), "partial answer": (passing, 28),
                    "HTTP error": ('{"message":"Not Found"}', 22), "empty": ("", 0),
                    "not JSON": ("<html>", 0), "truncated": (passing[:-3], 0),
@@ -159,8 +159,12 @@ class CicChanges(unittest.TestCase):
                    "a second line in the commit id": (json.dumps({"workflow_runs": [cic_run(self.good + "\nx")]}), 0),
                    "a line before the commit id": (json.dumps({"workflow_runs": [cic_run("x\n" + self.good)]}), 0),
                    "a line end in the commit id": (json.dumps({"workflow_runs": [cic_run(self.good + "\n")]}), 0),
-                   "no run id": (json.dumps({"workflow_runs": [nameless]}), 0),
+                   "no run number": (json.dumps({"workflow_runs": [nameless]}), 0),
                    "one bad run after a good one": (json.dumps({"workflow_runs": [run, cic_run(None, 2)]}), 0),
+                   **{f"run number {number}": (json.dumps({"workflow_runs": [cic_run(self.good, number)]}), 0)
+                      for number in (0, -1, 1.5, "1", True)},
+                   "one run number twice": (json.dumps({"workflow_runs": [run, cic_run(self.side_same)]}), 0),
+                   "a lost byte": (passing.replace("success", "succ\0ess"), 0),
                    "runs by name": (json.dumps({"workflow_runs": {"CI": run}}), 0),
                    "two answers": (passing + passing, 0),
                    "still running": (json.dumps({"workflow_runs": [cic_run(self.good, status="in_progress")]}), 0)}
@@ -173,6 +177,11 @@ class CicChanges(unittest.TestCase):
         self.assertFalse(self.cic_skips(self.bad_docs, runs, before=self.bad))
         runs[0]["conclusion"] = "cancelled"
         self.assertFalse(self.cic_skips(self.bad_docs, runs, before=self.bad))
+
+    def test_5_the_newest_passing_run_counts_in_any_order(self):
+        for runs in ([cic_run(self.good, 7), cic_run(self.side_other, 30)], [cic_run(self.side_other, 30), cic_run(self.good, 7)]):
+            self.assertFalse(self.cic_skips(self.good_docs, runs))
+            self.assertTrue(self.cic_skips(self.good_docs, [{**run, "run_number": 40 - run["run_number"]} for run in runs]))
 
     def test_6_docs_push_after_passing_code_push_skips(self):
         for event in ("push", "workflow_dispatch"):
@@ -210,8 +219,27 @@ class CicChanges(unittest.TestCase):
     def test_the_jobs_use_the_answer(self):
         text = CIC_WORKFLOW.read_text()
         self.assertIn("\n          fetch-depth: 0\n", cic_job(text, "changes"))
+        self.assertIn("    outputs:\n      docs_only: ${{ steps.diff.outputs.docs_only }}\n", cic_job(text, "changes"))
+        self.assertIn(f"      - id: diff\n        name: {CIC_STEP}\n", cic_job(text, "changes"))
         self.assertIn("    needs: changes\n    if: needs.changes.outputs.docs_only != 'true'\n", cic_job(text, "build"))
         self.assertIn("    needs: [changes, build]\n    if: always()\n", cic_job(text, "verify"))
+
+    def test_verify_passes_only_for_proven_builds(self):
+        job = cic_job(CIC_WORKFLOW.read_text(), "verify")
+        script = textwrap.dedent(job.split("      - run: |\n", 1)[1])
+        self.assertNotIn("- ", job.split("      - run: |\n", 1)[1])
+        results = ("success", "failure", "cancelled", "skipped")
+        for changes in results:
+            for build in results:
+                for docs in ("true", "", "false"):
+                    context = {"needs.changes.result": changes, "needs.build.result": build,
+                               "needs.changes.outputs.docs_only": docs}
+                    text = re.sub(r"\$\{\{ (.*?) \}\}", lambda found: context[found[1]], script)
+                    # What GitHub runs for a step without `shell:`.
+                    done = sp.run(["bash", "-e", "-c", text], env={"PATH": "/usr/bin:/bin"}, timeout=10)
+                    with self.subTest(changes=changes, build=build, docs=docs):
+                        self.assertEqual(done.returncode == 0, changes == "success" and
+                                         build == ("skipped" if docs == "true" else "success"))
 
     def test_only_this_job_may_read_actions(self):
         text = CIC_WORKFLOW.read_text()

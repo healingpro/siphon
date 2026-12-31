@@ -141,17 +141,21 @@ jobs:
                 exit 0
               fi
               url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100"
-              if ! runs=$(curl --fail --silent --show-error --max-time 30 \
-                    -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$url") ||
-                 ! passed=$(jq -rs --argjson self "$GITHUB_RUN_ID" '
-                    if length == 1 and (.[0].workflow_runs | type) == "array" then .[0].workflow_runs[]
+              # jq has to see the answer itself, because a shell variable loses some bytes.
+              if ! passed=$(curl --fail --silent --show-error --max-time 30 \
+                    -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$url" |
+                  jq -rs --argjson self "$GITHUB_RUN_NUMBER" '
+                    if length == 1 and (.[0].workflow_runs | type) == "array" then .[0].workflow_runs
                     else error("unexpected answer") end
-                    | if (.id | type) == "number" and (.head_sha | type) == "string"
-                        and (.head_sha | test("\\A[0-9a-f]{40}\\z")) then . else error("unexpected run") end
+                    | if all(.[]; (.run_number | type) == "number" and .run_number >= 1
+                          and .run_number == (.run_number | floor)
+                          and (.head_sha | type) == "string" and (.head_sha | test("\\A[0-9a-f]{40}\\z")))
+                        and (map(.run_number) | length == (unique | length)) then . else error("unexpected run") end
+                    | sort_by(-.run_number)[]
                     | select(.head_branch == "main" and .status == "completed" and .conclusion == "success"
                         and (.event == "push" or .event == "workflow_dispatch")
-                        and .id < $self)
-                    | .head_sha' <<<"$runs"); then
+                        and .run_number < $self)
+                    | .head_sha'); then
                 echo "Cannot list passing CI runs. Running both builds."
                 exit 0
               fi

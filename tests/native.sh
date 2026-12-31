@@ -15,8 +15,8 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$@" 2>&1 |
             history[n++ % 24] = $0
             next
         }
-        # Blood leaves out "ok" when a test failed or was refused.
-        /^(ok )?listed=[0-9]+ picked=/ { summaries++; verdict = $0 }
+        # Blood leaves out "ok" when a test failed or was refused. Count a damaged summary too.
+        /^[ \t]*(ok[ \t]+)?listed=/ { summaries++; verdict = $0 }
         /^[ \t]*skip cases=/ { skips++ }
         { print; fflush() }
         END {
