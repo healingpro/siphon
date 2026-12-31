@@ -1,0 +1,658 @@
+namespace siphon
+
+// These run siphon's own jump to a window on another Space against a scripted
+// Mac: a virtual clock, front process, window location and Accessibility answers.
+// Requests are recorded, never sent, and nothing sleeps.
+
+// macOS never assigns PIDs this high.
+priv const HOME: i32 = 1001032
+priv const TARGET: i32 = 1005226
+priv const OTHER: i32 = 1000352
+// Adding 2.5 to this is exact, as the deadline cases need.
+priv const JUMP_START: f64 = 12.5
+priv const JUMP_ENDS: f64 = 15.0
+priv const AWAY: Option<Spot> = .Some(Spot { place: .Desktop(2), here: false })
+priv const HERE: Option<Spot> = .Some(Spot { place: .Desktop(2), here: true })
+
+@derive(Copy)
+priv enum Change { Front(i32), Focus(u32), Found(Option<Spot>), Press, Quit }
+
+// Happens right after the given call has been answered for the `nth` time.
+priv struct Later { call: str, nth: u64, change: Change }
+
+priv struct FakeMac {
+    clock: f64 = JUMP_START
+    front: i32 = HOME
+    buttons: u64 = 0
+    quit: bool = false
+    hidden: bool = false
+    focused: u32 = 48
+    found: Option<Spot> = AWAY
+    accepts: bool = true // Whether macOS accepts a request to change the key window.
+    raises: bool = true // Whether the app answers a raise in time.
+    hangs: str = "" // The read the app never answers.
+    cost: f64 = 0.0 // Seconds each Accessibility read takes.
+    later: Vec<Later> = []
+    calls: Vec<str> = [] // Everything asked in the current tick.
+    requests: Vec<str> = []
+    raise_until: f64 = 0.0
+    limit: f64 = -1.0
+    limited: Vec<u32> = []
+    problem: str = ""
+}
+
+priv fn change_mac(mut m: FakeMac, change: Change) {
+    match change {
+        .Front(pid) => { m.front = pid }
+        .Focus(id) => { m.focused = id }
+        .Found(spot) => { m.found = spot }
+        .Press => { m.buttons = 1 }
+        .Quit => { m.quit = true }
+    }
+}
+
+priv fn set(token: u64, change: Change) {
+    std.hot.with_box_mut<FakeMac, ()>(token) { m => change_mac(mut m, change) }
+}
+
+priv fn after_call(token: u64, call: str, nth: u64, change: Change) {
+    std.hot.with_box_mut<FakeMac, ()>(token) { m => m.later.push(Later { call: call.clone(), nth, change }) }
+}
+
+priv fn called(mut m: FakeMac, call: str) {
+    m.calls.push(call.clone())
+    for i in 0..m.later.len() {
+        if m.later[i].call != call || m.later[i].nth == 0 { continue }
+        m.later[i].nth -= 1
+        if m.later[i].nth == 0 { change_mac(mut m, m.later[i].change) }
+    }
+}
+
+priv fn asked(token: u64, request: str) {
+    std.hot.with_box_mut<FakeMac, ()>(token) { m =>
+        m.requests.push(request.clone())
+        called(mut m, request)
+    }
+}
+
+priv fn jump_window(id: u32) -> Obj needs { Mac } { Mac.later(Mac.ax_app(1100000 + id.to_i32())) }
+
+// 0 stands for the app itself.
+priv fn jump_element(element: Obj) -> u32 needs { Mac } {
+    for id in [48u32, 49, 50] {
+        if Mac.equal(element, jump_window(id)) { return id }
+    }
+    assert Mac.equal(element, Mac.later(Mac.ax_app(TARGET)))
+    0
+}
+
+// Charge the time a read takes. False means that the app didn't answer in time.
+priv fn answered(mut m: FakeMac, name: str) -> bool {
+    if m.limit < 0.0 && m.problem.is_empty() { m.problem = "$name has no timeout" }
+    let waits = m.hangs == name
+    m.clock += if waits { m.limit } else { m.cost }
+    m.limit = -1.0
+    called(mut m, name)
+    !waits
+}
+
+priv layer JumpAx(token: u64): Ax needs { Mac } {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 {
+        let read = string_value(name)
+        let id = jump_element(element)
+        let hidden = std.hot.with_box<FakeMac, bool>(token) { m => m.hidden }
+        let focused = std.hot.with_box<FakeMac, u32>(token) { m => m.focused }
+        if !(std.hot.with_box_mut<FakeMac, bool>(token) { m => answered(mut m, read) }) { return AX_CANNOT_COMPLETE }
+        if id == 0 && read == "AXHidden" { raw = Mac.retain(flag(hidden)).raw }
+        else if id == 0 && read == "AXFocusedWindow" && focused != 0 { raw = Mac.retain(jump_window(focused)).raw }
+        else if id != 0 && read == "AXRole" { raw = Mac.retain(ns("AXWindow")).raw }
+        else { return -25212 }
+        0
+    }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        let id = jump_element(element)
+        if !(std.hot.with_box_mut<FakeMac, bool>(token) { m => answered(mut m, "id") }) { return AX_CANNOT_COMPLETE }
+        result = id
+        0
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 {
+        let id = jump_element(element)
+        std.hot.with_box_mut<FakeMac, ()>(token) { m =>
+            if seconds != 0.0 {
+                m.limit = seconds.to_f64()
+                if id != 0 && !m.limited.contains(id) { m.limited.push(id) }
+            } else { m.limited = m.limited.filter { left => left != id } }
+        }
+        0
+    }
+    fn clock() -> f64 { std.hot.with_box<FakeMac, f64>(token) { m => m.clock } }
+}
+
+priv extern service JumpApp {
+    @c_symbol("siphon_test_jump_app") fn handler() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+}
+
+// Stands in for the target's NSRunningApplication.
+@c_fn("siphon_test_jump_app")
+pub fn jump_app(app: Obj, selector: u64) -> u64 {
+    provide { Mac } {
+        let .Some(owner) = Mac.associated(app, Mac.sel(c"siphonState")) else { return 0 }
+        let token = Mac.unsigned(owner)
+        if selector == Mac.sel(c"processIdentifier") { return TARGET.to_u64() }
+        if selector == Mac.sel(c"isTerminated") {
+            return if (std.hot.with_box<FakeMac, bool>(token) { m => m.quit }) { 1 } else { 0 }
+        }
+        asked(token, if selector == Mac.sel(c"unhide") { "unhide" } else { "activate" })
+        1
+    }
+}
+
+priv fn jump_target(token: u64) -> Obj needs { Mac, JumpApp } {
+    if Mac.optional_class(c"SiphonTestJumpApp").is_none() {
+        let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonTestJumpApp", 0)
+        assert Mac.method(cls, Mac.sel(c"processIdentifier"), JumpApp.handler().raw(), c"i@:")
+        assert Mac.method(cls, Mac.sel(c"isTerminated"), JumpApp.handler().raw(), c"B@:")
+        assert Mac.method(cls, Mac.sel(c"unhide"), JumpApp.handler().raw(), c"B@:")
+        assert Mac.method(cls, Mac.sel(c"activateWithOptions:"), JumpApp.handler().raw(), c"B@:Q")
+        Mac.register(cls)
+    }
+    let app = Mac.autorelease(create(c"SiphonTestJumpApp"))
+    Mac.associate(app, Mac.sel(c"siphonState"), number(token), 1)
+    app
+}
+
+priv fn front_now(token: u64) -> i32 {
+    std.hot.with_box_mut<FakeMac, i32>(token) { m =>
+        let front = m.front
+        called(mut m, "front")
+        front
+    }
+}
+
+priv fn clock_now(token: u64) -> f64 { std.hot.with_box<FakeMac, f64>(token) { m => m.clock } }
+
+// The result before a jump differs from the one the test expects, so it must be written.
+priv fn jump_to(token: u64, id: u32, before: JumpEnd) -> App needs { Mac, JumpApp } {
+    let none = Obj { raw: 0 }
+    let state = App {
+        delegate: none, menu: Menu { status: none, access: none, record: none }, system: none
+        folders: none, players: none, tv: none, worker: none, style: Appearance {}, cache: none, captures: none
+    }
+    start_jump_with(mut state, jump_target(token), id, { => clock_now(token) }, { => front_now(token) })
+    state.jump_end = before
+    assert made(token) == ["unhide"]
+    state
+}
+
+priv fn made(token: u64) -> Vec<str> {
+    std.hot.with_box_mut<FakeMac, Vec<str>>(token) { m => std.mem.take(mut m.requests) }
+}
+
+priv fn calls(token: u64) -> Vec<str> { std.hot.with_box<FakeMac, Vec<str>>(token) { m => m.calls.clone() } }
+
+// Run one tick at `time` and return the requests siphon made, in order.
+priv fn step(mut state: App, token: u64, time: f64) -> Vec<str> needs { Mac, Ax } {
+    std.hot.with_box_mut<FakeMac, ()>(token) { m =>
+        m.clock = time
+        m.calls.clear()
+    }
+    let pool = Mac.pool()
+    continue_jump_with(mut state, { => clock_now(token) }, { => front_now(token) },
+        { => std.hot.with_box_mut<FakeMac, u64>(token) { m =>
+            let buttons = m.buttons
+            called(mut m, "buttons")
+            buttons
+        } },
+        { id => std.hot.with_box_mut<FakeMac, Option<Spot>>(token) { m =>
+            let found = m.found
+            called(mut m, "find $id")
+            found
+        } },
+        { pid, id, gain =>
+            assert pid == TARGET
+            asked(token, if gain { "gain $id" } else { "resign $id" })
+        },
+        { pid, id =>
+            assert pid == TARGET
+            asked(token, "request $id")
+            std.hot.with_box<FakeMac, bool>(token) { m => m.accepts }
+        },
+        { application, window, dragging, deadline =>
+            assert Mac.pid(application) == TARGET
+            asked(token, "raise ${jump_element(window)}${if dragging { " for drag" } else { "" }}")
+            std.hot.with_box_mut<FakeMac, bool>(token) { m =>
+                m.raise_until = deadline
+                if !m.raises { m.clock = deadline }
+                m.raises
+            }
+        })
+    Mac.drain(pool)
+    std.hot.with_box<FakeMac, ()>(token) { m =>
+        assert m.problem == ""
+        assert m.limited.is_empty()
+    }
+    made(token)
+}
+
+priv fn result(state: App) -> Option<JumpEnd> { if state.jump.is_none() { .Some(state.jump_end) } else { .None } }
+priv fn jump_step(state: App) -> Option<Step> { if state.jump is .Some(jump) { .Some(jump.step) } else { .None } }
+priv fn paused_until(state: App) -> f64 { if state.jump is .Some(jump) { jump.pause } else { -1.0 } }
+priv fn about(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+// The target is in front with its window focused on this Space, and was raised at `time`.
+priv fn raised(token: u64, time: f64, before: JumpEnd) -> App needs { Mac, Ax, JumpApp } {
+    let state = jump_to(token, 49, before)
+    set(token, .Front(TARGET))
+    set(token, .Focus(49))
+    set(token, .Found(HERE))
+    assert step(mut state, token, time) == ["raise 49"]
+    assert jump_step(state) == .Some(.Raise)
+    state
+}
+
+test "focus jump: a background app on another Space is asked once, raised and confirmed" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        let token = std.hot.box_new(FakeMac {})
+        provide { JumpAx(token) } {
+            let state = jump_to(token, 49, .Expired)
+            // It isn't in front, so none of its windows has to resign.
+            assert step(mut state, token, 12.5) == ["request 49"]
+            assert calls(token) == ["front", "buttons", "find 49", "AXHidden", "AXFocusedWindow", "AXRole", "id",
+                                    "front", "buttons", "front", "request 49"]
+            // Focused before its Space is shown. Raising doesn't wait for the 0.6 second retry.
+            set(token, .Front(TARGET))
+            set(token, .Focus(49))
+            assert step(mut state, token, 12.55) == ["raise 49"]
+            assert std.hot.with_box<FakeMac, bool>(token) { m => about(m.raise_until, 12.7) }
+            assert step(mut state, token, 13.0).is_empty()
+            // The Space never appeared, so it is raised again.
+            assert step(mut state, token, 13.2) == ["raise 49"]
+            set(token, .Found(HERE))
+            assert step(mut state, token, 13.5).is_empty()
+            assert step(mut state, token, 13.899).is_empty() && result(state).is_none()
+            // Exactly 0.4 seconds is enough.
+            let settled = if state.jump is .Some(jump) { jump.settled } else { 0.0 }
+            assert about(settled, 13.9)
+            assert step(mut state, token, settled).is_empty() && result(state) == .Some(.Arrived)
+            assert step(mut state, token, 14.0).is_empty() && calls(token).is_empty()
+        }
+        std.hot.box_drop<FakeMac>(token)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: a focused target is only raised" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        let token = std.hot.box_new(FakeMac { focused: 49, found: HERE })
+        provide { JumpAx(token) } {
+            let state = jump_to(token, 49, .Expired)
+            assert step(mut state, token, 12.5) == ["raise 49"]
+            // The app isn't in front yet, so siphon raises the window again.
+            assert step(mut state, token, 12.55) == ["raise 49"]
+            set(token, .Front(TARGET))
+            assert step(mut state, token, 12.949).is_empty() && result(state).is_none()
+            assert step(mut state, token, 12.951).is_empty() && result(state) == .Some(.Arrived)
+        }
+        std.hot.box_drop<FakeMac>(token)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: an active app hands the key over in one tick, also with stale focus" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        // In front from the start, with another key window or none.
+        for focused in [48u32, 0] {
+            let wanted: Vec<str> = if focused == 0 { [] } else { ["resign 48"] }
+            for rest in ["gain 49", "request 49"] { wanted.push(rest.clone()) }
+            let token = std.hot.box_new(FakeMac { front: TARGET, focused })
+            provide { JumpAx(token) } {
+                let state = jump_to(token, 49, .Expired)
+                assert step(mut state, token, 12.5) == wanted
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // Activated, but still reporting its old window until the next request.
+        let token = std.hot.box_new(FakeMac {})
+        provide { JumpAx(token) } {
+            let state = jump_to(token, 49, .Expired)
+            assert step(mut state, token, 12.5) == ["request 49"]
+            set(token, .Front(TARGET))
+            assert step(mut state, token, 13.099).is_empty()
+            assert step(mut state, token, 13.101) == ["resign 48", "gain 49", "request 49"]
+            assert step(mut state, token, 13.7).is_empty()
+            set(token, .Focus(49))
+            set(token, .Found(HERE))
+            assert step(mut state, token, 13.7005) == ["raise 49"]
+            assert step(mut state, token, 13.75).is_empty()
+            assert step(mut state, token, 14.151).is_empty() && result(state) == .Some(.Arrived)
+        }
+        std.hot.box_drop<FakeMac>(token)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: focus that changes between two calls" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        // Another app comes forward while siphon reads the target. Nothing is sent.
+        let read = std.hot.box_new(FakeMac {})
+        provide { JumpAx(read) } {
+            let state = jump_to(read, 49, .Expired)
+            after_call(read, "id", 1, .Front(OTHER))
+            assert step(mut state, read, 12.5).is_empty() && result(state) == .Some(.MovedOn)
+        }
+        std.hot.box_drop<FakeMac>(read)
+        // It comes forward after the last check. siphon asks for the target once,
+        // without telling a background app's window to resign, then stops.
+        let checked = std.hot.box_new(FakeMac { front: TARGET })
+        provide { JumpAx(checked) } {
+            let state = jump_to(checked, 49, .Expired)
+            after_call(checked, "front", 2, .Front(OTHER))
+            assert step(mut state, checked, 12.5) == ["request 49"] && result(state).is_none()
+            assert step(mut state, checked, 12.55).is_empty() && result(state) == .Some(.MovedOn)
+        }
+        std.hot.box_drop<FakeMac>(checked)
+        // It comes forward between resign and gain. The rest of the transfer still goes out.
+        let sent = std.hot.box_new(FakeMac { front: TARGET })
+        provide { JumpAx(sent) } {
+            let state = jump_to(sent, 49, .Expired)
+            after_call(sent, "resign 48", 1, .Front(OTHER))
+            assert step(mut state, sent, 12.5) == ["resign 48", "gain 49", "request 49"]
+            assert step(mut state, sent, 12.55).is_empty() && result(state) == .Some(.MovedOn)
+        }
+        std.hot.box_drop<FakeMac>(sent)
+        // The target gains focus just after its old window was read, so the
+        // transfer is redundant. The next tick sees it without waiting to retry.
+        let gained = std.hot.box_new(FakeMac { front: TARGET })
+        provide { JumpAx(gained) } {
+            let state = jump_to(gained, 49, .Expired)
+            after_call(gained, "AXFocusedWindow", 1, .Focus(49))
+            assert step(mut state, gained, 12.5) == ["resign 48", "gain 49", "request 49"]
+            assert step(mut state, gained, 12.55) == ["raise 49"]
+        }
+        std.hot.box_drop<FakeMac>(gained)
+        // The target loses focus after the raise. siphon starts the transfer over at the retry.
+        let lost = std.hot.box_new(FakeMac {})
+        provide { JumpAx(lost) } {
+            let state = raised(lost, 12.5, .Expired)
+            set(lost, .Focus(48))
+            assert step(mut state, lost, 13.099).is_empty()
+            assert step(mut state, lost, 13.101) == ["resign 48", "gain 49", "request 49"]
+            assert jump_step(state) == .Some(.Resign)
+        }
+        std.hot.box_drop<FakeMac>(lost)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: switching away is respected, except for what a drag causes" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        let own = Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication")))
+        // -1 in a test process, which isn't a registered app.
+        assert own != 0 && own != TARGET && own != HOME && own != OTHER
+        // The front app, a pressed button, an active drag, and whether the jump ends.
+        let cases: Vec<(i32, bool, bool, bool)> = [
+            (HOME, false, false, false), (TARGET, false, false, false), (0, false, false, false)
+            (OTHER, false, false, true), (own, false, false, true), (HOME, true, false, true)
+            (HOME, true, true, false), (own, true, true, false), (OTHER, true, true, true)
+        ]
+        for (front, pressed, dragging, ends) in cases {
+            let token = std.hot.box_new(FakeMac {})
+            provide { JumpAx(token) } {
+                let state = jump_to(token, 49, .Expired)
+                state.drag.active = dragging
+                set(token, .Front(front))
+                if pressed { set(token, .Press) }
+                let sent = step(mut state, token, 12.5)
+                assert result(state) == (if ends { .Some(.MovedOn) } else { .None })
+                assert sent.is_empty() == ends
+                if ends { assert !calls(token).contains("find 49") }
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // Once the window was raised, only a click ends the jump. siphon takes
+        // another app coming forward for a late activation and raises again.
+        for dragging in [false, true] {
+            let token = std.hot.box_new(FakeMac {})
+            provide { JumpAx(token) } {
+                let state = raised(token, 12.5, .Expired)
+                state.drag.active = dragging
+                set(token, .Front(OTHER))
+                assert step(mut state, token, 12.55) == [if dragging { "raise 49 for drag" } else { "raise 49" }]
+                set(token, .Press)
+                let _ = step(mut state, token, 12.6)
+                assert result(state) == (if dragging { .None } else { .Some(.MovedOn) })
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: arrival needs 0.4 steady seconds before the 2.5 second end" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        for (time, wanted) in [(14.999999f64, JumpEnd.Arrived), (15.0, .Expired), (15.000001, .Expired)] {
+            let token = std.hot.box_new(FakeMac {})
+            provide { JumpAx(token) } {
+                let state = raised(token, 14.0, .Closed)
+                assert state.jump is .Some(jump) && jump.until == JUMP_ENDS
+                assert step(mut state, token, 14.05).is_empty() && result(state).is_none()
+                // The target is in front, so it isn't activated again.
+                assert step(mut state, token, time).is_empty() && result(state) == .Some(wanted)
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // Focus that appears just before the end is raised but never confirmed.
+        // At the end it isn't even read.
+        for time in [14.999999f64, 15.0, 15.000001] {
+            let token = std.hot.box_new(FakeMac {})
+            provide { JumpAx(token) } {
+                let state = jump_to(token, 49, .Closed)
+                assert step(mut state, token, 14.9) == ["request 49"]
+                set(token, .Front(TARGET))
+                set(token, .Focus(49))
+                set(token, .Found(HERE))
+                assert step(mut state, token, time) == (if time < 15.0 { ["raise 49"] } else { [] })
+                assert calls(token).contains("find 49") == (time < 15.0)
+                if time < 15.0 { assert step(mut state, token, 15.0).is_empty() }
+                assert result(state) == .Some(.Expired)
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // The end is checked once per tick, so a tick that began in time can finish late.
+        let late = std.hot.box_new(FakeMac { cost: 0.01 })
+        provide { JumpAx(late) } {
+            let state = raised(late, 14.0, .Closed)
+            let _ = step(mut state, late, 14.1)
+            assert step(mut state, late, 14.98).is_empty()
+            assert clock_now(late) > JUMP_ENDS && result(state) == .Some(.Arrived)
+        }
+        std.hot.box_drop<FakeMac>(late)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: an earlier check wins when two results apply" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        // Each case fails the lookup once, then adds conditions for the last tick.
+        let cases: Vec<(bool, bool, f64, JumpEnd)> = [
+            (true, true, 15.0, .Quit), (false, true, 15.0, .MovedOn)
+            (false, false, 15.0, .Expired), (false, false, 14.999, .Closed)
+        ]
+        for (quit, moved, time, wanted) in cases {
+            let token = std.hot.box_new(FakeMac { found: .None })
+            provide { JumpAx(token) } {
+                let state = jump_to(token, 49, .Refused)
+                assert step(mut state, token, 12.5).is_empty()
+                if quit { set(token, .Quit) }
+                if moved { set(token, .Front(OTHER)) }
+                let sent = step(mut state, token, time)
+                assert result(state) == .Some(wanted)
+                // Giving up brings the app forward. Quitting and switching away don't.
+                assert sent == (if quit || moved { [] } else { ["activate"] })
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // A window that has arrived loses to quitting and to a click.
+        for (change, wanted) in [(Change.Quit, JumpEnd.Quit), (Change.Press, JumpEnd.MovedOn)] {
+            let token = std.hot.box_new(FakeMac {})
+            provide { JumpAx(token) } {
+                let state = raised(token, 12.5, .Refused)
+                let _ = step(mut state, token, 12.55)
+                set(token, change)
+                assert step(mut state, token, 14.0).is_empty() && result(state) == .Some(wanted)
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // A pause doesn't postpone the end.
+        let paused = std.hot.box_new(FakeMac { hangs: "AXHidden" })
+        provide { JumpAx(paused) } {
+            let state = jump_to(paused, 49, .Refused)
+            assert step(mut state, paused, 14.9).is_empty() && paused_until(state) > JUMP_ENDS
+            assert step(mut state, paused, 15.0) == ["activate"] && result(state) == .Some(.Expired)
+        }
+        std.hot.box_drop<FakeMac>(paused)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: a window counts as closed after two failed lookups in a row" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        let token = std.hot.box_new(FakeMac { found: .None })
+        provide { JumpAx(token) } {
+            let state = jump_to(token, 49, .Expired)
+            assert step(mut state, token, 12.5).is_empty() && about(paused_until(state), 12.7)
+            assert step(mut state, token, 12.699).is_empty() && !calls(token).contains("find 49")
+            // Found again, so the next failure is a first one.
+            set(token, .Found(AWAY))
+            assert step(mut state, token, 12.701) == ["request 49"]
+            set(token, .Found(.None))
+            assert step(mut state, token, 12.75).is_empty() && result(state).is_none()
+            assert step(mut state, token, 12.951) == ["activate"] && result(state) == .Some(.Closed)
+        }
+        std.hot.box_drop<FakeMac>(token)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: giving up only activates the target if no other app came forward" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        // The front app when macOS refuses the request.
+        for (front, activates) in [(HOME, true), (0i32, true), (TARGET, false), (OTHER, false)] {
+            let token = std.hot.box_new(FakeMac { accepts: false })
+            provide { JumpAx(token) } {
+                let state = jump_to(token, 49, .Expired)
+                after_call(token, "request 49", 1, .Front(front))
+                assert step(mut state, token, 12.5) == (if activates { ["request 49", "activate"] } else { ["request 49"] })
+                assert result(state) == .Some(.Refused)
+            }
+            std.hot.box_drop<FakeMac>(token)
+        }
+        // A target that was in front from the start counts as the original app.
+        let active = std.hot.box_new(FakeMac { front: TARGET, accepts: false })
+        provide { JumpAx(active) } {
+            let state = jump_to(active, 49, .Expired)
+            assert step(mut state, active, 12.5) == ["resign 48", "gain 49", "request 49", "activate"]
+            assert result(state) == .Some(.Refused)
+        }
+        std.hot.box_drop<FakeMac>(active)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: a newer jump replaces the current one" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        let token = std.hot.box_new(FakeMac {})
+        provide { JumpAx(token) } {
+            let state = jump_to(token, 49, .Arrived)
+            assert step(mut state, token, 12.5) == ["request 49"]
+            std.hot.with_box_mut<FakeMac, ()>(token) { m =>
+                m.clock = 14.0
+                m.front = OTHER
+            }
+            start_jump_with(mut state, jump_target(token), 50, { => clock_now(token) }, { => front_now(token) })
+            assert state.jump_end == .Replaced && made(token) == ["unhide"]
+            assert state.jump is .Some(jump) && jump.id == 50 && jump.until == 16.5 && jump.from == OTHER
+            // It has its own retry, end and original app.
+            assert step(mut state, token, 14.0) == ["request 50"]
+            assert step(mut state, token, 14.599).is_empty()
+            assert step(mut state, token, 15.0) == ["request 50"] && result(state).is_none()
+            end_jump(mut state, .Replaced)
+            assert result(state) == .Some(.Replaced)
+            // Without a jump, there is no result to change.
+            end_jump(mut state, .Quit)
+            assert result(state) == .Some(.Replaced)
+        }
+        std.hot.box_drop<FakeMac>(token)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: an unanswered read pauses the jump before anything is sent" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        for activated in [false, true] {
+            for hangs in ["AXHidden", "AXFocusedWindow", "AXRole", "id"] {
+                let token = std.hot.box_new(FakeMac {})
+                provide { JumpAx(token) } {
+                    let state = if activated { raised(token, 12.5, .Expired) } else { jump_to(token, 49, .Expired) }
+                    std.hot.with_box_mut<FakeMac, ()>(token) { m => m.hangs = hangs.clone() }
+                    assert step(mut state, token, 12.6).is_empty()
+                    // One read used up the 0.15 seconds, and no other followed.
+                    let asked = calls(token)
+                    assert asked[asked.len() - 1] == hangs
+                    assert about(clock_now(token), 12.75) && about(paused_until(state), 12.95)
+                    assert step(mut state, token, 12.949).is_empty() && !calls(token).contains("find 49")
+                    std.hot.with_box_mut<FakeMac, ()>(token) { m => m.hangs = "" }
+                    assert step(mut state, token, 12.951) == (if activated { [] } else { ["request 49"] })
+                    assert calls(token).contains("id") && result(state).is_none()
+                }
+                std.hot.box_drop<FakeMac>(token)
+            }
+        }
+        // A hidden app isn't asked for its windows.
+        let hidden = std.hot.box_new(FakeMac { hidden: true })
+        provide { JumpAx(hidden) } {
+            let state = jump_to(hidden, 49, .Expired)
+            assert step(mut state, hidden, 12.5).is_empty() && result(state).is_none()
+            assert !calls(hidden).contains("AXFocusedWindow")
+        }
+        std.hot.box_drop<FakeMac>(hidden)
+        Mac.drain(pool)
+    } }
+}
+
+test "focus jump: a raise that times out is retried only for the same focused window" {
+    provide { std.Unsafe } { provide { Mac, JumpApp } {
+        let pool = Mac.pool()
+        for activated in [false, true] {
+            for refocused in [false, true] {
+                let token = std.hot.box_new(FakeMac { focused: 49, found: HERE })
+                provide { JumpAx(token) } {
+                    let state = if activated { raised(token, 12.5, .Expired) } else { jump_to(token, 49, .Expired) }
+                    set(token, .Front(HOME))
+                    std.hot.with_box_mut<FakeMac, ()>(token) { m => m.raises = false }
+                    assert step(mut state, token, 12.6) == ["raise 49"]
+                    assert about(clock_now(token), 12.75) && about(paused_until(state), 12.95)
+                    assert jump_step(state) == .Some(if activated { .Raise } else { .Resign })
+                    std.hot.with_box_mut<FakeMac, ()>(token) { m => m.raises = true }
+                    if refocused { set(token, .Focus(48)) }
+                    assert step(mut state, token, 12.949).is_empty()
+                    // By 13.2 the retry after the first raise has passed too.
+                    assert step(mut state, token, 13.2) == (if refocused { ["request 49"] } else { ["raise 49"] })
+                }
+                std.hot.box_drop<FakeMac>(token)
+            }
+        }
+        Mac.drain(pool)
+    } }
+}
