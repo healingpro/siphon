@@ -7,13 +7,14 @@ priv struct SwitchSwipe {
     origin: Vec<Contact> = []
     open: bool = false
     blocked: bool = false
+    down: bool = false // Fingers touched or rested on the trackpad in the last sample.
     steps: i64 = 0
     time: f64 = 0.0
 }
 
 priv fn cancel_swipe(mut keys: SwitchKeys) {
     if keys.swipe.open { keys.commands.push(.Cancel) }
-    keys.swipe = SwitchSwipe { blocked: true, time: keys.swipe.time }
+    keys.swipe = SwitchSwipe { blocked: true, down: keys.swipe.down, time: keys.swipe.time }
 }
 
 // Use displacement from the original hand so dropped frames don't lose
@@ -41,10 +42,13 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         if keys.swipe.open {
             keys.commands.push(if lifted && keys.swipe.steps != 0 { .Accept } else { .Cancel })
         }
-        keys.swipe = SwitchSwipe { time }
+        // Fingers that rest come back without a lift. A hand that had opened the
+        // switcher, or was ignored already, must not start another swipe then.
+        keys.swipe = SwitchSwipe { blocked: !lifted && (keys.swipe.blocked || keys.swipe.open), down: !lifted, time }
         return
     }
     keys.swipe.time = time
+    keys.swipe.down = true
     if keys.swipe.blocked { return }
     for i in 0..contacts.len() {
         let c = contacts[i]
@@ -63,7 +67,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         if keys.swipe.open {
             let known = contacts.all { c => keys.swipe.origin.any({ start => start.id == c.id && start.slot == c.slot }) }
             keys.commands.push(if lifted && known && keys.swipe.steps != 0 { .Accept } else { .Cancel })
-            keys.swipe = SwitchSwipe { blocked: true, time }
+            keys.swipe = SwitchSwipe { blocked: true, down: true, time }
         } else { keys.swipe.origin.clear() }
         return
     }
@@ -108,6 +112,33 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     keys.commands.push(.Swipe(steps))
 }
 
+// A finger as the trackpad reports it. Mask bit 1 marks a change of touching, 7 a
+// canceled touch and 9 a resting one.
+@derive(Copy)
+priv struct Touch { contact: Contact, mask: i64, touching: bool }
+
+priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
+    let contacts: Vec<Contact> = []
+    let cancel = keys.active || cancelled
+    let lifted = false
+    let resting = false
+    for touch in fingers {
+        if touch.mask & 128 != 0 { cancel = true }
+        if !touch.touching {
+            if touch.mask & 2 != 0 && keys.swipe.origin.any({ c => c.id == touch.contact.id && c.slot == touch.contact.slot }) { lifted = true }
+        }
+        // Ignore resting contacts, but never treat a change to resting as a lift.
+        else if touch.mask & 512 != 0 { resting = true }
+        else { contacts.push(touch.contact) }
+    }
+    // With no finger left, touching or resting, the hand is gone even if no lift was reported.
+    if contacts.is_empty() && !resting && !lifted {
+        cancel = true
+        lifted = true
+    }
+    swipe_sample(mut keys, contacts, time, lifted, cancel)
+}
+
 // AppKit can report direct touches (no normalizedPosition) or omit moves
 // outside the foreground view. Read the digitizer children of a gesture
 // instead. Resolve the private functions at runtime as we do for Spaces.
@@ -119,7 +150,7 @@ priv extern service GestureInput {
     @indirect fn coordinate(fp: u64, hid: Obj, field: u32) -> f64
 }
 
-priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInput } {
+priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInput, SwitchHost } {
     let copy = symbol(c"CGEventCopyIOHIDEvent")
     let children = symbol(c"IOHIDEventGetChildren")
     let kind = symbol(c"IOHIDEventGetType")
@@ -131,32 +162,24 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
     // Digitizer type 11, field numbers start at type << 16. Skip displays.
     if GestureInput.kind(kind, hid) != 11 || GestureInput.integer(integer, hid, 0xb0019) != 0 { return }
     let .Some(touches) = GestureInput.children(children, hid) else { return }
-    let contacts: Vec<Contact> = []
-    let cancel = keys.active || GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
-    let lifted = false
+    let fingers: Vec<Touch> = []
     for i in 0..Mac.count(touches) {
         let touch = Mac.at(touches, i)
         if GestureInput.kind(kind, touch) != 11 || GestureInput.integer(integer, touch, 0xb0004) != 2 { continue }
-        let mask = GestureInput.integer(integer, touch, 0xb0007)
-        if mask & 128 != 0 { cancel = true }
-        let id = GestureInput.integer(integer, touch, 0xb0006)
-        let slot = GestureInput.integer(integer, touch, 0xb0005)
-        if GestureInput.integer(integer, touch, 0xb0009) == 0 {
-            if mask & 2 != 0 && keys.swipe.origin.any({ c => c.id == id && c.slot == slot }) { lifted = true }
-            continue
-        }
-        // Ignore resting contacts, but never treat a change to resting as a lift.
-        if mask & 512 != 0 { continue }
-        let x = GestureInput.coordinate(coordinate, touch, 0xb0000)
-        let y = GestureInput.coordinate(coordinate, touch, 0xb0001)
-        contacts.push(Contact { id, slot, x, y })
+        fingers.push(Touch {
+            contact: Contact {
+                id: GestureInput.integer(integer, touch, 0xb0006), slot: GestureInput.integer(integer, touch, 0xb0005)
+                x: GestureInput.coordinate(coordinate, touch, 0xb0000), y: GestureInput.coordinate(coordinate, touch, 0xb0001)
+            }
+            mask: GestureInput.integer(integer, touch, 0xb0007), touching: GestureInput.integer(integer, touch, 0xb0009) != 0
+        })
     }
-    swipe_sample(mut keys, contacts, now(), lifted, cancel)
+    swipe_frame(mut keys, fingers, GestureInput.integer(integer, hid, 0xb0007) & 128 != 0, SwitchHost.time())
 }
 
 // Recover from a lost lift without committing a stale selection.
 priv fn expire_swipe(mut keys: SwitchKeys, time: f64) {
-    if keys.swipe.origin.is_empty() && !keys.swipe.blocked || time - keys.swipe.time < 5.0 { return }
+    if time - keys.swipe.time < 5.0 { return }
     if keys.swipe.open { keys.commands.push(.Cancel) }
     keys.swipe = SwitchSwipe {}
 }
