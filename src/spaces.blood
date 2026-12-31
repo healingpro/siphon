@@ -283,9 +283,15 @@ priv fn transfer_key(active: bool, current: u32, target: u32,
 }
 
 priv fn start_jump(mut state: App, application: Obj, id: u32) needs { Mac } {
+    start_jump_with(mut state, application, id, { => now() }, { => front_pid() })
+}
+
+// Production passes the live clock and calls here and in continue_jump. Tests
+// pass scripted ones.
+priv fn start_jump_with(mut state: App, application: Obj, id: u32, clock: () -> f64, front: () -> i32) needs { Mac } {
     end_jump(mut state, .Replaced)
     let _ = Mac.unhide(application)
-    state.jump = .Some(Jump { application: Mac.retain(application), id, until: now() + 2.5, from: front_pid() })
+    state.jump = .Some(Jump { application: Mac.retain(application), id, until: clock() + 2.5, from: front() })
 }
 
 priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
@@ -295,16 +301,16 @@ priv fn end_jump(mut state: App, why: JumpEnd) needs { Mac } {
     state.jump_end = why
 }
 
-priv fn moved_on(jump: Jump, dragging: bool) -> bool needs { Mac } {
-    let front = front_pid()
+priv fn moved_on(jump: Jump, dragging: bool, foremost: () -> i32, buttons: () -> u64) -> bool needs { Mac } {
+    let front = foremost()
     // macOS activates siphon while a dragged file rests on the panel.
     let own = dragging && front == Mac.pid(Mac.current(Mac.class_named(c"NSRunningApplication")))
     let switched = jump.step != .Raise && front != 0 && front != Mac.pid(jump.application) && front != jump.from && !own
-    switched || !dragging && Mac.buttons(Mac.class_named(c"NSEvent")) != 0
+    switched || !dragging && buttons() != 0
 }
 
-priv fn give_up(mut state: App, jump: Jump, why: JumpEnd) needs { Mac } {
-    let front = front_pid()
+priv fn give_up(mut state: App, jump: Jump, why: JumpEnd, foremost: () -> i32) needs { Mac } {
+    let front = foremost()
     if front == jump.from || front == 0 { let _ = Mac.activate_app(jump.application, 0) }
     end_jump(mut state, why)
     if jump.then.is_some() { Mac.beep() }
@@ -321,24 +327,35 @@ priv fn find_window(id: u32) -> Option<Spot> needs { Mac, Private } {
 }
 
 priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
+    continue_jump_with(mut state, { => now() }, { => front_pid() },
+                       { => Mac.buttons(Mac.class_named(c"NSEvent")) },
+                       { id => find_window(id) },
+                       { pid, id, gain => change_key(pid, id, gain) },
+                       { pid, id => make_key(pid, id) },
+                       { application, window, dragging, deadline => raise_before(application, window, dragging, deadline) })
+}
+
+priv fn continue_jump_with(mut state: App, clock: () -> f64, foremost: () -> i32, buttons: () -> u64,
+                           find: u32 -> Option<Spot>, change: (i32, u32, bool) -> (), request: (i32, u32) -> bool,
+                           raise: (Obj, Obj, bool, f64) -> bool) needs { Mac, Ax } {
     let .Some(jump) = state.jump else { return }
     if Mac.terminated(jump.application) {
         end_jump(mut state, .Quit)
         return
     }
-    if moved_on(jump, state.drag.active) {
+    if moved_on(jump, state.drag.active, foremost, buttons) {
         end_jump(mut state, .MovedOn)
         return
     }
-    if now() >= jump.until {
-        give_up(mut state, jump, .Expired)
+    if clock() >= jump.until {
+        give_up(mut state, jump, .Expired, foremost)
         return
     }
-    if now() < jump.pause { return }
-    let deadline = now() + RAISE_BUDGET
-    let .Some(place) = find_window(jump.id) else {
-        if jump.previous_lookup_failed { give_up(mut state, jump, .Closed) }
-        else { state.jump = .Some(Jump { previous_lookup_failed: true, pause: now() + 0.2, ..jump }) }
+    if clock() < jump.pause { return }
+    let deadline = clock() + RAISE_BUDGET
+    let .Some(place) = find(jump.id) else {
+        if jump.previous_lookup_failed { give_up(mut state, jump, .Closed, foremost) }
+        else { state.jump = .Some(Jump { previous_lookup_failed: true, pause: clock() + 0.2, ..jump }) }
         return
     }
     jump = Jump { previous_lookup_failed: false, ..jump }
@@ -355,15 +372,15 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     }
     // After a timeout, recheck window identity and focus on a later tick.
     if busy {
-        state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+        state.jump = .Some(Jump { pause: clock() + 0.2, ..jump })
         return
     }
-    if moved_on(jump, state.drag.active) {
+    if moved_on(jump, state.drag.active, foremost, buttons) {
         end_jump(mut state, .MovedOn)
         return
     }
-    let front = front_pid()
-    let time = now()
+    let front = foremost()
+    let time = clock()
     let ready = current == jump.id
     if ready && jump.step == .Raise && place.here {
         if front == pid && jump.settled != 0.0 {
@@ -373,8 +390,8 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
             }
             return
         }
-        if front != pid && focused is .Some(window) && !raise_before(jump.application, window, state.drag.active, deadline) {
-            state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+        if front != pid && focused is .Some(window) && !raise(jump.application, window, state.drag.active, deadline) {
+            state.jump = .Some(Jump { pause: clock() + 0.2, ..jump })
             return
         }
         state.jump = .Some(Jump { settled: time + 0.4, ..jump })
@@ -382,16 +399,16 @@ priv fn continue_jump(mut state: App) needs { Mac, Private, Ax } {
     }
     if time < jump.retry && !(ready && jump.step != .Raise) { return }
     if ready {
-        if focused is .Some(window) && !raise_before(jump.application, window, state.drag.active, deadline) {
-            state.jump = .Some(Jump { pause: now() + 0.2, ..jump })
+        if focused is .Some(window) && !raise(jump.application, window, state.drag.active, deadline) {
+            state.jump = .Some(Jump { pause: clock() + 0.2, ..jump })
             return
         }
         state.jump = .Some(Jump { step: .Raise, retry: time + 0.6, ..jump })
     } else {
         if !transfer_key(front == pid, current, jump.id,
-                         { id, gain => change_key(pid, id, gain) },
-                         { id => make_key(pid, id) }) {
-            give_up(mut state, jump, .Refused)
+                         { id, gain => change(pid, id, gain) },
+                         { id => request(pid, id) }) {
+            give_up(mut state, jump, .Refused, foremost)
             return
         }
         state.jump = .Some(Jump { step: .Resign, retry: time + 0.6, ..jump })
