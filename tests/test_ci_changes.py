@@ -51,8 +51,10 @@ def cic_expand(value, context):
     return ""
 
 
-def cic_run(sha, number=1, event="push", branch="main", conclusion="success"):
-    return {"id": number, "head_sha": sha, "event": event, "head_branch": branch, "conclusion": conclusion}
+def cic_run(sha, number=1, event="push", branch="main", conclusion="success",
+            status="completed"):
+    return {"id": number, "head_sha": sha, "event": event, "head_branch": branch, "conclusion": conclusion,
+            "status": status}
 
 
 class CicChanges(unittest.TestCase):
@@ -145,13 +147,23 @@ class CicChanges(unittest.TestCase):
         self.assertFalse(self.cic_skips(self.legacy_docs, [cic_run(self.legacy)], before=self.legacy))
 
     def test_4_bad_answers_build(self):
-        passing = json.dumps({"workflow_runs": [cic_run(self.good)]})
+        run = cic_run(self.good)
+        passing = json.dumps({"workflow_runs": [run]})
+        nameless = {key: value for key, value in run.items() if key != "id"}
         answers = {"no answer": ("", 28), "partial answer": (passing, 28),
                    "HTTP error": ('{"message":"Not Found"}', 22), "empty": ("", 0),
                    "not JSON": ("<html>", 0), "truncated": (passing[:-3], 0),
                    "trailing junk": (passing + "}", 0), "empty object": ("{}", 0),
                    "wrong type": ('{"workflow_runs":7}', 0),
-                   "not a commit id": (json.dumps({"workflow_runs": [cic_run("HEAD")]}), 0)}
+                   "not a commit id": (json.dumps({"workflow_runs": [cic_run("HEAD")]}), 0),
+                   "a second line in the commit id": (json.dumps({"workflow_runs": [cic_run(self.good + "\nx")]}), 0),
+                   "a line before the commit id": (json.dumps({"workflow_runs": [cic_run("x\n" + self.good)]}), 0),
+                   "a line end in the commit id": (json.dumps({"workflow_runs": [cic_run(self.good + "\n")]}), 0),
+                   "no run id": (json.dumps({"workflow_runs": [nameless]}), 0),
+                   "one bad run after a good one": (json.dumps({"workflow_runs": [run, cic_run(None, 2)]}), 0),
+                   "runs by name": (json.dumps({"workflow_runs": {"CI": run}}), 0),
+                   "two answers": (passing + passing, 0),
+                   "still running": (json.dumps({"workflow_runs": [cic_run(self.good, status="in_progress")]}), 0)}
         for name, (body, status) in answers.items():
             with self.subTest(name):
                 self.assertFalse(self.cic_skips(self.good_docs, body=body, status=status))
@@ -178,6 +190,7 @@ class CicChanges(unittest.TestCase):
 
     def test_7_other_runs_do_not_count(self):
         others = {"itself": cic_run(self.bad, CIC_SELF),
+                  "a later run, seen when all jobs run again": cic_run(self.bad_docs, CIC_SELF + 1),
                   "pull request from a fork's main": cic_run(self.bad, event="pull_request"),
                   "another branch": cic_run(self.bad, branch="topic")}
         for name, run in others.items():
@@ -193,6 +206,12 @@ class CicChanges(unittest.TestCase):
     def test_workflow_dispatch_builds(self):
         self.assertFalse(self.cic_skips(self.good_docs, [cic_run(self.good)], event="workflow_dispatch"))
         self.assertEqual(self.args, [])
+
+    def test_the_jobs_use_the_answer(self):
+        text = CIC_WORKFLOW.read_text()
+        self.assertIn("\n          fetch-depth: 0\n", cic_job(text, "changes"))
+        self.assertIn("    needs: changes\n    if: needs.changes.outputs.docs_only != 'true'\n", cic_job(text, "build"))
+        self.assertIn("    needs: [changes, build]\n    if: always()\n", cic_job(text, "verify"))
 
     def test_only_this_job_may_read_actions(self):
         text = CIC_WORKFLOW.read_text()

@@ -6,17 +6,19 @@ fi
 log=$1
 shift
 missing=0
+# One odd byte makes a log binary to grep, which then hides its lines without -a.
+export LC_ALL=C
 for name; do
     # A skip normally ends with its reason in parentheses. Reject one without a reason too.
-    reason=$({ grep -F "Live coverage skipped: $name (" "$log"; grep -xF "Live coverage skipped: $name" "$log"; } | tail -1)
-    if [ -z "$reason" ] && grep -qxF "Live coverage passed: $name" "$log"; then
+    reason=$({ grep -aF "Live coverage skipped: $name (" "$log"; grep -axF "Live coverage skipped: $name" "$log"; } | tail -1)
+    if [ -z "$reason" ] && grep -aqxF "Live coverage passed: $name" "$log"; then
         echo "Live coverage confirmed: $name"
         continue
     fi
     missing=1
     echo "Missing live coverage: $name. ${reason:-The check never reported a result.}" >&2
 done
-if grep -E '(^[[:space:]]*skip cases=|skipped=[1-9]|(were|was) skipped)' "$log" >&2; then
+if grep -aE '(^[[:space:]]*skip cases=|skipped=[1-9]|(were|was) skipped)' "$log" >&2; then
     echo "The selected suite skipped checks" >&2
     exit 1
 fi

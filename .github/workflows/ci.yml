@@ -143,17 +143,22 @@ jobs:
               url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100"
               if ! runs=$(curl --fail --silent --show-error --max-time 30 \
                     -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$url") ||
-                 ! passed=$(jq -r --arg self "$GITHUB_RUN_ID" '.workflow_runs[]
-                    | select(.head_branch == "main" and .conclusion == "success"
+                 ! passed=$(jq -rs --argjson self "$GITHUB_RUN_ID" '
+                    if length == 1 and (.[0].workflow_runs | type) == "array" then .[0].workflow_runs[]
+                    else error("unexpected answer") end
+                    | if (.id | type) == "number" and (.head_sha | type) == "string"
+                        and (.head_sha | test("\\A[0-9a-f]{40}\\z")) then . else error("unexpected run") end
+                    | select(.head_branch == "main" and .status == "completed" and .conclusion == "success"
                         and (.event == "push" or .event == "workflow_dispatch")
-                        and (.id | tostring) != $self)
+                        and .id < $self)
                     | .head_sha' <<<"$runs"); then
                 echo "Cannot list passing CI runs. Running both builds."
                 exit 0
               fi
-              # Newest first. git grep also fails for a commit that is not here.
+              # Newest first, and only runs older than this one, so that running all jobs
+              # again builds again. git grep also fails for a commit that is not here.
               while read -r sha; do
-                if [[ "$sha" =~ ^[0-9a-f]{40}$ ]] &&
+                if [[ -n "$sha" ]] &&
                    git grep -qF -e "$TRUST_MARKER" "$sha" -- .github/workflows/ci.yml 2>/dev/null; then
                   base=$sha
                   break

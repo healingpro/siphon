@@ -43,10 +43,15 @@ echo 'Live coverage skipped: frames (denied)' >>"$log"
 reject tests/require-live.sh "$log" frames
 printf 'Live coverage passed: frames\nLive coverage skipped: frames\n' >"$log"
 reject tests/require-live.sh "$log" frames
+# An odd byte must not hide the line above it.
+printf 'Live coverage passed: frames\nLive coverage skipped: frames (denied \377)\n\0\n' >"$log"
+reject tests/require-live.sh "$log" frames
+# The reason stays readable.
+tests/require-live.sh "$log" frames 2>&1 | grep -aqF 'skipped: frames (denied'
 # A local run may skip checks it didn't ask for.
 printf 'Live coverage passed: frames\nLive coverage skipped: other (denied)\n' >"$log"
 tests/require-live.sh "$log" frames
-for skip in 'skip cases=1' '  skip cases=1: run make test' '2 checks were skipped' '1 check was skipped'; do
+for skip in 'skip cases=1' '  skip cases=1: run make test' 'skipped=2' '2 checks were skipped' '1 check was skipped'; do
     printf 'Live coverage passed: frames\n%s\n' "$skip" >"$log"
     reject tests/require-live.sh "$log" frames
 done
@@ -71,7 +76,8 @@ if [ "${SLOW:-}" = 1 ]; then
     echo "Transition t=0 click-failed arrived=true continueJumpMs=779 limitMs=400"
 fi
 i=0
-while [ "$i" -lt 32 ]; do echo "Transition t=$i"; i=$((i + 1)); done
+while [ "$i" -lt "${COUNT:-32}" ]; do echo "Transition t=$i"; i=$((i + 1)); done
+if [ "${SLOW:-}" = 1 ]; then echo "Transition t=99 click-failed arrived=true continueJumpMs=512 limitMs=400"; fi
 exit 37
 EOF
 chmod +x "$dir/blood"
@@ -82,25 +88,54 @@ grep -qx 'Transition t=31' "$dir/rejected"
 
 # The first click missed its responsiveness limit even though focus arrived.
 SLOW=1 PATH="$dir:$PATH" reject tests/native.sh -k fixture
-# An older first failure is printed in addition to the last 24.
-test "$(grep -c '^Transition ' "$dir/rejected")" -eq 25
-grep -qx 'Transition t=8' "$dir/rejected"
-grep -q 'click-failed arrived=true continueJumpMs=779 limitMs=400' "$dir/rejected"
+# The older first failure takes the place of one of the last 24, as many as tests/ci.py reports.
+first='click-failed arrived=true continueJumpMs=779 limitMs=400'
+test "$(grep -c '^Transition ' "$dir/rejected")" -eq 24
+test "$(grep -c "$first" "$dir/rejected")" -eq 1
+grep -qx 'Transition t=10' "$dir/rejected"
 grep -qx 'Transition t=31' "$dir/rejected"
+# With two click failures, 22 or 23 other lines put the first one just inside or outside the last 24.
+for count in 22 23; do
+    COUNT=$count SLOW=1 PATH="$dir:$PATH" reject tests/native.sh -k fixture
+    test "$(grep -c '^Transition ' "$dir/rejected")" -eq 24
+    test "$(grep -c "$first" "$dir/rejected")" -eq 1
+done
 
 # A pass needs one final summary whose counts agree.
 good='ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0'
 printf '#!/bin/sh\ncat "%s"\nexit "${STATUS:-0}"\n' "$dir/out" >"$dir/blood"
 echo "$good" >"$dir/out"
 PATH="$dir:$PATH" tests/native.sh >/dev/null
-printf '%s\n' "$good" "$good" >"$dir/out"
-PATH="$dir:$PATH" reject tests/native.sh
+# Output that can't be written must not count as a quiet pass.
+PATH="$dir:$PATH" reject sh -c 'tests/native.sh 1</dev/null'
+# Blood leaves out "ok" when a test failed or was refused.
+for before in "$good" 'listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0' \
+    'listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1' '  skip cases=1: run make test'; do
+    printf '%s\n' "$before" "$good" >"$dir/out"
+    PATH="$dir:$PATH" reject tests/native.sh
+done
+for change in s/picked=2/picked=3/ s/executed=2/executed=1/ s/passed=2/passed=1/ s/failed=0/failed=1/ \
+    s/skipped=0/skipped=1/ s/refused=0/refused=1/ s/=2/=0/g; do
+    echo "$good" | sed "$change" >"$dir/out"
+    PATH="$dir:$PATH" reject tests/native.sh
+done
 printf '%s\n' "$good" trailing >"$dir/out"
 PATH="$dir:$PATH" reject tests/native.sh
-echo "$good" | sed 's/picked=2/picked=3/' >"$dir/out"
+# Nothing may follow the summary, and a transition there is printed once.
+printf '%s\n' "$good" 'Transition t=5' >"$dir/out"
 PATH="$dir:$PATH" reject tests/native.sh
+test "$(grep -c '^Transition ' "$dir/rejected")" -eq 1
+# awk reads the summary, so its failure counts.
+echo "$good" >"$dir/out"
+printf '#!/bin/sh\n/usr/bin/awk "$@"\nexit 3\n' >"$dir/awk"
+chmod +x "$dir/awk"
+PATH="$dir:$PATH" reject tests/native.sh
+rm "$dir/awk"
 
-# Blood's exit code survives a reader that stops early.
+# Blood's exit code survives a reader that stops early, and a pass stays one.
 awk 'BEGIN { for (i = 0; i < 20000; i++) print "output line " i }' >"$dir/out"
-{ status=0; STATUS=37 PATH="$dir:$PATH" tests/native.sh 2>&1 || status=$?; echo "$status" >"$dir/status"; } | head -n 1 >/dev/null
-test "$(cat "$dir/status")" -eq 37
+echo "$good" >>"$dir/out"
+for expected in 0 37; do
+    { status=0; STATUS=$expected PATH="$dir:$PATH" tests/native.sh 2>&1 || status=$?; echo "$status" >"$dir/status"; } | head -n 1 >/dev/null
+    test "$(cat "$dir/status")" -eq "$expected"
+done

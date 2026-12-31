@@ -2,82 +2,119 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as sp
 import tempfile
 import textwrap
 import unittest
 
+import ci
+
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 TABS = "Test with tabs preferred and windows minimizing into their app icon"
 MATRIX = "Test the Dock with and without auto-hide and magnification"
 DOCS = "Check for documentation-only changes"
+STEPS = [
+    ("Test AppKit windows, panels, capture and settings", "matrix.check == 'gui'",
+     ["make test-gui test-switcher test-touch 2>&1 | tee test.log",
+      "python3 tests/contract.py test.log gui switcher touch"]),
+    ("Test Spaces and frozen-app recovery", "matrix.check == 'spaces'",
+     ["make test-spaces 2>&1 | tee spaces.log", "python3 tests/contract.py spaces.log spaces"]),
+    ("Test preview actions across Spaces", "${{ !cancelled() && matrix.check == 'spaces' }}",
+     ["make test-actions 2>&1 | tee actions.log", "python3 tests/contract.py actions.log actions"]),
+    (TABS, "${{ !cancelled() && matrix.check == 'gui' }}", ["make test-windows 2>&1 | tee preferences.log"]),
+    ("Test with Stage Manager", "${{ !cancelled() && matrix.check == 'gui' }}",
+     ["make test-windows test-dock 2>&1 | tee stage-manager.log",
+      'grep "Stage Manager is on" stage-manager.log']),
+]
 CONFIGURATIONS = [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")]
 
-FAKES = {
-    "defaults": r'''
-verb=$1 domain=$2 key=$3
-shift 3
-case $verb in
-write)
-    case $1 in
-    -array-add) exit 0 ;;
-    -bool) if [ "$2" = true ]; then value=1; else value=0; fi ;;
-    -float) value=$2 ;;
-    *) value=$1 ;;
-    esac
-    echo "$value" >"$STATE/$domain.$key" ;;
-read) cat "$STATE/$domain.$key" ;;
-*) exit 64 ;;
-esac
-''',
-    # WRITEBACK names settings the old Dock saves over while quitting.
-    # STUCK lists the restarts (1, 2, ... or "all") after which the old Dock stays.
-    "killall": r'''
-[ "$1" = Dock ] || exit 64
-count=$(($(cat "$STATE/kills") + 1))
-echo "$count" >"$STATE/kills"
-for key in $WRITEBACK; do cp "$STATE/loaded.$key" "$STATE/com.apple.dock.$key"; done
-case " $STUCK " in *" all "* | *" $count "*) exit 0 ;; esac
-echo $(($(cat "$STATE/pid") + 1)) >"$STATE/pid"
-for key in $WRITEBACK; do cp "$STATE/com.apple.dock.$key" "$STATE/loaded.$key"; done
-''',
-    "pgrep": 'cat "$STATE/pid"\n',
-    "osascript": "exit 0\n",
-    "sleep": "exit 0\n",
-    "screencapture": "exit 0\n",
-    "python3": "exit 0\n",
-    "mktemp": 'mkdir "$STATE/folder" && echo "$STATE/folder"\n',
-    "make": r'''
-dock=$STATE/com.apple.dock
-echo "$* $(cat "$dock.orientation") $(cat "$dock.autohide") $(cat "$dock.magnification") $(cat "$dock.minimize-to-application")" >>"$STATE/runs"
-''',
-    # Answers `cat-file` and `diff --quiet` for the paths in CHANGED, one per line.
-    # Like Git without pathspec magic, `*` also matches `/`.
-    "git": r'''
-case $1 in
-cat-file) exit 0 ;;
-diff) ;;
-*) exit 64 ;;
-esac
-while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
-[ $# -gt 0 ] || exit 64
-shift
-set -f
-for path in $CHANGED; do
-    included=0 excluded=0
-    for spec; do
-        case $spec in
-        ':!'*) pattern=${spec#??}
-            case $path in $pattern | $pattern/*) excluded=1 ;; esac ;;
-        .) included=1 ;;
-        *) case $path in $spec | $spec/*) included=1 ;; esac ;;
+# Shell functions in place of every command that reaches the desktop, the network or a real run.
+# BASH_ENV loads them into the step and into the scripts it starts.
+FAKES = r"""
+defaults() {
+    local verb=$1 domain=$2 key=$3 value
+    shift 3
+    case $verb in
+    write)
+        case $1 in
+        -array-add) return 0 ;;
+        -bool) if [[ $2 == true ]]; then value=1; else value=0; fi ;;
+        -float) value=$2 ;;
+        *) value=$1 ;;
         esac
-    done
-    if [ $included = 1 ] && [ $excluded = 0 ]; then exit 1; fi
-done
-exit 0
-''',
+        echo "$value" >"$STATE/$domain.$key" ;;
+    read) [[ ! -e $STATE/$domain.$key ]] || echo "$(<"$STATE/$domain.$key")" ;;
+    *) return 64 ;;
+    esac
 }
+# WRITEBACK names settings the old Dock saves over while quitting.
+# STUCK lists the restarts (1, 2, ... or "all") after which the old Dock stays.
+# KILL is what killall returns.
+killall() {
+    [[ $1 == Dock ]] || return 64
+    local count=$(($(<"$STATE/kills") + 1)) key
+    echo "$count" >"$STATE/kills"
+    for key in $WRITEBACK; do echo "$(<"$STATE/loaded.$key")" >"$STATE/$key"; done
+    case " $STUCK " in *" all "* | *" $count "*) return "$KILL" ;; esac
+    echo $(($(<"$STATE/pid") + 1)) >"$STATE/pid"
+    for key in $WRITEBACK; do echo "$(<"$STATE/$key")" >"$STATE/loaded.$key"; done
+    return "$KILL"
+}
+# PIDS replaces the answer, and LOST is what the first question returns without one.
+pgrep() {
+    if [[ -n $LOST && ! -e $STATE/asked ]]; then : >"$STATE/asked"; return "$LOST"; fi
+    printf '%b\n' "${PIDS:-$(<"$STATE/pid")}"
+}
+osascript() { return "$SCRIPT"; }
+sleep() { [[ $1 != "$BROKEN_SLEEP" ]]; }
+screencapture() { return 0; }
+python3() { echo "$*" >>"$STATE/contracts"; return "$CONTRACT"; }
+mktemp() { mkdir "$STATE/folder" && echo "$STATE/folder"; }
+make() {
+    local dock=$STATE/com.apple.dock
+    echo "$* $(<"$dock.orientation") $(<"$dock.autohide") $(<"$dock.magnification")" \
+        "$(<"$dock.minimize-to-application") $(<"$dock.largesize") $(<"$STATE/-g.AppleWindowTabbingMode")" >>"$STATE/runs"
+    return "$MAKE"
+}
+# Answers `cat-file` and `diff --quiet` for the paths in CHANGED, one per line.
+# Like Git without pathspec magic, `*` also matches `/`.
+git() {
+    case $1 in
+    cat-file) return 0 ;;
+    diff) ;;
+    *) return 64 ;;
+    esac
+    while [[ $# -gt 0 && $1 != -- ]]; do shift; done
+    [[ $# -gt 0 ]] || return 64
+    shift
+    local path spec pattern included excluded
+    for path in $CHANGED; do
+        included=0 excluded=0
+        for spec; do
+            case $spec in
+            ':!'*)
+                pattern=${spec#??}
+                case $path in $pattern | $pattern/*) excluded=1 ;; esac ;;
+            .) included=1 ;;
+            *) case $path in $spec | $spec/*) included=1 ;; esac ;;
+            esac
+        done
+        if [[ $included == 1 && $excluded == 0 ]]; then return 1; fi
+    done
+}
+"""
+# The only real programs a step can find.
+TOOLS = ("bash", "cat", "env", "mkdir", "tee")
+
+
+def checked(name, script):
+    """Refuse to run a script that could reach a program by another way than its plain name."""
+    found = re.search(r"""(?<![\w.$}/:-])/(usr|bin|sbin|opt|System|Applications|Library)\b|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
+                      re.sub(r"\A#!/bin/bash\n", "", script))
+    if found:
+        raise AssertionError(f"{name}: this test does not run a script with {found[0]!r}")
+    return script
 
 
 def step_script(workflow, name):
@@ -110,29 +147,33 @@ class Steps(unittest.TestCase):
         script = step_script(workflow, name)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            state, fakes = root / "state", root / "bin"
-            state.mkdir()
-            fakes.mkdir()
-            for command, body in FAKES.items():
-                (fakes / command).write_text("#!/bin/sh\n" + body)
-                (fakes / command).chmod(0o755)
-            for key, value in {"orientation": "bottom", "autohide": "0", "magnification": "0",
-                               "minimize-to-application": "0"}.items():
-                (state / f"com.apple.dock.{key}").write_text(value + "\n")
+            state, tools, scripts = root / "state", root / "bin", root / "tests"
+            for path in (state, tools, scripts):
+                path.mkdir()
+            for tool in TOOLS:
+                (tools / tool).symlink_to(shutil.which(tool, path="/bin:/usr/bin"))
+            restart = scripts / "restart-dock.sh"
+            restart.write_text(checked(restart.name, (WORKFLOWS.parents[1] / "tests/restart-dock.sh").read_text()))
+            restart.chmod(0o755)
+            for key, value in {"com.apple.dock.orientation": "bottom", "com.apple.dock.autohide": "0",
+                               "com.apple.dock.magnification": "0", "com.apple.dock.minimize-to-application": "0",
+                               "com.apple.dock.largesize": "64", "-g.AppleWindowTabbingMode": "manual"}.items():
+                (state / key).write_text(value + "\n")
                 (state / f"loaded.{key}").write_text(value + "\n")
             (state / "kills").write_text("0\n")
             (state / "pid").write_text("100\n")
-            (root / "step.sh").write_text(script)
+            (root / "fakes.sh").write_text(FAKES)
+            (root / "step.sh").write_text(checked(name, script))
             output = root / "output"
             output.touch()
-            # Only the fakes and the base system: nothing inherited can reach the real Dock.
-            environment = {"PATH": f"{fakes}:/usr/bin:/bin", "HOME": folder, "STATE": str(state),
-                           "GITHUB_OUTPUT": str(output), "WRITEBACK": "", "STUCK": "", **env}
+            environment = {"PATH": str(tools), "HOME": folder, "STATE": str(state), "BASH_ENV": str(root / "fakes.sh"),
+                           "GITHUB_OUTPUT": str(output), "WRITEBACK": "", "STUCK": "", "KILL": "0", "PIDS": "",
+                           "LOST": "", "SCRIPT": "0", "BROKEN_SLEEP": "", "CONTRACT": "0", "MAKE": "0", **env}
             # What GitHub runs for `shell: bash`.
-            done = sp.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "step.sh"], cwd=root,
+            done = sp.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "step.sh"], cwd=root,
                           env=environment, capture_output=True, text=True, timeout=30)
-            runs = state / "runs"
-            done.runs = [line.split() for line in runs.read_text().splitlines()] if runs.exists() else []
+            done.runs, done.contracts = ([line.split() for line in (state / file).read_text().splitlines()]
+                                         if (state / file).exists() else [] for file in ("runs", "contracts"))
             done.outputs = output.read_text().splitlines()
             return done
 
@@ -142,51 +183,96 @@ class Steps(unittest.TestCase):
     def matrix(self, edge="left", **env):
         return self.run_step("graphical.yml", MATRIX, CHECK="dock-" + edge, **env)
 
-    def assert_tabs_rejected(self, done):
+    def assert_tabs_rejected(self, done, reason):
         self.assertNotEqual(done.returncode, 0, done.stderr)
-        self.assertIn("The Dock preference was not applied", done.stderr)
+        self.assertIn("::error::Dock setup: " + reason, done.stdout)
         self.assertEqual(done.runs, [])
 
-    def assert_matrix(self, done, edge, applied, status):
+    def assert_matrix(self, done, edge, applied, status, reason=""):
         """`applied` lists the (auto-hide, magnification) pairs that reached `make`."""
         self.assertEqual(done.returncode, status, done.stderr)
         self.assertEqual(done.stdout.count("== auto-hide "), 4, done.stdout + done.stderr)
-        self.assertEqual(done.runs, [["test-dock", edge, hide, zoom, "0"] for hide, zoom in applied])
-        self.assertEqual(done.stderr.count("Dock configuration not applied"), 4 - len(applied), done.stderr)
+        self.assertEqual(done.runs, [["test-dock", edge, hide, zoom, "0", "128", "manual"] for hide, zoom in applied])
+        self.assertEqual(done.stdout.count("::error::Dock setup: " + reason), 4 - len(applied), done.stdout)
+        words = {"0": "false", "1": "true"}
+        self.assertEqual(done.contracts, [["tests/contract.py", f"dock-{words[hide]}-{words[zoom]}.log", "dock"]
+                                          for hide, zoom in applied])
 
     def test_tabs_step_passes_when_the_dock_restarts(self):
         done = self.tabs()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.runs, [["test-windows", "bottom", "0", "0", "1"]])
+        self.assertEqual(done.runs, [["test-windows", "bottom", "0", "0", "1", "64", "always"]])
 
-    def test_tabs_step_fails_when_the_dock_never_restarts(self):
-        self.assert_tabs_rejected(self.tabs(STUCK="all"))
+    def test_tabs_step_fails_when_a_setting_is_written_back(self):
+        self.assert_tabs_rejected(self.tabs(WRITEBACK="com.apple.dock.minimize-to-application"),
+                                  "expected minimize-to-application=1, found 0")
+        self.assert_tabs_rejected(self.tabs(WRITEBACK="-g.AppleWindowTabbingMode"), "tabs are not preferred")
 
-    def test_tabs_step_fails_when_the_old_dock_writes_back(self):
-        self.assert_tabs_rejected(self.tabs(WRITEBACK="minimize-to-application"))
+    def test_an_unproven_restart_is_rejected(self):
+        cases = [({"STUCK": "all"}, "the Dock did not restart"),
+                 ({"SCRIPT": "1"}, "the Dock did not restart"),
+                 # Two Docks, before and after.
+                 ({"PIDS": r"100\n101", "KILL": "1"}, "expected one running Dock"),
+                 # Nobody knows which Dock ran before.
+                 ({"LOST": "2", "KILL": "1", "STUCK": "all"}, "expected one running Dock"),
+                 ({"LOST": "1", "STUCK": "all"}, "expected one running Dock"),
+                 ({"KILL": "1"}, "could not quit the Dock"),
+                 ({"BROKEN_SLEEP": "0.8"}, "could not wait"),
+                 ({"BROKEN_SLEEP": "0.15", "STUCK": "all"}, "could not wait")]
+        for faults, reason in cases:
+            with self.subTest(**faults):
+                self.assert_tabs_rejected(self.tabs(**faults), reason)
+                if "LOST" not in faults:
+                    self.assert_matrix(self.matrix(**faults), "left", [], 1, reason)
 
     def test_matrix_passes_when_the_dock_restarts(self):
         for edge in ("bottom", "left", "right"):
             with self.subTest(edge):
                 self.assert_matrix(self.matrix(edge), edge, CONFIGURATIONS, 0)
 
-    def test_matrix_fails_when_the_dock_never_restarts(self):
-        done = self.matrix(STUCK="all")
-        self.assert_matrix(done, "left", [], 1)
-        self.assertEqual(done.stderr.count("The Dock did not restart"), 4, done.stderr)
-
     def test_one_bad_configuration_does_not_stop_the_others(self):
-        self.assert_matrix(self.matrix(STUCK="2"), "left",
-                           [pair for pair in CONFIGURATIONS if pair != ("0", "1")], 1)
+        done = self.matrix(STUCK="2")
+        self.assert_matrix(done, "left", [pair for pair in CONFIGURATIONS if pair != ("0", "1")], 1)
+        # The report names the configuration that failed, not the last one. GitHub shows ::error:: as ##[error].
+        log = (done.stdout + "::error::Process completed with exit code 1.\n").replace("::error::", "##[error]")
+        job = {"steps": [{"number": 9, "name": MATRIX, "conclusion": "failure"}]}
+        self.assertEqual(ci.diagnosis(job, log.splitlines())[1], "== auto-hide false, magnification true")
 
-    def test_matrix_fails_when_auto_hide_is_written_back(self):
-        self.assert_matrix(self.matrix(WRITEBACK="autohide"), "left", [("0", "0"), ("0", "1")], 1)
+    def test_matrix_fails_when_a_setting_is_written_back(self):
+        for key, applied, reason in (("autohide", [("0", "0"), ("0", "1")], "expected autohide=1, found 0"),
+                                     ("magnification", [("0", "0"), ("1", "0")], "expected magnification=1, found 0"),
+                                     ("orientation", [], "expected orientation=left, found bottom"),
+                                     ("largesize", [], "expected largesize=128, found 64")):
+            with self.subTest(key):
+                self.assert_matrix(self.matrix(WRITEBACK="com.apple.dock." + key), "left", applied, 1, reason)
 
-    def test_matrix_fails_when_magnification_is_written_back(self):
-        self.assert_matrix(self.matrix(WRITEBACK="magnification"), "left", [("0", "0"), ("1", "0")], 1)
+    def test_matrix_fails_when_a_run_or_its_coverage_fails(self):
+        for fault in ("MAKE", "CONTRACT"):
+            with self.subTest(fault):
+                done = self.matrix(**{fault: "1"})
+                self.assertEqual((done.returncode, len(done.runs)), (1, 4), done.stderr)
+                self.assertEqual(len(done.contracts), 0 if fault == "MAKE" else 4)
 
-    def test_matrix_fails_when_orientation_is_written_back(self):
-        self.assert_matrix(self.matrix(WRITEBACK="orientation"), "left", [], 1)
+    def test_the_dock_steps_run_in_their_jobs(self):
+        text = (WORKFLOWS / "graphical.yml").read_text()
+        # Without this shell a failing `make ... | tee` passes.
+        self.assertIn("    defaults:\n      run:\n", text)
+        self.assertIn("\n        shell: bash\n    steps:\n", text)
+        self.assertNotRegex(text, r"continue-on-error|if: false|make .*\|\| *true|contract\.py .*\|\| *true")
+        self.assertNotRegex(text, r"(?m)^    if:")
+        for name, condition, commands in STEPS:
+            with self.subTest(name):
+                self.assertIn(f"      - name: {name}\n        if: {condition}\n        run: |\n", text)
+                script = step_script("graphical.yml", name)
+                self.assertEqual([line for line in script.splitlines() if re.match("make |python3 |grep ", line)], commands)
+        self.assertIn(f"      - name: {MATRIX}\n        if: startsWith(matrix.check, 'dock-')\n", text)
+        self.assertIn("        check: [gui, spaces, dock-bottom, dock-left, dock-right]\n", text)
+
+    def test_a_script_cannot_reach_a_real_program(self):
+        for line in ("/usr/bin/defaults read x", "x=$(/usr/bin/pgrep Dock)", "PATH=/usr/bin killall Dock",
+                     "command killall Dock", 'open "/Applications/Notes.app"', "sudo killall Dock"):
+            with self.subTest(line), self.assertRaises(AssertionError):
+                checked("step", line + "\n")
 
     def docs_only(self, *changed):
         done = self.run_step("ci.yml", DOCS, EVENT="pull_request", PR_BASE="base", CHANGED="\n".join(changed))
