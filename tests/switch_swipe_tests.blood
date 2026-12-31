@@ -83,12 +83,14 @@ test "swipe sensitivity scales activation and cycling on both axes at every slid
             for sign in [-1.0f64, 1.0] {
                 let keys = SwitchKeys { config: SwitchConfig { vertical, fingers: 3, sensitivity: speed } }
                 swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
+                let time = 0.1
                 for step in [0.029f64, 0.031, 0.149, 0.151, 0.199, 0.201, 0.199, 0.195, 0.17, 0.10, 0.025, 0.01] {
                     let d = step * sign * 10.0 / speed.to_f64()
                     let hand = if vertical { hand_at(3, 0.0, d) } else { hand_at(3, d, 0.0) }
-                    swipe_sample(mut keys, hand, 0.1, false, false)
+                    swipe_sample(mut keys, hand, time, false, false)
+                    time += 0.3
                 }
-                swipe_sample(mut keys, [], 0.2, true, false)
+                swipe_sample(mut keys, [], time, true, false)
                 let s: i64 = if sign < 0.0 { -1 } else { 1 }
                 assert keys.commands == [.Swipe(s), .Swipe(2*s), .Swipe(3*s), .Swipe(2*s), .Swipe(s), .Swipe(0), .Cancel]
             }
@@ -102,15 +104,16 @@ test "swipe tracks identities through reordering, skipped steps, reversal and st
         let keys = SwitchKeys { config: SwitchConfig { fingers: n } }
         swipe_sample(mut keys, hand_at(n - 1, 0.0, 0.0), 0.0, false, false)
         swipe_sample(mut keys, hand_at(n, 0.0, 0.0), 0.1, false, false)
+        swipe_sample(mut keys, hand_at(n, 0.04, 0.0), 0.15, false, false)
         let hand = hand_at(n, 0.27, 0.01)
         hand.reverse()
-        swipe_sample(mut keys, hand, 0.2, false, false)
+        swipe_sample(mut keys, hand, 0.5, false, false)
         swipe_sample(mut keys, hand_at(n, -0.165, 0.0), 1.2, false, false)
         swipe_sample(mut keys, hand_at(n - 1, -0.165, 0.0), 1.3, true, false)
         swipe_sample(mut keys, hand_at(n, 0.0, 0.0), 1.4, false, false)
         swipe_sample(mut keys, hand_at(n, 0.1, 0.0), 1.5, false, false)
         swipe_sample(mut keys, [], 1.6, true, false)
-        assert keys.commands == [.Swipe(4), .Swipe(-2), .Accept]
+        assert keys.commands == [.Swipe(1), .Swipe(4), .Swipe(-2), .Accept]
     }
     assert swipe_index(4, true, 4) == 0 && swipe_index(4, true, -5) == 3
     assert swipe_index(4, false, 1) == 0 && swipe_index(4, false, -1) == 3
@@ -218,11 +221,19 @@ priv fn escape_swipe(context: u64) needs { Mac, Private, Pointer, KeyFixture, st
 }
 
 priv fn check_picker(token: u64, original: Obj, selected: Obj, panel: i64) -> i64
-    needs { Mac, Private, Ax, objc.BlockSys } {
+    needs { Mac, Private, Ax, objc.BlockSys, std.sys.Stdio } {
+    let before = now()
     assert std.hot.with_box_mut<App, bool>(token) { state => drive_switcher(mut state) }
     pump_events(0.03)
     assert Mac.key_window(app()) == .Some(original)
     return std.hot.with_box_mut<App, i64>(token) { state =>
+        if state.keyboard is .Some(tap) {
+            std.hot.with_box<SwitchKeys, ()>(tap.context) { keys =>
+                if !keys.commands.is_empty() || !keys.swipe.open {
+                    std.sys.Stdio.eprintln("Picker panel=$panel expected=${Mac.window_number(selected)} front=${front_pid()} elapsed=${now() - before} contacts=${keys.swipe.here.len()} steps=${keys.swipe.steps} blocked=${keys.swipe.blocked} pending=${keys.commands.len()} cancel=${keys.commands.contains(.Cancel)} accept=${keys.commands.contains(.Accept)}")
+                }
+            }
+        }
         assert drive_switcher(mut state)
         let .Some(session) = state.switcher else { return 0 }
         assert session.trackpad && Mac.visible(session.panel)
@@ -381,4 +392,33 @@ test "a drifting swipe finger cannot cycle on its own and a stale lift cannot sw
         swipe_sample(mut keys, [], 7.0, true, false)
         assert keys.commands == [.Swipe(1), .Cancel]
     }
+}
+
+test "ordinary three-finger swipes select one window before longer travel browses" {
+    for sign in [-1.0f64, 1.0] {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        for d in [0.0f64, 0.04, 0.19, 0.23, 0.27, 0.31, 0.37] {
+            swipe_sample(mut keys, hand_at(3, sign * d, 0.0), d / 2.0, false, false)
+        }
+        swipe_sample(mut keys, [], 0.4, true, false)
+        let step: i64 = if sign < 0.0 { -1 } else { 1 }
+        assert keys.commands == [.Swipe(step), .Accept]
+    }
+}
+
+test "three-finger direction tolerates an arcing hand and continued travel browses" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
+    let moved = hand_at(3, 0.04, -0.01)
+    moved[0].y = 0.472
+    swipe_sample(mut keys, moved, 0.03, false, false)
+    assert keys.commands == [.Swipe(1)]
+    swipe_sample(mut keys, hand_at(3, 0.18, 0.0), 0.12, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.18, 0.0), 0.4, false, false)
+    assert keys.commands == [.Swipe(1)]
+    swipe_sample(mut keys, hand_at(3, 0.27, 0.0), 0.5, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.18, 0.0), 0.6, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.7, false, false)
+    swipe_sample(mut keys, [], 0.8, true, false)
+    assert keys.commands == [.Swipe(1), .Swipe(2), .Swipe(1), .Swipe(0), .Cancel]
 }
