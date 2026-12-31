@@ -14,8 +14,14 @@ def markers(suites):
 
 class Coverage(unittest.TestCase):
     def test_workflow_contract(self):
-        for file in ("ci", "graphical"):
+        regular = Path(".github/workflows/ci.yml").read_text()
+        self.assertNotIn("macos-", regular)
+        self.assertIn("run: make test-portable", regular)
+        self.assertIn("  pull_request:", regular)
+        for file in ("compatibility", "graphical"):
             workflow = Path(f".github/workflows/{file}.yml").read_text()
+            self.assertEqual(workflow.split("\non:\n")[1].split("\n\n")[0], "  workflow_dispatch:")
+            self.assertNotIn("  verify:", workflow)
             self.assertIn("os: [" + ", ".join(SPEC["systems"]) + "]", workflow)
         self.assertIn("check: [" + ", ".join(CHECKS) + "]", workflow)
         for steps in SPEC["steps"].values():
@@ -100,6 +106,12 @@ class Results(unittest.TestCase):
         self.jobs[1].update(conclusion="success", head_sha="b")
         self.assertFalse(self.assess()[0])
         self.jobs.pop(1)
+        self.assertFalse(self.assess()[0])
+
+    def test_portable_checks_need_no_macos_jobs(self):
+        self.jobs[1:-1] = [dict(name="build", head_sha="a", conclusion="success")]
+        self.assertEqual(self.assess(), (True, False))
+        self.jobs[1]["conclusion"] = "failure"
         self.assertFalse(self.assess()[0])
 
     def test_docs_need_verify(self):

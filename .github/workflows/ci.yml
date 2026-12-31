@@ -17,81 +17,14 @@ jobs:
   build:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - id: blood
-        uses: ./.github/actions/setup-blood-cached
-        with:
-          os-key: ${{ matrix.os }}
-
+      - uses: anomalyco/blood/.github/actions/setup-blood@dev
       - run: blood check
       - run: blood lint
-      - run: blood test
-      - run: make test-guards
-      - name: Build and sign app bundle
-        id: bundle
-        run: make app
-      - name: Guard against linking Liquid Glass on macOS 15
-        run: |
-          nm -u build/siphon.app/Contents/MacOS/siphon > imports.txt
-          if grep -F 'NSGlassEffectView' imports.txt; then
-            echo "Look up NSGlassEffectView at runtime to support macOS 15."
-            exit 1
-          fi
-
-      - name: Launch the signed app and open Settings
-        run: make test-app 2>&1 | tee app.log
-
-      - name: Allow Accessibility and deny Screen Recording for siphon
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: |
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" <<'SQL'
-          INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version)
-          VALUES ('kTCCServiceAccessibility', 'local.siphon.siphon', 0, 2, 4, 1),
-                 ('kTCCServiceScreenCapture', 'local.siphon.siphon', 0, 0, 4, 1);
-          SQL
-          sudo pkill -x tccd || true
-          pkill -x universalAccessAuthWarn || true
-          sleep 2
-
-      - name: Test Settings and Dock previews without Screen Recording
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: make test-denied 2>&1 | tee denied.log
-
-      - name: Save Blood compiler cache
-        if: github.event_name == 'push' && steps.blood.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cache/blood/objs
-            ~/.cache/blood/toolchain
-            ~/.cache/blood/plan.key
-            ~/.cache/blood/v1/ws
-            ~/.cache/blood/v1/bin-id
-          key: ${{ steps.blood.outputs.cache-key }}
-
-      - name: Capture the screen
-        if: ${{ failure() }}
-        run: screencapture -x screen.png
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ failure() }}
-        with:
-          name: app-${{ matrix.os }}
-          if-no-files-found: ignore
-          path: |
-            *.png
-            *.log
-            ~/Library/Logs/DiagnosticReports/siphon*
+      - run: make test-portable
 
   verify:
     needs: [changes, build]
@@ -137,7 +70,7 @@ jobs:
               ;;
             push)
               if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]]; then
-                echo "First push. Running both builds."
+                echo "First push. Running portable checks."
                 exit 0
               fi
               url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100"
@@ -156,7 +89,7 @@ jobs:
                         and (.event == "push" or .event == "workflow_dispatch")
                         and .run_number < $self)
                     | .head_sha'); then
-                echo "Cannot list passing CI runs. Running both builds."
+                echo "Cannot list passing CI runs. Running portable checks."
                 exit 0
               fi
               # Newest first, and only runs older than this one, so that running all jobs
@@ -172,7 +105,7 @@ jobs:
           esac
 
           if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "No comparison base. Running both builds."
+            echo "No comparison base. Running portable checks."
             exit 0
           fi
           echo "Comparing with $base"

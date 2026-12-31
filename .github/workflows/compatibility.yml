@@ -1,0 +1,73 @@
+name: macOS compatibility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - id: blood
+        uses: ./.github/actions/setup-blood-cached
+        with:
+          os-key: ${{ matrix.os }}
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: make test-guards
+      - name: Build and sign app bundle
+        id: bundle
+        run: make app
+      - name: Guard against linking Liquid Glass on macOS 15
+        run: |
+          nm -u build/siphon.app/Contents/MacOS/siphon > imports.txt
+          if grep -F 'NSGlassEffectView' imports.txt; then
+            echo "Look up NSGlassEffectView at runtime to support macOS 15."
+            exit 1
+          fi
+
+      - name: Launch the signed app and open Settings
+        run: make test-app 2>&1 | tee app.log
+
+      - name: Allow Accessibility and deny Screen Recording for siphon
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: |
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" <<'SQL'
+          INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version)
+          VALUES ('kTCCServiceAccessibility', 'local.siphon.siphon', 0, 2, 4, 1),
+                 ('kTCCServiceScreenCapture', 'local.siphon.siphon', 0, 0, 4, 1);
+          SQL
+          sudo pkill -x tccd || true
+          pkill -x universalAccessAuthWarn || true
+          sleep 2
+
+      - name: Test Settings and Dock previews without Screen Recording
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: make test-denied 2>&1 | tee denied.log
+
+      - name: Capture the screen
+        if: ${{ failure() }}
+        run: screencapture -x screen.png
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: app-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            *.png
+            *.log
+            ~/Library/Logs/DiagnosticReports/siphon*
