@@ -79,7 +79,11 @@ def restore():
             restart()
         verify(expected)
     native("warp", *state["pointer"])
-    if native("pointer").decode().split() != state["pointer"]:
+    # A physical trackpad reports fractions. CGWarpMouseCursorPosition can
+    # return the integral point even when passed the original fractions.
+    actual = list(map(float, native("pointer").split()))
+    expected = list(map(float, state["pointer"]))
+    if actual != expected and actual != [int(x) for x in expected]:
         raise RuntimeError("Pointer did not return")
     SNAPSHOT.unlink()
     print("Verified restoration")
@@ -136,7 +140,7 @@ def stop(child, sig=signal.SIGTERM):
             child.wait()
 
 
-def fixture(stack, work, index):
+def fixture(stack, work, index, *options):
     bundle = f"local.siphon.fixture.{uuid.uuid4().hex}"
     contents = work / f"Fixture{index}.app/Contents"
     binary = contents / "MacOS/Fixture"
@@ -145,7 +149,7 @@ def fixture(stack, work, index):
     (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=bundle, CFBundleExecutable="Fixture", CFBundlePackageType="APPL")))
     ready = work / f"ready{index}"
-    child = sp.Popen([binary, "fixture", ready], start_new_session=True)
+    child = sp.Popen([binary, "fixture", ready, *options], start_new_session=True)
     stack.callback(stop, child)
     end = time.monotonic() + 10
     while not ready.exists():
@@ -198,9 +202,14 @@ def suite(mode, directory, report, state, stack, work):
         report(f"start {label}")
         log = directory / (label + ".log")
         command = ["make", "test-" + name] if name != "build" else ["blood", "build"]
-        if name == "click":
-            command = ["tests/native.sh", "-k", "live Dock click"]
-        execute(["env", *[f"{k}={v}" for k, v in env.items()], *command], log, (one, two), recorder)
+        if name in ("click", "quit"):
+            command = ["tests/native.sh", "-k", "live Dock " + name]
+        try:
+            execute(["env", *[f"{k}={v}" for k, v in env.items()], *command], log,
+                    (one,) if name == "quit" else (one, two), recorder)
+        finally:
+            if mode == "click" and log.exists():
+                print(log.read_text(errors="replace"), end="", flush=True)
         if name in MARKERS:
             sp.run(["tests/require-live.sh", log, *MARKERS[name]], check=True)
         report(f"passed {label} {MARKERS.get(name, [])}")
@@ -211,10 +220,22 @@ def suite(mode, directory, report, state, stack, work):
         with contextlib.ExitStack() as initial:
             first, one = fixture(initial, work, 1)
             second, two = fixture(initial, work, 2)
-            for name in ("unit", "build", "gui", "app", "switcher", "touch", "spaces", "actions"):
-                run(name)
-            report("excluded test-denied (requires distinct app grants), physical input and real media")
+            if mode != "click":
+                for name in ("unit", "build", "gui", "app", "switcher", "touch", "spaces", "actions"):
+                    run(name)
+                report("excluded test-denied (requires distinct app grants), physical input and real media")
             run("click", SIPHON_CLICK_FIXTURE=second if int(native("front")) == one.pid else first)
+
+        with contextlib.ExitStack() as quitting:
+            cancelled = work / "cancelled"
+            normal, one = fixture(quitting, work, 5, cancelled)
+            force, two = fixture(quitting, work, 6, "")
+            run("quit", SIPHON_QUIT_NORMAL=normal, SIPHON_QUIT_FORCE=force,
+                SIPHON_QUIT_CANCELLED=cancelled, SIPHON_QUIT_PID=two.pid)
+            if two.wait(timeout=5) == 0 or one.poll() is not None or not cancelled.exists():
+                raise RuntimeError("Expected cancelled quit and forced process exit")
+        if mode == "click":
+            return
 
     first, one = fixture(stack, work, 3)
     second, two = fixture(stack, work, 4)

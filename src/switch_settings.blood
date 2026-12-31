@@ -7,6 +7,7 @@ priv struct SwitchConfig {
     navigation: i64 = 0
     fingers: u64 = 0
     vertical: bool = false
+    reverse_rows: bool = false
     sensitivity: i64 = 10 // tenths of the default sensitivity
 }
 
@@ -20,6 +21,7 @@ priv fn switch_config() -> SwitchConfig needs { Mac } {
         activation: integer_setting("switchActivation", 0, 0, 3)
         navigation: integer_setting("switchNavigation", 0, 0, 2)
         vertical: integer_setting("switchVertical", 0, 0, 1) == 1
+        reverse_rows: integer_setting("switchReverseRows", 0, 0, 1) == 1
         sensitivity: integer_setting("switchSensitivity", 10, 5, 20)
         fingers: if fingers == 0 { 0 } else { fingers.to_u64() + 2 }
     }
@@ -37,6 +39,8 @@ priv fn switch_displays() -> Vec<str> needs { Mac } {
 
 priv fn refresh_swipe_controls(s: Settings, config: SwitchConfig) needs { Mac } {
     Mac.enabled(s.direction.control, config.fingers > 0)
+    Mac.enabled(s.reverse_rows.control, config.fingers == 3 && !config.vertical)
+    Mac.state(s.reverse_rows.control, if config.reverse_rows { 1 } else { 0 })
     Mac.enabled(s.sensitivity.control, config.fingers > 0)
     Mac.select(s.direction.control, if config.vertical { 1 } else { 0 })
     Mac.text(s.direction.detail, ns(if config.vertical { "Up for next, down for previous." } else { "Right for next, left for previous." }))
@@ -63,6 +67,10 @@ priv fn refresh_switch_settings(s: Settings) needs { Mac } {
 priv fn save_switch_setting(s: Settings, sender: u64) needs { Mac } {
     if sender == s.native.control.raw {
         Mac.save_integer(defaults(), Mac.get_state(s.native.control), ns("commandTab"))
+        return
+    }
+    if sender == s.reverse_rows.control.raw {
+        Mac.save_integer(defaults(), Mac.get_state(s.reverse_rows.control), ns("switchReverseRows"))
         return
     }
     if sender == s.sensitivity.control.raw {

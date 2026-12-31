@@ -38,6 +38,39 @@ func preflight() {
     }, "Add a second ordinary desktop in Mission Control")
 }
 
+// Only the two Quick quit fixtures install this delegate. Both refuse an
+// ordinary quit, so a force gesture cannot pass by sending a normal quit.
+final class QuitFixture: NSObject, NSApplicationDelegate {
+    let window: NSWindow
+    let result: String
+
+    init(_ window: NSWindow, _ result: String) {
+        self.window = window
+        self.result = result
+        window.isDocumentEdited = !result.isEmpty
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard window.isDocumentEdited else { return .terminateCancel }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to the disposable document?"
+        alert.addButton(withTitle: "Save")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            sender.reply(toApplicationShouldTerminate: false)
+            if response == .alertSecondButtonReturn && self.window.isDocumentEdited {
+                try? Data().write(to: URL(fileURLWithPath: self.result))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            if alert.window.isVisible && alert.window.sheetParent === self.window {
+                cancel.performClick(nil)
+            }
+        }
+        return .terminateLater
+    }
+}
+
 func fixture(_ ready: String) throws {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -56,8 +89,10 @@ func fixture(_ ready: String) throws {
     Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
         if getppid() != owner { exit(1) }
     }
+    let delegate = args.count > 3 ? QuitFixture(windows[0], args[3]) : nil
+    app.delegate = delegate
     try Data().write(to: URL(fileURLWithPath: ready))
-    withExtendedLifetime(windows) { app.run() }
+    withExtendedLifetime((windows, delegate)) { app.run() }
 }
 
 let args = CommandLine.arguments

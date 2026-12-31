@@ -16,7 +16,7 @@ MATRIX = "Test the Dock with and without auto-hide and magnification"
 DOCS = "Check for documentation-only changes"
 STEPS = [
     ("Test AppKit windows, panels, capture and settings", "matrix.check == 'gui'",
-     ["make test-gui test-switcher test-touch 2>&1 | tee test.log",
+     ["make test-gui test-switcher test-touch test-click 2>&1 | tee test.log",
       "python3 tests/contract.py test.log gui switcher touch"]),
     ("Test Spaces and frozen-app recovery", "matrix.check == 'spaces'",
      ["make test-spaces 2>&1 | tee spaces.log", "python3 tests/contract.py spaces.log spaces"]),

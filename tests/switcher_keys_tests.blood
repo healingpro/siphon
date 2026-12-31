@@ -234,6 +234,7 @@ priv struct Desk {
     // Taps that were made and not stopped. on and valid describe the newest.
     taps: Vec<FakeTap> = []
     on: bool = false
+    observing: bool = false
     valid: bool = true
     refuses: bool = false
     fails: bool = false
@@ -263,8 +264,8 @@ priv fn check_port(d: Desk, port: u64) { assert d.taps.any { tap => tap.port == 
 
 priv layer FakeSwitchHost(desk: u64): SwitchHost {
     fn config() -> SwitchConfig { std.hot.with_box<Desk, SwitchConfig>(desk) { d => d.config } }
-    fn start(mask: u64, context: u64) -> Option<(u64, u64)> {
-        std.hot.with_box_mut<Desk, Option<(u64, u64)>>(desk) { d =>
+    fn start(mask: u64, context: u64) -> Option<SwitchTaps> {
+        std.hot.with_box_mut<Desk, Option<SwitchTaps>>(desk) { d =>
             // Left, right and other mouse button down, key down, key up, flags.
             let kinds: Vec<u64> = [1, 3, 25, 10, 11, 12]
             if d.config.fingers > 0 { kinds.push(29) }
@@ -277,7 +278,13 @@ priv layer FakeSwitchHost(desk: u64): SwitchHost {
             d.valid = true
             d.on = false
             d.taps.push(FakeTap { port: d.started, source: d.started + 1000, context })
-            .Some((d.started, d.started + 1000))
+            let taps = SwitchTaps { input: (d.started, d.started + 1000) }
+            if mask & GESTURE_MASK != 0 {
+                d.observing = false
+                d.taps.push(FakeTap { port: d.started + 2000, source: d.started + 3000, context })
+                taps.observer = .Some((d.started + 2000, d.started + 3000))
+            }
+            .Some(taps)
         }
     }
     fn stop(port: u64, source: u64) {
@@ -285,16 +292,22 @@ priv layer FakeSwitchHost(desk: u64): SwitchHost {
             check_port(d, port)
             assert source == port + 1000
             if port == d.started { d.on = false }
+            if port == d.started + 2000 { d.observing = false }
             d.taps.retain { tap => tap.port != port }
         }
     }
-    fn valid(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started; d.valid } }
-    fn is_on(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started; d.on } }
+    fn valid(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started || port == d.started + 2000; d.valid } }
+    fn is_on(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started || port == d.started + 2000; if port == d.started { d.on } else { d.observing } } }
     fn turn_on(port: u64) {
         std.hot.with_box_mut<Desk, ()>(desk) { d =>
             check_port(d, port)
             // The old tap has to be gone, or it could still take a key.
-            assert d.valid && port == d.started && d.taps.len() == 1
+            assert d.valid && d.taps.all({ t => t.port == d.started || t.port == d.started + 2000 })
+            if port == d.started + 2000 {
+                if !d.refuses { d.observing = true }
+                return
+            }
+            assert port == d.started
             d.turned_on += 1
             if !d.refuses { d.on = true }
         }
@@ -323,12 +336,14 @@ priv fn key_context(state: App) -> u64 {
     tap.context
 }
 
-// The app has the one tap that exists, and macOS hands that tap's events to the
-// app's own record.
+// The input tap and optional observer must share the app's own record.
 priv fn tap_matches(state: App, desk: u64) -> bool {
     std.hot.with_box<Desk, bool>(desk) { d =>
         let .Some(tap) = state.keyboard else { return d.taps.is_empty() }
-        d.taps.len() == 1 && d.taps[0].port == tap.port && d.taps[0].source == tap.source && d.taps[0].context == tap.context
+        if tap.taps.observer is .Some(o) {
+            if d.taps.len() != 2 || d.taps[1].port != o.0 || d.taps[1].source != o.1 || d.taps[1].context != tap.context { return false }
+        } else if d.taps.len() != 1 { return false }
+        d.taps[0].port == tap.taps.input.0 && d.taps[0].source == tap.taps.input.1 && d.taps[0].context == tap.context
     }
 }
 
@@ -375,6 +390,24 @@ priv fn notify_off(context: u64, reason: u32) needs { Mac, GestureInput, SwitchH
 
 priv fn owns(context: u64, code: i64) -> bool {
     std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.contains(code) }
+}
+
+test "switcher keys: losing only the gesture observer cancels a swipe and restores both taps" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 } })
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        let state = key_app()
+        refresh_tap(mut state)
+        let context = key_context(state)
+        open_swipe(context)
+        assert sent_commands(context) == [.Swipe(1)]
+        with_desk(desk) { mut d => assert d.on && d.observing; d.observing = false }
+        refresh_tap(mut state)
+        assert sent_commands(context) == [.Cancel]
+        with_desk(desk) { mut d => assert d.on && d.observing }
+        stop_tap(mut state)
+        assert tap_matches(state, desk)
+    } }
+    std.hot.box_drop<Desk>(desk)
 }
 
 test "switcher keys: a tap that was off passes on the releases" {
@@ -928,9 +961,9 @@ priv fn check_stories(stories: Vec<(str, u64, u64)>) needs { Mac, GestureInput, 
 test "switcher swipe: only fingers that lifted since a cancel swipe again" {
     provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
         check_stories([
-            // A hand opens the switcher, and lifting one finger accepts.
+            // The first lift holds the choice. The last lift accepts.
             ("1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
-            ("1 | 1 2 | 1 2 3 | 1 2 3 @40 | 1l 2 3 @40", 1, 1)
+            ("1 | 1 2 | 1 2 3 | 1 2 3 @40 | 1l 2 3 @40 | 2l 3l", 1, 1)
             // One finger lifts while two rest, then new settings. The two haven't lifted.
             ("1 2 3 | 1l 2r 3r | settings | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             ("1 2 3 | 1l 2r 3r | settings | 2 3 4 | 2 3 4 @47 | 2l 3l 4l @47", 0, 0)
@@ -938,7 +971,7 @@ test "switcher swipe: only fingers that lifted since a cancel swipe again" {
             ("1 2 3 | 1l 2r 3r | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
             // The same with a frame that macOS canceled.
             ("1 2 3 | 1l 2r 3r ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
-            ("1 2 3 | 1l 2r 3r ! | 2r 3r 4 5 6 | 2r 3r 4 5 6 @40 | 2r 3r 4l 5 6 @40", 1, 1)
+            ("1 2 3 | 1l 2r 3r ! | 2r 3r 4 5 6 | 2r 3r 4 5 6 @40 | 2r 3r 4l 5 6 @40 | 5l 6l", 1, 1)
             // Fingers that were down when the keyboard switcher opened.
             ("1 2 | tab | escape | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 0)
             ("1 2 | tab | option-up | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
@@ -949,11 +982,11 @@ test "switcher swipe: only fingers that lifted since a cancel swipe again" {
             ("1r | tab | escape | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 0)
             ("1r | tab | escape | 1r 2 3 4 | 1r 2 3 4 @40 | 1r 2l 3l 4l @40", 2, 1)
             // Another finger starts to rest as the canceled hand lifts.
-            ("1 2 3 | escape | 1l 2l 3l 4r | 4r 5 6 7 | 4r 5 6 7 @40 | 4r 5l 6 7 @40", 1, 1)
-            ("1 2 3 | escape | 1l 2l 3r | 3r 4 5 6 | 3r 4 5 6 @40 | 3r 4l 5 6 @40", 1, 1)
+            ("1 2 3 | escape | 1l 2l 3l 4r | 4r 5 6 7 | 4r 5 6 7 @40 | 4r 5l 6 7 @40 | 4r 6l 7l", 1, 1)
+            ("1 2 3 | escape | 1l 2l 3r | 3r 4 5 6 | 3r 4 5 6 @40 | 3r 4l 5 6 @40 | 5l 6l", 1, 1)
             ("1 2 3 | escape | 1l 2l 3r | 3 4 5 | 3 4 5 @40 | 3l 4l 5l @40", 0, 0)
             // A spent finger lifts, and those that came beside it are free.
-            ("1 2 3 | escape | 1l 2l 3 | 3 4 5 | 3l 4 5 | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            ("1 2 3 | escape | 1l 2l 3 | 3 4 5 | 3l 4 5 | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40 | 5l 6l", 1, 1)
             // The spent finger counts wherever it stands, also behind a resting one.
             ("1 2 3 | escape | 1l 2l 3 | 3 4 5 | 3 4 5 @40 | 3 4l 5 @40", 0, 0)
             ("1 2 3 | escape | 1l 2l 3 | 4 3 5 | 4 3 5 @40 | 4l 3 5 @40", 0, 0)
@@ -962,15 +995,16 @@ test "switcher swipe: only fingers that lifted since a cancel swipe again" {
             ("1 8r 2 3 | escape | 1l 8r 2l 3 | 4 8r 5 3 | 4 8r 5 3 @40 | 4l 8r 5 3 @40", 0, 0)
             ("1 2 3 | click | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             // The resting finger comes first, in the middle or last.
-            ("4r 1 2 3 | 4r 1 2 3 @40 | 4r 1l 2 3 @40", 1, 1)
-            ("1 4r 2 3 | 1 4r 2 3 @40 | 1 4r 2l 3 @40", 1, 1)
-            ("1 2 4r 3 | 1 2 4r 3 @40 | 1 2 4r 3l @40", 1, 1)
-            ("1 2 3 4r | 1 2 3 4r @40 | 1 2 3l 4r @40", 1, 1)
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4r 1l 2 3 @40 | 4r 2l 3l", 1, 1)
+            ("1 4r 2 3 | 1 4r 2 3 @40 | 1 4r 2l 3 @40 | 4r 1l 3l", 1, 1)
+            ("1 2 4r 3 | 1 2 4r 3 @40 | 1 2 4r 3l @40 | 4r 1l 2l", 1, 1)
+            ("1 2 3 4r | 1 2 3 4r @40 | 1 2 3l 4r @40 | 1l 2l 4r", 1, 1)
             ("4r 1 2 | 4r 1 2 @40 | 4r 1l 2 @40", 0, 0)
             ("1 4r 2 | 1 4r 2 @40 | 1l 4r 2 @40", 0, 0)
-            // Coming to rest isn't a lift.
-            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l", 1, 0)
-            ("1 2 3 | 1 2 3 @40 | 1r 2l 3 @40", 1, 1)
+            // Resting holds the choice. Escape still cancels and a later lift accepts.
+            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | escape | 1 2 3 @52 | 1l 2l 3l", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | 1r 2l 3 @40 | 1l 3l", 1, 1)
             // A lift only counts without a cancel on any finger or the frame.
             ("1 2 3 | 1 2 3 @40 | 1x 2l 3l @40", 1, 0)
             ("1 2 3 | 1 2 3 @40 | 1l 2l 3x @40", 1, 0)
@@ -987,25 +1021,28 @@ test "switcher swipe: only fingers that lifted since a cancel swipe again" {
             ("1 2 3 | 1 2 3 @40 | - | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
             // One reported lift is enough if the others go in the same frame.
             ("1 2 3 | 1 2 3 @40 | 1l @40", 1, 1)
-            ("1 2 3 | 1 2 3 @40 | 1l 2s 3 @40", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | 1l 2s 3 @40 | 3l", 1, 1)
             // The lift of a finger outside the swipe.
             ("4r 1 2 3 | 4r 1 2 3 @40 | 4l 1 2 @40", 1, 0)
-            ("4r 1 2 3 | 4r 1 2 3 @40 | 4l 1 2 3 @40 | 1l 2 3 @40", 1, 1)
-            // What is left of a hand that accepted can't swipe with a new finger.
-            ("1 2 3 | 1 2 3 @40 | 1l 2 3 @40 | 2 3 4 | 2 3 4 @40 | 2l 3 4 @40", 1, 1)
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4l 1 2 3 @40 | 1l 2 3 @40 | 2l 3l", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | 1l 2 3 | 2 3 @52 | escape | 2l 3l", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 2 3 | wait | 2l 3l", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 2 3 | 1 2l 3", 1, 0)
+            // An unannounced replacement after a partial lift cancels.
+            ("1 2 3 | 1 2 3 @40 | 1l 2 3 @40 | 2 3 4 | 2 3 4 @40 | 2l 3 4 @40", 1, 0)
             // A swap of fingers and one finger too many.
             ("1 2 3 | 1 2 3 @40 | 1 2 4 @40 | 1 2 4 | 1 2 4 @40 | 1l 2l 4l @40", 1, 0)
             // Four fingers land for a gesture of macOS, and one lifts before the others move.
             ("1 2 3 4 | 1 2 3 4l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             ("8r 1 2 3 4 | 8r 1 2 3 4l | 8r 1 2 3 | 8r 1 2 3 @40 | 8r 1l 2l 3l @40", 0, 0)
             ("1 2 3 4 | 1l 2l 3l 4l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
-            ("1 2 3 4 | 1l 2l 3l 4 | 4 5 6 | 4l 5 6 | 5 6 7 | 5 6 7 @40 | 5l 6 7 @40", 1, 1)
+            ("1 2 3 4 | 1l 2l 3l 4 | 4 5 6 | 4l 5 6 | 5 6 7 | 5 6 7 @40 | 5l 6 7 @40 | 6l 7l", 1, 1)
             // The tap goes off, or it dies and a new one comes later.
             ("1 2 3 | off | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             ("1 2 | off | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
-            ("1 2 3 | off | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            ("1 2 3 | off | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40 | 5l 6l", 1, 1)
             ("1 2 3 | dead | new-tap | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
-            ("1 2 3 | dead | new-tap | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            ("1 2 3 | dead | new-tap | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40 | 5l 6l", 1, 1)
             // A lost lift is over after 5 seconds.
             ("1 2 3 | escape | wait-less | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             ("1 2 3 | escape | wait | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
@@ -1026,13 +1063,13 @@ test "switcher swipe: a canceled frame without fingers cancels" {
             ("1 2 3 | 1 2 3 @40 | ! | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l @52", 1, 0)
             ("1 2 3 | 1 2 3 @40 | none ! | 1l 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
             ("1 2 3 | 1 2 3 @40 | none ! | 4 5 6 | 4 5 6 @40 | 4l 5l 6l @40", 2, 1)
-            ("8r 1 2 3 | 8r 1 2 3 @40 | none ! | 8r 1l 2l 3l | 8r 5 6 7 | 8r 5 6 7 @40 | 8r 5l 6 7 @40", 2, 1)
+            ("8r 1 2 3 | 8r 1 2 3 @40 | none ! | 8r 1l 2l 3l | 8r 5 6 7 | 8r 5 6 7 @40 | 8r 5l 6 7 @40 | 8r 6l 7l", 2, 1)
             // Fingers that lift in the canceled frame are free.
             ("1 2 3 | 1 2 3 @40 | 1l 2l 3l @40 ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
             // Before a swipe opens, after it accepted, and with nothing on the trackpad.
             ("1 2 3 | none ! | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
             ("1 2 3 | none | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
-            ("1 2 3 | 1 2 3 @40 | + 1l 2 3 @40 | none ! | 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 2)
+            ("1 2 3 | 1 2 3 @40 | + 1l 2 3 @40 | none ! | 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
             ("none ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
             ("none | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
             ("tab | none ! | option-up", 1, 1)
@@ -1044,7 +1081,7 @@ test "switcher swipe: a canceled frame without fingers cancels" {
             ("1 2 3 | 1 2 3 @40 | 1 1l 2 @40", 1, 0)
             ("1 2 3 | 1 2 3 @40 | 1l 1r 2 3 @40", 1, 0)
             ("1 2 3 | 1 2 3 @40 | 1l 1 2 @40 | 1l 2l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
-            ("1 2 3 | 1 2 3 @40 | 1l 2 @40", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | 1l 2 @40 | 2l", 1, 1)
         ])
     } }
 }
@@ -1749,6 +1786,10 @@ test "switcher swipe: a finger is the same only in number and place" {
                 touches[0].mask = 2
                 touches[0].touching = false
                 deliver_touches(context, touches, [], false)
+                if same {
+                    assert std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.swipe.open }
+                    deliver_touches(context, lifts(0.4), [], false)
+                }
                 let end: SwitchCommand = if same { .Accept } else { .Cancel }
                 assert sent_commands(context) == [.Swipe(1), end]
                 std.hot.box_drop<SwitchKeys>(context)
@@ -1828,6 +1869,8 @@ priv struct KeyModel {
     from: i64 = 0
     steps: i64 = 0
     last_frame: f64 = 0.0
+    flick_time: f64 = 0.0
+    reach: i64 = 0
 }
 
 // The swipe is over. Every finger that siphon knows has to lift.
@@ -1950,6 +1993,11 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
     }
     if touching.len() < model.config.fingers {
         if swiping {
+            let left = model.prints.filter { p => swipe.contains(p.id) }
+            if same && !left.is_empty() && (lifted || left.len() == swipe.len() && (swipe.len() < 3 || touching.len() == 2)) {
+                if lifted { model.swipe = [p.id for p in left] }
+                return false
+            }
             model.expected.push(if lifted && same && model.steps != 0 { .Accept } else { .Cancel })
             model.showing = .Nothing
             model_spend(mut model)
@@ -1964,10 +2012,18 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
         model.steps = 0
         return false
     }
-    // The places are far from every step's edge.
-    let distance = (x - model.from).abs()
-    let steps: i64 = if distance == 0 { 0 } else if distance < 14 { 1 } else if distance == 17 { 2 } else { 3 }
-    if x < model.from { steps = -steps }
+    // The model sends frames together or several seconds apart. Treat the
+    // first batch as a flick, then count further travel in thousandths.
+    let distance = (x - model.from).abs() * 10
+    if distance != 0 && !swiping { model.flick_time = time; model.reach = 0 }
+    if time == model.flick_time { model.reach = std.num.max(model.reach, distance) }
+    let boundary: i64 = std.num.max(90, model.reach + 50)
+    let sign: i64 = if x < model.from { -1 } else { 1 }
+    let prior = sign * model.steps
+    let steps: i64 = if distance == 0 { 0 } else { sign }
+    if distance >= boundary - (if prior >= 2 { 12 } else { 0 }) { steps = 2 * sign }
+    if distance >= boundary + 50 - (if prior >= 3 { 12 } else { 0 }) { steps = 3 * sign }
+    if distance >= boundary + 100 - (if prior >= 4 { 12 } else { 0 }) { steps = 4 * sign }
     if steps != model.steps {
         model.steps = steps
         model.showing = .Swiping
@@ -2125,7 +2181,7 @@ test "switcher keys: every order keeps a key with whoever got its press" {
         let off_in_scan: u64 = 0
         // How often two fingers of one frame were in each pair of states.
         let pairs: Vec<u64> = Vec.filled(FINGER_STATES * FINGER_STATES, 0)
-        for round in 0i64..144 {
+        for round in 0i64..192 {
             let config = SwitchConfig {
                 activation: round % 4, navigation: round / 4 % 3
                 keyboard: round % 8 != 7, fingers: 3
@@ -2532,4 +2588,176 @@ test "switcher search: plain text keeps the library's ranking" {
     // Better score, then the shorter line, then the original order.
     let ties: Vec<str> = ["Mail budget overview", "Mail budget", "Mail b-u-d-g-e-t", "Mail budget"]
     assert search_windows(ties, "budget") == [1, 3, 0, 2]
+}
+
+test "switcher swipe: three continuous fingers can be renumbered before lift" {
+    // Built-in trackpad on macOS 27.4. All three IDs advanced together
+    // without a touch transition. The range exit sometimes cleared the ID.
+    let first: Vec<(i64, i64)> = [(4, 1), (3, 5), (2, 11)]
+    let next: Vec<(i64, i64)> = [(5, 1), (4, 5), (3, 11)]
+    for fault in 0..9 {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        swipe_frame(mut keys, numbered(first, 0.3), false, 0.0)
+        swipe_frame(mut keys, numbered(first, 0.4), false, 0.1)
+        let changed = numbered(next, 0.42)
+        for f in mut changed { f.mask = 100 }
+        changed[2].mask = 36
+        if fault == 2 { changed[0].contact.id = 4 }
+        if fault == 3 { changed[1].contact.slot = 8 }
+        if fault == 4 { changed[1].mask = 98 }
+        if fault == 5 { changed[2].mask = 4 }
+        swipe_frame(mut keys, changed, false, 0.2)
+        let up = numbered(next, 0.46)
+        up[0].touching = false
+        up[0].mask = if fault == 0 || fault == 7 { 66 } else { 67 }
+        if fault != 0 { up[0].contact.id = 0 }
+        if fault == 6 { up[0].contact.slot = 8 }
+        if fault == 8 { up[0].mask = 3 }
+        swipe_frame(mut keys, up, false, 0.3)
+        if fault < 2 || fault == 8 {
+            assert keys.swipe.open
+            let gone = numbered(next, 0.46)
+            for f in mut gone { f.touching = false; f.mask = 2 }
+            swipe_frame(mut keys, gone, false, 0.31)
+        }
+        let end: SwitchCommand = if fault < 2 || fault == 8 { .Accept } else { .Cancel }
+        assert keys.commands == [.Swipe(1), end]
+    }
+}
+
+test "switcher swipe: renumbering cannot restart an escaped hand" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_frame(mut keys, hand(0.3), false, 0.0)
+    swipe_frame(mut keys, hand(0.4), false, 0.1)
+    assert switch_key_event(mut keys, 10, 53, 0)
+    for x in [0.42f64, 0.52] {
+        let moved = hand(x)
+        for f in mut moved { f.contact.id += 1; f.mask = 100 }
+        swipe_frame(mut keys, moved, false, x)
+    }
+    assert keys.commands == [.Swipe(1), .Cancel]
+}
+
+test "switcher swipe: a trailing finger can drift while the hand moves right" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_frame(mut keys, hand(0.3), false, 0.0)
+    swipe_frame(mut keys, hand(0.4), false, 0.1)
+    let moved = hand(0.54)
+    moved[2].contact.y += 0.27
+    moved[1].contact.y += 0.19
+    moved[0].contact.y += 0.17
+    swipe_frame(mut keys, moved, false, 0.2)
+    assert keys.swipe.open
+    // A single contact also changed identity and back during the drift.
+    moved[1].mask = 100
+    moved[1].contact.id = 5
+    swipe_frame(mut keys, moved, false, 0.3)
+    moved[1].contact.id = 2
+    swipe_frame(mut keys, moved, false, 0.4)
+    swipe_frame(mut keys, lifts(0.54), false, 0.5)
+    assert keys.commands == [.Swipe(1), .Accept]
+}
+
+test "a swipe can accept the next window without building keyboard search text" {
+    let fixture = fake_session(["One", "Two"], true, 1, .Swipe(1))
+    let session = start_session(fixture.panel, move fixture.choices, 1, [], .Swipe(1))
+    assert chosen(session) == .Some(1)
+}
+
+test "a delayed trackpad callback does not stretch a quick flick into browsing" {
+    let desk = std.hot.box_new(Desk { time: 7.0 })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        for i in 0..4 {
+            let x: Vec<f64> = [0.3, 0.35, 0.55, 0.64]
+            let ms: Vec<u64> = [7000, 7030, 7140, 7500]
+            let event = gesture_event(hand(x[i]), [], 4)
+            defer Mac.cf_release(event)
+            TouchFixture.stamp(event, ms[i] * 1000000)
+            with_desk(desk) { mut d => d.time = if i < 2 { 7.04 } else { 7.51 } }
+            switch_gesture(mut keys, event)
+            if i == 2 { assert keys.commands == [.Swipe(1)] }
+        }
+        assert keys.commands == [.Swipe(1), .Swipe(2)]
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "a finger slipping over the edge holds the highlighted window and can rejoin" {
+    for edge in [0u64, 2] {
+        for vertical in [false, true] {
+            let keys = SwitchKeys { config: SwitchConfig { fingers: 3, vertical } }
+            for x in [0.3f64, 0.36] {
+                let frame = hand(x)
+                if vertical { for f in mut frame { f.contact.y = x; f.contact.x = 0.3 } }
+                swipe_frame(mut keys, frame, false, x)
+            }
+            let pair = hand(0.36)
+            pair[edge].touching = false
+            pair[edge].mask = 66
+            swipe_frame(mut keys, pair, false, 0.4)
+            assert keys.commands == [.Swipe(1)] && keys.swipe.open
+            let back = hand(0.61)
+            back[edge].mask = 98
+            back[edge].contact.id = 9
+            back[edge].contact.slot = 9
+            swipe_frame(mut keys, back, false, 0.56)
+            assert keys.commands == [.Swipe(1)] && keys.swipe.open
+            for f in mut back {
+                f.mask = 4
+                if vertical { f.contact.y += 0.06 } else { f.contact.x += 0.06 }
+            }
+            swipe_frame(mut keys, back, false, 0.75)
+            assert keys.commands == [.Swipe(1), .Swipe(2)]
+            for f in mut back { f.touching = false; f.mask = 2 }
+            swipe_frame(mut keys, back, false, 0.8)
+            assert keys.commands == [.Swipe(1), .Swipe(2), .Accept]
+        }
+    }
+}
+
+test "a staggered release waits for the last finger and accepts only once" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_frame(mut keys, hand(0.3), false, 0.0)
+    swipe_frame(mut keys, hand(0.39), false, 0.1)
+    for i in 0..3 {
+        let frame = [touch_of(j.to_i64() + 1, if i == j { .Lifting } else { .Touching }, 0.39) for j in i..3]
+        swipe_frame(mut keys, frame, false, 0.2 + i.to_f64() * 0.02)
+        if i < 2 { assert keys.commands == [.Swipe(1)] }
+    }
+    assert keys.commands == [.Swipe(1), .Accept]
+}
+
+test "identity-only trackpad changes survive a reversal without a position flag" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    let old: Vec<(i64, i64)> = [(5, 2), (4, 8), (3, 10)]
+    let new: Vec<(i64, i64)> = [(4, 2), (3, 8), (2, 10)]
+    swipe_frame(mut keys, numbered(old, 0.3), false, 0.0)
+    swipe_frame(mut keys, numbered(old, 0.4), false, 0.1)
+    let frame = numbered(new, 0.4)
+    frame[0].mask = 32
+    frame[1].mask = 100
+    frame[2].mask = 96
+    swipe_frame(mut keys, frame, false, 0.2)
+    swipe_frame(mut keys, numbered(new, 0.24), false, 0.4)
+    assert keys.commands == [.Swipe(1), .Swipe(-1)] && keys.swipe.open
+}
+
+test "a returning slot can have the touchdown flag on a different finger" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    let slots: Vec<(i64, i64)> = [(4, 3), (3, 5), (2, 10)]
+    swipe_frame(mut keys, numbered(slots, 0.3), false, 0.0)
+    swipe_frame(mut keys, numbered(slots, 0.4), false, 0.1)
+    let edge = numbered(slots, 0.4)
+    edge[0].mask = 64
+    edge[1].mask = 66
+    edge[1].touching = false
+    edge[2].mask = 68
+    swipe_frame(mut keys, edge, false, 0.2)
+    let back = numbered(slots, 0.4)
+    back[0].mask = 98
+    back[1].mask = 64
+    back[2].mask = 64
+    swipe_frame(mut keys, back, false, 0.361)
+    assert keys.swipe.open && keys.commands == [.Swipe(1)]
 }

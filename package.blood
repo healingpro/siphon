@@ -42,7 +42,7 @@ Package {
             "CFRunLoopRemoveSource", "CGColor", "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventCreateMouseEvent", "CGEventGetLocation",
             "CGEventGetFlags", "CGEventCreateCopy", "CGEventGetIntegerValueField", "CGEventTapPostEvent",
             "siphon_switch_key", "CGEventTapCreate", "siphon_dock_click", "CGEventPost", "CGEventPostToPid", "CGEventSetType", "CGEventTapCreateForPid",
-            "CGEventCreate", "CGEventCreateData", "CGEventCreateFromData", "CGEventSetTimestamp",
+            "CGEventCreate", "CGEventCreateData", "CGEventCreateFromData", "CGEventSetTimestamp", "CGEventGetTimestamp",
             "mutableCopy", "appendData:", "mach_absolute_time",
             "CGEventTapEnable", "CGEventTapIsEnabled", "CGPreflightPostEventAccess", "CGPreflightScreenCaptureAccess",
             "CGRequestScreenCaptureAccess", "URLForApplicationWithBundleIdentifier:",

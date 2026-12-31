@@ -1,7 +1,7 @@
 namespace siphon
 
 priv const SAMPLE_HEIGHT: f64 = 316.0
-priv const SETTINGS_HEIGHT: f64 = 2246.0
+priv const SETTINGS_HEIGHT: f64 = 2282.0
 priv const SIZE_STEP: i64 = 25
 priv const MIN_THUMBNAIL: i64 = 75
 priv const MAX_THUMBNAIL: i64 = 150
@@ -23,7 +23,7 @@ priv struct Settings {
     general: Obj, dock: Obj, timing: Obj, windows: Obj, appearance: Obj, capture: Obj, permissions: Obj
     sample: Obj, thumbnail: Row, background: Row, header: Row, titles: Row, points: Row, truncate: Row
     quality: Row, rate: Row, keep: Row
-    switching: Obj, activation: Row, navigation: Row, monitor: Row, placement: Row, native: Row, fingers: Row, direction: Row, sensitivity: Row, warning: Obj, gesture_links: Obj
+    switching: Obj, activation: Row, navigation: Row, monitor: Row, placement: Row, native: Row, fingers: Row, direction: Row, reverse_rows: Row, sensitivity: Row, warning: Obj, gesture_links: Obj
     login: Row, hide: Row, dock_click: Row, quick: Row, indicator: Row, switcher: Row, hover: Row, dismissal: Row, minimized: Row, space: Row, excluded: Row, access: Row, record: Row
 }
 
@@ -123,6 +123,7 @@ priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     let native = row(parent, "Command-Tab previews", "Show windows above the macOS switcher.", toggle(delegate, c"changeSwitcher:"))
     let fingers = row(parent, "Trackpad switching", "Swipe to select. Lift to switch or press Esc to cancel.", choice(delegate, c"changeSwitcher:", ["Off", "Three fingers", "Four fingers"]))
     let direction = row(parent, "Swipe direction", "", choice(delegate, c"changeSwitcher:", ["Horizontal", "Vertical"]))
+    let reverse_rows = row(parent, "Reverse row direction", "Move up to select the lower row with three fingers.", toggle(delegate, c"changeSwitcher:"))
     let sensitivity = row(parent, "Swipe sensitivity", "", slider(delegate, 5, 20, 1, c"changeSwitcher:"))
     Mac.continuous(sensitivity.control, false)
     let warning = Mac.wrapping_label(Mac.class_named(c"NSTextField"), ns(""))
@@ -155,7 +156,7 @@ priv fn make_settings(delegate: Obj) -> Settings needs { Mac } {
     Settings {
         window, search, empty, general, dock, timing, windows, appearance, capture, quality, rate, keep, permissions
         sample, thumbnail, background, header, titles, points, truncate
-        switching, activation, navigation, monitor, placement, native, fingers, direction, sensitivity, warning, gesture_links
+        switching, activation, navigation, monitor, placement, native, fingers, direction, reverse_rows, sensitivity, warning, gesture_links
         login, hide, dock_click, quick, indicator, switcher, hover, dismissal, minimized, space, excluded, access, record
     }
 }
@@ -186,8 +187,8 @@ priv fn filter(settings: Settings) needs { Mac } {
     y = category(settings.timing, [settings.hover, settings.dismissal], query, y, .None)
     let switch_query = if Mac.contains(ns("Trackpad switching"), query) { ns("") } else { query }
     y = category(settings.switching, [settings.switcher, settings.activation, settings.navigation, settings.monitor,
-                                      settings.placement, settings.native, settings.fingers, settings.direction, settings.sensitivity], switch_query, y, .None)
-    let visible = !Mac.is_hidden(settings.fingers.view) || !Mac.is_hidden(settings.direction.view) || !Mac.is_hidden(settings.sensitivity.view)
+                                      settings.placement, settings.native, settings.fingers, settings.direction, settings.reverse_rows, settings.sensitivity], switch_query, y, .None)
+    let visible = !Mac.is_hidden(settings.fingers.view) || !Mac.is_hidden(settings.direction.view) || !Mac.is_hidden(settings.reverse_rows.view) || !Mac.is_hidden(settings.sensitivity.view)
     let warn = visible && Mac.length(Mac.value(settings.warning)) > 0
     let height = if warn { Mac.fitting_size(settings.warning, move Point { x: 396.0, y: 500.0 }).y } else { 0.0 }
     y = place(settings.warning, warn, y, height)

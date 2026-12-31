@@ -9,6 +9,8 @@
   "markers": {
     "gui": ["keyboard switcher", "folder navigation", "media playback", "window frames", "resized frames", "other-Space frames"],
     "switcher": ["Command-Tab previews"],
+    "click": ["Dock click modes"],
+    "quit": ["Dock Quick quit"],
     "touch": ["simulated trackpad contacts"],
     "spaces": ["Space preview frames", "frozen-app frames"],
     "actions": ["preview actions"],
