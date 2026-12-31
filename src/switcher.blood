@@ -1,7 +1,7 @@
 namespace siphon
 
 @derive(Eq, Show)
-priv enum SwitchCommand { Swipe(i64), Next, Previous, Accept, Cancel, Type(str), Delete }
+priv enum SwitchCommand { Swipe(i64), Lower(i64), Next, Previous, Accept, Cancel, Type(str), Delete }
 
 priv struct SwitchKeys {
     config: SwitchConfig = SwitchConfig {}
@@ -389,7 +389,7 @@ priv struct Switcher {
     panel: Obj, choices: Vec<Candidate>, index: u64, front: i32
     trackpad: bool = false, cancel: bool = false
     strip: Option<SwipeStrip> = .None
-    displacement: i64 = 0
+    displacement: i64 = 0, lower: bool = false
     lines: Vec<str>, matches: Vec<u64>, query: str = ""
 }
 
@@ -428,11 +428,17 @@ priv fn chosen(session: Switcher) -> Option<u64> {
 }
 
 priv fn update_selection(mut session: Switcher, command: SwitchCommand) {
-    if command is .Swipe(steps) {
+    if command is .Swipe(_) || command is .Lower(_) {
+        let steps = if command is .Swipe(n) { n } else if command is .Lower(m) { m } else { 0 }
         let current = session.choices[0].rank == 0
         session.displacement = swipe_offset(current, steps)
         session.index = swipe_index(session.choices.len(), current, steps)
-        session.cancel = steps == 0 || (current && session.index == 0)
+        session.lower = false
+        if session.strip is .Some(strip) && strip.cards.len() > strip.columns {
+            session.lower = command is .Lower(_)
+            session.index = grid_position(session.choices.len(), strip.columns, session.displacement, session.lower).index
+        }
+        session.cancel = (!session.lower && steps == 0) || (current && session.index == 0)
         return
     }
     if command == .Next || command == .Previous {
@@ -515,7 +521,7 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
     let area = switch_area()
     let placement = integer_setting("switchPosition", 0, 0, 2)
     let horizontal = trackpad && state.keyboard is .Some(tap) && !tap.config.vertical
-    let layout = strip_layout(area, placement, choices.len())
+    let layout = strip_layout(area, placement, choices.len(), horizontal && state.keyboard is .Some(k) && k.config.fingers == 3)
     let frame = if horizontal { layout.frame } else { switch_frame(area, placement, if trackpad { SWIPE_HEIGHT } else { 96.0 }) }
     let panel = floating_panel(frame)
     Mac.ignore_mouse(panel, true)
@@ -527,7 +533,19 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
         }
     }
     let session = start_session(panel, move choices, front, move lines, command)
-    if horizontal { session.strip = .Some(new_strip(panel, layout)) }
+    if horizontal {
+        if layout.count > layout.columns && state.keyboard is .Some(tap) {
+            std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys =>
+                if keys.swipe.open {
+                    keys.swipe.second_step = std.f64.min(keys.swipe.second_step, 0.11)
+                    keys.swipe.grid_total = session.choices.len()
+                    keys.swipe.grid_current = session.choices[0].rank == 0
+                }
+            }
+        }
+        session.strip = .Some(new_strip(panel, layout))
+        update_selection(mut session, command)
+    }
     state.switcher = .Some(move session)
 }
 

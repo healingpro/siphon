@@ -11,6 +11,11 @@ priv struct SwitchSwipe {
     open: bool = false
     // Preserve the last three-finger displacement while only the survivors remain.
     travel: f64 = 0.0
+    lower: bool = false
+    row_origin: f64 = 0.0
+    // The panel supplies these limits once it has scanned the windows.
+    grid_total: u64 = 0
+    grid_current: bool = false
     browse_after: f64 = 0.0
     second_step: f64 = 0.15
     reach: f64 = 0.0
@@ -99,6 +104,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
                 return
             }
             keys.swipe.origin = contacts.clone()
+            keys.swipe.row_origin = if keys.swipe.lower { 0.12 } else { 0.0 }
             for c in mut keys.swipe.origin {
                 if keys.config.vertical { c.y -= keys.swipe.travel } else { c.x -= keys.swipe.travel }
             }
@@ -108,7 +114,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     if contacts.len() < required {
         if keys.swipe.open {
             let known = contacts.all { c => has_finger(keys.swipe.origin, c) }
-            keys.commands.push(if lifted && known && keys.swipe.steps != 0 { .Accept } else { .Cancel })
+            keys.commands.push(if lifted && known && (keys.swipe.steps != 0 || keys.swipe.lower) { .Accept } else { .Cancel })
             spend_fingers(mut keys)
         } else { keys.swipe.origin.clear() }
         return
@@ -122,6 +128,8 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     let lowest = 1.0
     let highest = -1.0
     let cross_total = 0.0
+    let cross_low = 1.0
+    let cross_high = -1.0
     let off_axis: u64 = 0
     let forward = true
     let backward = true
@@ -141,8 +149,10 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
             if !keys.swipe.open || required != 3 { cancel_swipe(mut keys); return }
             // During reversal the along-axis distance goes through zero.
             // Judge drift against the hand's reach before that reversal.
-            if across.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
+            if keys.config.vertical && across.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
         }
+        cross_low = std.f64.min(cross_low, across)
+        cross_high = std.f64.max(cross_high, across)
         cross_total += across
         let aligned = along.abs() >= (if required == 3 { 1.3 } else { 2.0 }) * across.abs()
         forward = forward && aligned && along * scale >= 0.03
@@ -160,6 +170,22 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     }
     // The median keeps one slipping finger from driving the picker.
     let travel = (total - lowest - highest) / (required.to_f64() - 2.0)
+    // Discard motion beyond the last column. A small reversal should
+    // move back one card even after a sweep to the edge of the pad.
+    if keys.swipe.grid_total > 0 {
+        let span = (keys.swipe.grid_total + 1) / 2
+        let home = (span - 1) / 2
+        let limit = if travel < 0.0 { home } else if keys.swipe.grid_current { span - home - 1 } else { span - home }
+        let edge = if limit == 1 { 0.055 } else { keys.swipe.second_step + 0.05 * (limit.to_f64() - 2.0) + 0.02 }
+        // Keep a quick flick on the adjacent card without making its
+        // entire distance part of the next column's threshold.
+        if time < keys.swipe.browse_after { edge = std.f64.min(edge, 0.06) }
+        let bounded = std.num.clamp(travel, -edge / scale, edge / scale)
+        if bounded != travel {
+            for c in mut keys.swipe.origin { c.x += travel - bounded }
+            travel = bounded
+        }
+    }
     // A quick flick moves one window. Track its reach while the picker
     // opens so holding still never advances it. Further motion browses.
     keys.swipe.travel = travel
@@ -169,10 +195,23 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         keys.swipe.second_step = std.f64.max(keys.swipe.second_step, scaled.abs() + 0.05)
     }
     let steps = swipe_steps(scaled, keys.swipe.steps, keys.swipe.second_step)
-    if keys.swipe.steps == steps { return }
+    // Lock the initial swipe horizontally. A turn after opening moves
+    // between rows. The median ignores one trailing finger and the two
+    // thresholds prevent oscillation near the boundary.
+    let lower = keys.swipe.lower
+    if required == 3 && !keys.config.vertical {
+        let y = cross_total - cross_low - cross_high
+        if !keys.swipe.open { keys.swipe.row_origin = y }
+        // Ignore excess motion past either row so reversal stays local.
+        keys.swipe.row_origin = std.num.clamp(keys.swipe.row_origin, y - 0.02, y + 0.14)
+        let down = keys.swipe.row_origin - y
+        lower = down >= (if lower { 0.045 } else { 0.105 })
+    }
+    if keys.swipe.steps == steps && keys.swipe.lower == lower { return }
+    keys.swipe.lower = lower
     keys.swipe.open = true
     keys.swipe.steps = steps
-    keys.commands.push(.Swipe(steps))
+    keys.commands.push(if lower { .Lower(steps) } else { .Swipe(steps) })
 }
 
 // A finger as the trackpad reports it. Mask bit 1 marks a change of touching, 7 a
@@ -224,6 +263,25 @@ priv fn cleared_lift(origin: Vec<Contact>, fingers: Vec<Touch>, up: Touch) -> bo
     true
 }
 
+// Following a partial lift, macOS can renumber the remaining slots
+// together. Only follow explicit, position-continuous identity changes.
+priv fn renumber_survivors(mut swipe: SwitchSwipe, fingers: Vec<Touch>) {
+    if !swipe.open || swipe.origin.len() >= 3 { return }
+    for c in mut swipe.origin {
+        let .Some(i) = fingers.find_index({ f => f.contact.slot == c.slot }) else { continue }
+        let f = fingers[i]
+        if fingers.any({ other => other.contact.slot == c.slot && other.contact.id != f.contact.id }) { continue }
+        let cleared = !f.touching && f.contact.id == 0 && (f.mask == 3 || f.mask == 67)
+        let changed = f.contact.id > 0 && f.contact.id != c.id && (f.mask == 32 || f.mask == 96
+            || f.mask == 36 || f.mask == 100 || (!f.touching && (f.mask == 34 || f.mask == 98)))
+        if !cleared && !changed { continue }
+        if fingers.any({ other => other.contact.slot != c.slot && other.touching && other.contact.id == f.contact.id }) { continue }
+        let .Some(j) = swipe.here.find_index({ old => old.slot == c.slot && old.id == c.id }) else { continue }
+        let old = swipe.here[j]
+        if (old.x - f.contact.x).abs() <= 0.05 && (old.y - f.contact.y).abs() <= 0.05 { c.id = f.contact.id }
+    }
+}
+
 // Only a finger that reports its own lift can accept. A finger that is missing,
 // canceled or no longer touching without that report is gone too, but cancels.
 priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
@@ -239,6 +297,7 @@ priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, 
         update_identities(mut keys.swipe.origin, fingers)
         update_identities(mut keys.swipe.spent, fingers)
     }
+    if !cancelled && keys.config.fingers == 3 { renumber_survivors(mut keys.swipe, fingers) }
     let contacts: Vec<Contact> = []
     let resting: Vec<Contact> = []
     let landed: bool = false

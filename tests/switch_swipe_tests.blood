@@ -25,7 +25,7 @@ priv struct TouchRun { context: u64, count: u32, vertical: bool, scale: f64 }
 // Build a hand and individual finger contacts, including range/touch
 // transitions on first and last frames. Only the fixture uses the private
 // serialized CGEvent fields for the HID payload and gesture subtype.
-priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f64) needs { Mac, TouchFixture, Pointer, KeyFixture } {
+priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f64, dy: f64 = 0.0) needs { Mac, TouchFixture, Pointer, KeyFixture } {
     let hand = symbol(c"IOHIDEventCreateDigitizerEvent")
     let finger = symbol(c"IOHIDEventCreateDigitizerFingerEvent")
     let append = symbol(c"IOHIDEventAppendEvent")
@@ -40,7 +40,7 @@ priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f
         let resting = phase == .Rest && i == count
         let offset = if resting { 0.0 } else { distance }
         let x = 0.32 + 0.05 * i.to_f64() + (if vertical { 0.0 } else { offset })
-        let y = 0.45 + (if vertical { offset } else { 0.0 })
+        let y = 0.45 + dy + (if vertical { offset } else { 0.0 })
         let id = if phase == .Replace && i == 1 || phase == .ForeignLift { 42 } else { i }
         let edge = phase == .Edge && i == count
         let flags: u32 = if edge { 66 } else if phase == .Return && i == count { 98 } else if resting { 512 } else { mask }
@@ -181,10 +181,10 @@ test "interrupted swipes cannot accept or reopen before release" {
     }
 }
 
-priv fn touch_frame(run: TouchRun, phase: TouchPhase, travel: f64, expected: Vec<SwitchCommand>)
+priv fn touch_frame(run: TouchRun, phase: TouchPhase, travel: f64, expected: Vec<SwitchCommand>, dy: f64 = 0.0)
     needs { Mac, TouchFixture, Pointer, KeyFixture, std.sys.Stdio } {
     let before = now()
-    post_contacts(run.count, phase, run.vertical, travel / run.scale)
+    post_contacts(run.count, phase, run.vertical, travel / run.scale, dy)
     // Wait for this frame, even when it should produce no command.
     while now() - before < 1.0 {
         if (std.hot.with_box<SwitchKeys, bool>(run.context) { keys => keys.swipe.time >= before }) { break }
@@ -244,13 +244,17 @@ priv fn check_picker(token: u64, original: Obj, selected: Obj, panel: i64) -> i6
         if session.strip is .Some(strip) {
             let .Some(slot) = strip.slot else { return 0 }
             assert strip.cards[slot].index == .Some(session.index)
-            let right = 0.0
+            let right: f64 = 0.0
             for i in 0..strip.cards.len() {
                 let card = strip.cards[i]
                 let frame = Mac.frame(card.view)
-                assert frame.x >= right && frame.y == Mac.frame(strip.cards[0].view).y
+                if i == strip.columns { right = 0.0 }
+                let y = Mac.frame(strip.cards[0].view).y - (i / strip.columns).to_f64() * 176.0
+                assert frame.x >= right && frame.y == y
                 right = frame.x + frame.w
-                assert card.index == .Some((session.index + session.choices.len() - slot + i) % session.choices.len())
+                if strip.cards.len() == strip.columns {
+                    assert card.index == .Some((session.index + session.choices.len() - slot + i) % session.choices.len())
+                }
                 let highlighted = Mac.get_border(Mac.layer(card.view)) > 0.0
                 assert highlighted == (i == slot)
             }
@@ -288,7 +292,9 @@ test "live simulated trackpad contacts switch windows through the session tap" {
         let b = test_window("Photo library", 420.0, false)
         let c = test_window("Reading list", 780.0, false)
         let d = test_window("Reading list", 860.0, false)
-        let windows = [d, c, b, a]
+        let e = test_window("Calendar", 180.0, false)
+        let f = test_window("Inbox", 240.0, false)
+        let windows = [f, e, d, c, b, a]
         defer { for window in windows { Mac.close(window); Mac.release(window) } }
         let me = Mac.current(Mac.class_named(c"NSRunningApplication"))
         for window in windows { Mac.show(window) }
@@ -310,7 +316,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                 pump_events(0.15)
                 assert Mac.active(me) && Mac.key_window(app()) == .Some(a)
                 let listed = read_windows(me, [], true, false, 0.5)
-                assert listed.complete && listed.windows.len() == 4
+                assert listed.complete && listed.windows.len() == windows.len()
                 Mac.save_integer(defaults(), count.to_i64() - 2, ns("switchFingers"))
                 let context = std.hot.with_box_mut<App, u64>(token) { state =>
                     state.trusted = true
@@ -391,6 +397,29 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                     assert check_picker(token, a, b, panel) == panel
                 }
                 pump_events(0.35)
+                if count == 3 && !vertical {
+                    touch_frame(run, .Move, 0.07, [.Lower(1)], -0.14)
+                    assert std.hot.with_box_mut<App, bool>(token) { state => drive_switcher(mut state) }
+                    pump_events(0.03)
+                    assert Mac.key_window(app()) == .Some(a)
+                    std.hot.with_box<App, ()>(token) { state =>
+                        let .Some(s) = state.switcher else { assert false; return }
+                        let .Some(strip) = s.strip else { assert false; return }
+                        let .Some(slot) = strip.slot else { assert false; return }
+                        assert Mac.visible(s.panel) && Mac.window_number(s.panel) == panel
+                        assert chosen(s) == .Some(s.index) && s.lower && slot >= strip.columns && strip.cards[slot].index == .Some(s.index)
+                        let below = strip.cards[slot].view
+                        let above = strip.cards[slot - strip.columns].view
+                        assert Mac.frame(below).x == Mac.frame(above).x && Mac.frame(below).y < Mac.frame(above).y
+                        assert Mac.get_border(Mac.layer(below)) > 0.0 && Mac.get_border(Mac.layer(above)) == 0.0
+                    }
+                    touch_frame(run, .Move, 0.07, [.Swipe(1)])
+                    assert check_picker(token, a, b, panel) == panel
+                    touch_frame(run, .End, 0.07, [.Accept])
+                    check_release(token, b)
+                    std.sys.Stdio.eprintln("verified contacts=$count vertical=$vertical sensitivity=$sensitivity grid down and up")
+                    continue
+                }
                 let second = if count == 3 { 0.13 } else { 0.16 }
                 touch_frame(extra, .Rest, second, [.Swipe(2)])
                 assert check_picker(token, a, c, panel) == panel
@@ -534,4 +563,66 @@ test "short continuation browses after a flick and small corrections stay put" {
     swipe_frame(mut keys, hand(0.386), false, 0.4)
     swipe_frame(mut keys, lifts(0.386), false, 0.45)
     assert keys.commands == [.Swipe(1), .Swipe(2), .Accept]
+}
+
+test "a deliberate downward turn holds the picker and the same column" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.04, 0.0), 0.1, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.04, -0.14), 0.4, false, false)
+    assert keys.swipe.open && keys.commands == [.Swipe(1), .Lower(1)]
+    swipe_sample(mut keys, hand_at(3, 0.04, -0.08), 0.45, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.10, -0.08), 0.5, false, false)
+    swipe_sample(mut keys, hand_at(3, 0.0, -0.08), 0.6, false, false)
+    swipe_sample(mut keys, [], 0.7, true, false)
+    assert keys.commands == [.Swipe(1), .Lower(1), .Lower(2), .Lower(0), .Accept]
+}
+
+test "two surviving slots can be renumbered immediately after an edge slip" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    let ids: Vec<(i64, i64)> = [(2, 5), (4, 7), (3, 11)]
+    swipe_frame(mut keys, numbered(ids, 0.3), false, 0.0)
+    swipe_frame(mut keys, numbered(ids, 0.4), false, 0.1)
+    let frame = numbered(ids, 0.4)
+    frame[0].touching = false
+    frame[0].mask = 66
+    swipe_frame(mut keys, frame, false, 0.2)
+    for f in mut frame { f.contact.id -= 1; f.mask = if f.touching { 100 } else { 96 } }
+    swipe_frame(mut keys, frame, false, 0.215)
+    assert keys.swipe.open && keys.commands == [.Swipe(1)]
+}
+
+test "a staggered lift can clear the last IDs without a premature switch" {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    let ids: Vec<(i64, i64)> = [(3, 1), (4, 8), (2, 9)]
+    swipe_frame(mut keys, numbered(ids, 0.3), false, 0.0)
+    swipe_frame(mut keys, numbered(ids, 0.4), false, 0.1)
+    let frame = numbered(ids, 0.4)
+    frame[0].touching = false
+    frame[0].mask = 2
+    swipe_frame(mut keys, frame, false, 0.2)
+    assert keys.commands == [.Swipe(1)]
+    for f in mut frame { f.touching = false; f.contact.id = 0 }
+    frame[0].mask = 1
+    frame[1].contact.id = 3
+    frame[1].mask = 34
+    frame[2].mask = 3
+    swipe_frame(mut keys, frame, false, 0.216)
+    assert keys.commands == [.Swipe(1), .Accept]
+}
+
+test "a long sweep can reverse one column without retracing the overshoot" {
+    for sign in [-1.0f64, 1.0] {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
+        swipe_sample(mut keys, hand_at(3, sign * 0.04, 0.0), 0.1, false, false)
+        keys.swipe.grid_total = 10
+        keys.swipe.grid_current = true
+        swipe_sample(mut keys, hand_at(3, sign * 0.19, 0.0), 0.2, false, false)
+        assert keys.swipe.steps.abs() == 1 && keys.swipe.second_step <= 0.11
+        swipe_sample(mut keys, hand_at(3, sign * 0.32, 0.0), 0.5, false, false)
+        assert keys.swipe.steps.abs() == 2
+        swipe_sample(mut keys, hand_at(3, sign * 0.27, 0.0), 0.6, false, false)
+        assert keys.swipe.steps.abs() == 1
+    }
 }

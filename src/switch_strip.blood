@@ -2,18 +2,35 @@ namespace siphon
 
 // Keep the cards stationary until the selection crosses a visible edge.
 @derive(Copy)
-priv struct StripLayout { frame: Rect, count: u64, pitch: f64 }
+priv struct StripLayout { frame: Rect, count: u64, columns: u64, pitch: f64 }
 
-priv fn strip_layout(area: Rect, placement: i64, total: u64) -> StripLayout {
+priv fn strip_layout(area: Rect, placement: i64, total: u64, grid: bool = true) -> StripLayout {
     let available = std.f64.max(1.0, area.w - 48.0)
     let capacity = std.num.clamp((available / 190.0).floor().to_u64(), 1, 5)
-    let count = std.num.min(capacity, total)
-    let pitch = std.f64.min(232.0, available / count.to_f64())
-    let width = pitch * count.to_f64() + 16.0
-    let frame = switch_frame(area, placement, 216.0)
+    let two = grid && total >= 5 && area.h >= 392.0 && capacity >= 2
+    let columns = std.num.min(capacity, if two { (total + 1) / 2 } else { total })
+    let count = if two { std.num.min(total, 2 * columns) } else { columns }
+    let pitch = std.f64.min(232.0, available / columns.to_f64())
+    let width = pitch * columns.to_f64() + 16.0
+    let frame = switch_frame(area, placement, if two { 392.0 } else { 216.0 })
     frame.w = width
     frame.x = area.x + (area.w - width) / 2.0
-    StripLayout { frame, count, pitch }
+    StripLayout { frame, count, columns, pitch }
+}
+
+// A fixed origin keeps cards in place on reversal. Pan both rows together
+// when there are more columns than the screen can show.
+@derive(Copy)
+priv struct GridPosition { index: u64, slot: u64, first: u64 }
+
+priv fn grid_position(total: u64, columns: u64, offset: i64, lower: bool) -> GridPosition {
+    let span = (total + 1) / 2
+    let home = (span - 1) / 2
+    let last = if lower { total - span } else { span }
+    let col = std.num.clamp(home.to_i64() + offset, 0, last.to_i64() - 1).to_u64()
+    let first = std.num.clamp(col.to_i64() - ((columns - 1) / 2).to_i64(), 0, (span - columns).to_i64()).to_u64()
+    let index = (total + col + (if lower { span } else { 0 }) - home) % total
+    GridPosition { index, slot: col - first + (if lower { columns } else { 0 }), first }
 }
 
 // Keep the signed displacement across wraparound. A move from window
@@ -30,7 +47,7 @@ priv struct SwipeCard {
 }
 
 priv struct SwipeStrip {
-    cards: Vec<SwipeCard>, help: Obj, counter: Obj, snapshots: Obj
+    columns: u64, cards: Vec<SwipeCard>, help: Obj, counter: Obj, snapshots: Obj
     slot: Option<u64> = .None, displacement: i64 = 0, cancel: bool = false
     allowed: bool, requested: Set<u64> = Set.new()
 }
@@ -42,7 +59,9 @@ priv fn new_strip(panel: Obj, layout: StripLayout) -> SwipeStrip needs { Mac } {
     let cards: Vec<SwipeCard> = []
     let w = layout.pitch - 8.0
     for i in 0..layout.count {
-        let card = view(c"NSView", rect(12.0 + layout.pitch * i.to_f64(), 36.0, w, 168.0))
+        let x = 12.0 + layout.pitch * (i % layout.columns).to_f64()
+        let y = layout.frame.h - 180.0 - 176.0 * (i / layout.columns).to_f64()
+        let card = view(c"NSView", rect(x, y, w, 168.0))
         rounded(card, 12.0)
         Mac.border_color(Mac.layer(card), Mac.cg_color(Mac.accent(colors)))
         let preview = image_view(rect(10.0, 51.0, w - 20.0, 107.0), .None)
@@ -64,7 +83,7 @@ priv fn new_strip(panel: Obj, layout: StripLayout) -> SwipeStrip needs { Mac } {
     Mac.content(panel, root)
     let snapshots = create(c"NSCache")
     Mac.limit(snapshots, 16)
-    SwipeStrip { cards, help, counter, snapshots, allowed: Mac.recording() }
+    SwipeStrip { columns: layout.columns, cards, help, counter, snapshots, allowed: Mac.recording() }
 }
 
 // Capture only visible windows, off the event tap and main thread. Every
@@ -103,24 +122,44 @@ priv fn request_snapshot(token: u64, worker: Obj, generation: u64, index: u64, i
 priv fn update_strip(mut state: App) needs { Mac, Private, objc.BlockSys } {
     let .Some(current) = state.switcher else { return }
     let .Some(old) = current.strip else { return }
-    if old.slot.is_some() && old.displacement == current.displacement && old.cancel == current.cancel { return }
+    if old.displacement == current.displacement && old.cancel == current.cancel && old.slot is .Some(slot) && old.cards[slot].index == .Some(current.index) { return }
     let .Some(session) = std.mem.take(mut state.switcher) else { return }
     let .Some(strip) = std.mem.take(mut session.strip) else { state.switcher = .Some(move session); return }
     let total = session.choices.len()
     let count = strip.cards.len()
     let selected_slot = strip_slot(strip.slot, count, session.displacement - strip.displacement)
+    let columns = strip.columns
+    let grid = count > columns
+    let left: u64 = 0
+    if grid {
+        let position = grid_position(total, columns, session.displacement, session.lower)
+        selected_slot = position.slot
+        left = position.first
+    }
     strip.slot = .Some(selected_slot)
     strip.displacement = session.displacement
     let first = (session.index + total - selected_slot) % total
     // A thumbnail may have been evicted when a window comes back into view.
-    strip.requested.retain { index => (index + total - first) % total < count }
+    let span = (total + 1) / 2
+    strip.requested.retain { index =>
+        if !grid { return (index + total - first) % total < count }
+        let column = ((index + (span - 1) / 2) % total) % span
+        column >= left && column < left + columns
+    }
     strip.cancel = session.cancel
     let colors = Mac.class_named(c"NSColor")
     let accent = Mac.accent(colors)
     // Queue the selected preview before its neighbors.
     for offset in 0..count {
         let slot = (selected_slot + offset) % count
-        let index = (first + slot) % total
+        let cell = left + slot % columns + (slot / columns) * span
+        if grid && cell >= total {
+            Mac.hidden(strip.cards[slot].view, true)
+            strip.cards[slot].index = .None
+            continue
+        }
+        if grid { Mac.hidden(strip.cards[slot].view, false) }
+        let index = if grid { (cell + total - (span - 1) / 2) % total } else { (first + slot) % total }
         let choice = session.choices[index]
         let selected = index == session.index && (!session.cancel || choice.rank == 0)
         let card = strip.cards[slot]
@@ -144,7 +183,8 @@ priv fn update_strip(mut state: App) needs { Mac, Private, objc.BlockSys } {
             request_snapshot(key(state.delegate), state.worker, state.generation, index, choice.window.id)
         }
     }
-    Mac.text(strip.help, ns(if session.cancel { "Release to cancel" } else { "Release to switch" }))
+    let action = if session.cancel { "Release to cancel" } else { "Release to switch" }
+    Mac.text(strip.help, ns(if grid { "↑ ↓  Change row     $action" } else { action }))
     Mac.text(strip.counter, ns("${session.index + 1} / $total"))
     if !Mac.visible(session.panel) { Mac.show(session.panel) }
     session.strip = .Some(move strip)

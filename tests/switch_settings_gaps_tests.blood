@@ -16,7 +16,20 @@ test "horizontal swipe previews fit the selected display and keep the highlighte
             let layout = strip_layout(area, 1, total)
             assert layout.frame.w <= width && center(layout.frame).x == center(area).x
             assert layout.frame.y + layout.frame.h == area.y + area.h - 32.0
-            assert layout.count >= 1 && layout.count <= total && layout.count <= 5
+            assert layout.count >= 1 && layout.count <= total && layout.columns <= 5 && layout.count <= 2 * layout.columns
+            if layout.count > layout.columns {
+                let seen: Set<u64> = Set.new()
+                for lower in [true, false] {
+                    for k in 0..(total * 2 + 1) {
+                        let position = grid_position(total, layout.columns, k.to_i64() - total.to_i64(), lower)
+                        assert position.slot < layout.count && position.index < total
+                        assert (position.slot >= layout.columns) == lower
+                        let _ = seen.insert(position.index)
+                    }
+                }
+                assert seen.len() == total
+                continue
+            }
             let slot: Option<u64> = .None
             for delta in [1i64, 1, 3, -1, -4, 0, 5, -9] {
                 let next = strip_slot(slot, layout.count, delta)
@@ -38,4 +51,17 @@ test "the first left swipe points left of the starting window" {
     assert strip_slot(.None, 2, 1) == 1
     assert strip_slot(.Some(4), 5, 1) == 4
     assert strip_slot(.Some(4), 5, -1) == 3
+}
+
+test "a centered swipe reaches ten windows in two steps either way" {
+    let area = rect(0.0, 0.0, 1512.0, 982.0)
+    let layout = strip_layout(area, 0, 10)
+    assert layout.count == 10 && layout.columns == 5 && layout.frame.h == 392.0
+    assert strip_layout(area, 0, 10, false).count == 5
+    for i in 0..5 {
+        let top = grid_position(10, 5, i.to_i64() - 2, false)
+        let bottom = grid_position(10, 5, i.to_i64() - 2, true)
+        assert top.index == (8 + i) % 10 && bottom.index == 3 + i
+        assert top.slot == i && bottom.slot == 5 + i
+    }
 }
