@@ -3,17 +3,43 @@ namespace siphon
 @derive(Copy)
 priv struct Contact { id: i64, slot: i64, x: f64, y: f64 }
 
+// Follow fingers, not hands. One frame can hold fingers of a canceled hand next
+// to new ones, so a flag for the hand can't say who may swipe.
 priv struct SwitchSwipe {
+    // Where the fingers of this swipe began. All of them still touch.
     origin: Vec<Contact> = []
     open: bool = false
-    blocked: bool = false
     steps: i64 = 0
     time: f64 = 0.0
+    // Fingers on the trackpad in the last frame, touching or resting.
+    here: Vec<Contact> = []
+    // Those of them that must lift before they may swipe again.
+    spent: Vec<Contact> = []
+    // A spent finger touches, so no swipe can start in this frame.
+    blocked: bool = false
+}
+
+priv fn has_finger(fingers: Vec<Contact>, c: Contact) -> bool {
+    fingers.any { f => f.id == c.id && f.slot == c.slot }
+}
+
+// End the swipe, if any, and make every finger on the trackpad lift first.
+priv fn spend_fingers(mut keys: SwitchKeys) {
+    let here = std.mem.take(mut keys.swipe.here)
+    keys.swipe = SwitchSwipe { spent: here.clone(), blocked: !here.is_empty(), here, time: keys.swipe.time }
 }
 
 priv fn cancel_swipe(mut keys: SwitchKeys) {
     if keys.swipe.open { keys.commands.push(.Cancel) }
-    keys.swipe = SwitchSwipe { blocked: true, time: keys.swipe.time }
+    spend_fingers(mut keys)
+}
+
+priv fn valid_contacts(contacts: Vec<Contact>) -> bool {
+    for i in 0..contacts.len() {
+        let c = contacts[i]
+        if !(c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) || has_finger(contacts.slice(0, i), c) { return false }
+    }
+    true
 }
 
 // Use displacement from the original hand so dropped frames don't lose
@@ -33,42 +59,32 @@ priv fn swipe_steps(travel: f64, previous: i64) -> i64 {
     steps * sign
 }
 
-priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool) {
+// Contacts touch. Resting fingers can't swipe, but they haven't lifted either.
+priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool,
+                     resting: Vec<Contact> = []) {
     expire_swipe(mut keys, time)
-    let required = keys.config.fingers
-    if cancelled || keys.active || contacts.len() > required { cancel_swipe(mut keys) }
-    if contacts.is_empty() {
-        if keys.swipe.open {
-            keys.commands.push(if lifted && keys.swipe.steps != 0 { .Accept } else { .Cancel })
-        }
-        keys.swipe = SwitchSwipe { time }
-        return
-    }
     keys.swipe.time = time
-    if keys.swipe.blocked { return }
-    for i in 0..contacts.len() {
-        let c = contacts[i]
-        if !(c.x >= 0.0 && c.x <= 1.0 && c.y >= 0.0 && c.y <= 1.0) {
-            cancel_swipe(mut keys)
-            return
-        }
-        for j in 0..i {
-            if contacts[j].id == c.id && contacts[j].slot == c.slot {
-                cancel_swipe(mut keys)
-                return
-            }
-        }
+    let here = contacts.clone()
+    for c in resting { here.push(c) }
+    keys.swipe.spent.retain { c => has_finger(here, c) }
+    keys.swipe.here = here
+    keys.swipe.blocked = contacts.any { c => has_finger(keys.swipe.spent, c) }
+    let required = keys.config.fingers
+    // More touching fingers belong to another gesture, also after one of them lifts.
+    if cancelled || keys.active || contacts.len() > required || !valid_contacts(contacts) {
+        cancel_swipe(mut keys)
+        return
     }
     if contacts.len() < required {
         if keys.swipe.open {
-            let known = contacts.all { c => keys.swipe.origin.any({ start => start.id == c.id && start.slot == c.slot }) }
+            let known = contacts.all { c => has_finger(keys.swipe.origin, c) }
             keys.commands.push(if lifted && known && keys.swipe.steps != 0 { .Accept } else { .Cancel })
-            keys.swipe = SwitchSwipe { blocked: true, time }
+            spend_fingers(mut keys)
         } else { keys.swipe.origin.clear() }
         return
     }
     if keys.swipe.origin.is_empty() {
-        keys.swipe.origin = contacts.clone()
+        if !keys.swipe.blocked { keys.swipe.origin = contacts.clone() }
         return
     }
     let scale = keys.config.sensitivity.to_f64() / 10.0
@@ -108,6 +124,38 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     keys.commands.push(.Swipe(steps))
 }
 
+// A finger as the trackpad reports it. Mask bit 1 marks a change of touching, 7 a
+// canceled touch and 9 a resting one.
+@derive(Copy)
+priv struct Touch { contact: Contact, mask: i64, touching: bool }
+
+// Only a finger that reports its own lift can accept. A finger that is missing,
+// canceled or no longer touching without that report is gone too, but cancels.
+priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
+    if cancelled && fingers.is_empty() {
+        // It names no finger, so those from the last frame still have to lift.
+        expire_swipe(mut keys, time)
+        keys.swipe.time = time
+        cancel_swipe(mut keys)
+        return
+    }
+    let contacts: Vec<Contact> = []
+    let resting: Vec<Contact> = []
+    let seen: Vec<Contact> = []
+    let cancel = cancelled
+    let lifted = false
+    for touch in fingers {
+        // A finger that is listed twice can't be both lifted and touching.
+        if touch.mask & 128 != 0 || has_finger(seen, touch.contact) { cancel = true }
+        seen.push(touch.contact)
+        if !touch.touching { if touch.mask & 2 != 0 && has_finger(keys.swipe.origin, touch.contact) { lifted = true } }
+        // Ignore resting contacts, but never treat a change to resting as a lift.
+        else if touch.mask & 512 != 0 { resting.push(touch.contact) }
+        else { contacts.push(touch.contact) }
+    }
+    swipe_sample(mut keys, contacts, time, lifted, cancel, resting)
+}
+
 // AppKit can report direct touches (no normalizedPosition) or omit moves
 // outside the foreground view. Read the digitizer children of a gesture
 // instead. Resolve the private functions at runtime as we do for Spaces.
@@ -119,7 +167,7 @@ priv extern service GestureInput {
     @indirect fn coordinate(fp: u64, hid: Obj, field: u32) -> f64
 }
 
-priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInput } {
+priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInput, SwitchHost } {
     let copy = symbol(c"CGEventCopyIOHIDEvent")
     let children = symbol(c"IOHIDEventGetChildren")
     let kind = symbol(c"IOHIDEventGetType")
@@ -130,33 +178,33 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
     defer Mac.cf_release(hid.raw)
     // Digitizer type 11, field numbers start at type << 16. Skip displays.
     if GestureInput.kind(kind, hid) != 11 || GestureInput.integer(integer, hid, 0xb0019) != 0 { return }
-    let .Some(touches) = GestureInput.children(children, hid) else { return }
-    let contacts: Vec<Contact> = []
-    let cancel = keys.active || GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
-    let lifted = false
+    let cancelled = GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
+    let .Some(touches) = GestureInput.children(children, hid) else {
+        // Nobody knows whether a trackpad sends these during a normal swipe, so only a cancel counts.
+        if cancelled { swipe_frame(mut keys, [], true, SwitchHost.time()) }
+        return
+    }
+    let fingers: Vec<Touch> = []
     for i in 0..Mac.count(touches) {
         let touch = Mac.at(touches, i)
-        if GestureInput.kind(kind, touch) != 11 || GestureInput.integer(integer, touch, 0xb0004) != 2 { continue }
-        let mask = GestureInput.integer(integer, touch, 0xb0007)
-        if mask & 128 != 0 { cancel = true }
-        let id = GestureInput.integer(integer, touch, 0xb0006)
-        let slot = GestureInput.integer(integer, touch, 0xb0005)
-        if GestureInput.integer(integer, touch, 0xb0009) == 0 {
-            if mask & 2 != 0 && keys.swipe.origin.any({ c => c.id == id && c.slot == slot }) { lifted = true }
-            continue
-        }
-        // Ignore resting contacts, but never treat a change to resting as a lift.
-        if mask & 512 != 0 { continue }
-        let x = GestureInput.coordinate(coordinate, touch, 0xb0000)
-        let y = GestureInput.coordinate(coordinate, touch, 0xb0001)
-        contacts.push(Contact { id, slot, x, y })
+        // Transducer type 2 is a finger. A trackpad event can hold touches of a display too.
+        if GestureInput.kind(kind, touch) != 11 || GestureInput.integer(integer, touch, 0xb0004) != 2
+           || GestureInput.integer(integer, touch, 0xb0019) != 0 { continue }
+        fingers.push(Touch {
+            contact: Contact {
+                id: GestureInput.integer(integer, touch, 0xb0006), slot: GestureInput.integer(integer, touch, 0xb0005)
+                x: GestureInput.coordinate(coordinate, touch, 0xb0000), y: GestureInput.coordinate(coordinate, touch, 0xb0001)
+            }
+            mask: GestureInput.integer(integer, touch, 0xb0007), touching: GestureInput.integer(integer, touch, 0xb0009) != 0
+        })
     }
-    swipe_sample(mut keys, contacts, now(), lifted, cancel)
+    swipe_frame(mut keys, fingers, cancelled, SwitchHost.time())
 }
 
-// Recover from a lost lift without committing a stale selection.
+// Recover from a lost lift without committing a stale selection. Fingers that
+// sent nothing for this long are no longer on the trackpad.
 priv fn expire_swipe(mut keys: SwitchKeys, time: f64) {
-    if keys.swipe.origin.is_empty() && !keys.swipe.blocked || time - keys.swipe.time < 5.0 { return }
+    if time - keys.swipe.time < 5.0 { return }
     if keys.swipe.open { keys.commands.push(.Cancel) }
     keys.swipe = SwitchSwipe {}
 }

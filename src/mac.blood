@@ -189,6 +189,7 @@ priv extern service Mac {
     fn make_tap(pid: i32, place: u32, options: u32, mask: u64, callback: std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>, context: u64) -> u64 = "CGEventTapCreateForPid"
     @c_symbol("siphon_dock_exit") fn exit_handler() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     fn enable_tap(port: u64, enabled: bool) = "CGEventTapEnable"
+    fn tap_on(port: u64) -> bool = "CGEventTapIsEnabled"
     fn port_valid(port: u64) -> bool = "CFMachPortIsValid"
     fn invalidate(port: u64) = "CFMachPortInvalidate"
     fn source(allocator: u64, port: u64, order: i64) -> u64 = "CFMachPortCreateRunLoopSource"

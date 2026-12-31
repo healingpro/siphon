@@ -1,0 +1,2535 @@
+namespace siphon
+
+// These tests build keyboard events and hand them to the tap callback. They
+// never post one, so nothing reaches the desktop.
+priv extern service SwitchKeyEvent {
+    fn make(source: u64, code: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent"
+    fn set_flags(event: u64, flags: u64) = "CGEventSetFlags"
+    @indirect fn deliver(handler: u64, proxy: u64, kind: u32, event: u64, context: u64) -> u64
+}
+
+// Return whether siphon swallowed the event. macOS marks repeats in field 8.
+priv fn send_key(context: u64, kind: u32, code: i64, flags: u64, repeat: bool) -> bool needs { Mac, SwitchKeyEvent } {
+    let event = SwitchKeyEvent.make(0, code.to_u16(), kind != 11)
+    assert event != 0
+    defer Mac.cf_release(event)
+    SwitchKeyEvent.set_flags(event, flags)
+    Mac.set_input_field(event, 8, if repeat { 1 } else { 0 })
+    let result = SwitchKeyEvent.deliver(Mac.switch_handler().raw(), 0, kind, event, context)
+    assert result == 0 || result == event
+    result == 0
+}
+
+priv fn sent_commands(context: u64) -> Vec<SwitchCommand> {
+    std.hot.with_box_mut<SwitchKeys, Vec<SwitchCommand>>(context) { keys =>
+        let commands = take_commands(mut keys).0
+        assert keys.presses.is_empty()
+        commands
+    }
+}
+
+// What a finger does in one frame of the trackpad. macOS leaves out a finger
+// that is gone.
+@derive(Copy, Eq, Show)
+priv enum Finger { Touching, Resting, Lifting, Canceled, CanceledLift, Silent }
+
+// The mask and the touching bit that go with it.
+priv fn touch_of(id: i64, finger: Finger, x: f64) -> Touch {
+    let mask: i64 = match finger {
+        .Touching => 4
+        .Resting => 512
+        .Lifting => 2
+        .Canceled => 128
+        .CanceledLift => 130
+        .Silent => 1
+    }
+    let touching = finger == .Touching || finger == .Resting || finger == .Canceled
+    Touch { contact: Contact { id, slot: id % 10, x, y: 0.1 + (id % 10).to_f64() / 12.0 }, mask, touching }
+}
+
+priv fn send_frame(context: u64, time: f64, touches: Vec<Touch>, cancelled: bool) {
+    std.hot.with_box_mut<SwitchKeys, ()>(context) { keys => swipe_frame(mut keys, touches, cancelled, time) }
+}
+
+priv fn hand(x: f64) -> Vec<Touch> { [touch_of(id, .Touching, x) for id in 1i64..4] }
+priv fn lifts(x: f64) -> Vec<Touch> { [touch_of(id, .Lifting, x) for id in 1i64..4] }
+
+// Three fingers touch and move one step.
+priv fn open_swipe(context: u64) {
+    send_frame(context, 0.0, hand(0.3), false)
+    send_frame(context, 0.0, hand(0.4), false)
+}
+
+test "switcher keys: a held shortcut stays swallowed after the modifier is released" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for activation in 0i64..4 {
+            for navigation in 0i64..3 {
+                let config = SwitchConfig { activation, navigation }
+                let context = std.hot.box_new(SwitchKeys { config })
+                let modifier = switch_modifier(config)
+                let trigger = switch_trigger(config)
+                assert send_key(context, 10, trigger, modifier, false)
+                assert send_key(context, 10, trigger, modifier, true)
+                assert !send_key(context, 12, 58, 0, false)
+                assert send_key(context, 10, trigger, 0, true)
+                assert send_key(context, 11, trigger, 0, false)
+                // Holding the shortcut still steps, and the late repeat does nothing.
+                assert sent_commands(context) == [.Next, .Next, .Accept]
+                // The next plain press belongs to the app again.
+                assert !send_key(context, 10, trigger, 0, false)
+                assert !send_key(context, 11, trigger, 0, false)
+                std.hot.box_drop<SwitchKeys>(context)
+            }
+        }
+    } }
+}
+
+test "switcher keys: a held Escape stays swallowed after it cancels" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert send_key(context, 10, 53, 0x80000, false)
+        assert send_key(context, 10, 53, 0x80000, true)
+        assert !send_key(context, 12, 58, 0, false)
+        assert send_key(context, 10, 53, 0, true)
+        assert send_key(context, 11, 53, 0, false)
+        assert sent_commands(context) == [.Next, .Cancel]
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+test "switcher keys: a held Escape stays swallowed after it cancels a swipe" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for keyboard in [false, true] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { keyboard, fingers: 3 } })
+            open_swipe(context)
+            assert send_key(context, 10, 53, 0, false)
+            assert send_key(context, 10, 53, 0, true)
+            assert send_key(context, 11, 53, 0, false)
+            assert sent_commands(context) == [.Swipe(1), .Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a held search key stays swallowed after the modifier is released" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert send_key(context, 10, 51, 0x80000, false)
+        assert send_key(context, 10, 51, 0x80000, true)
+        assert !send_key(context, 12, 58, 0, false)
+        assert send_key(context, 10, 51, 0, true)
+        assert send_key(context, 11, 51, 0, false)
+        assert sent_commands(context) == [.Next, .Delete, .Delete, .Accept]
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+test "switcher keys: a key held before the modifier stays with the app" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for activation in 0i64..4 {
+            let config = SwitchConfig { activation }
+            let context = std.hot.box_new(SwitchKeys { config })
+            let modifier = switch_modifier(config)
+            let trigger = switch_trigger(config)
+            assert !send_key(context, 10, trigger, 0, false)
+            assert !send_key(context, 12, 58, modifier, false)
+            assert !send_key(context, 10, trigger, modifier, true)
+            assert !send_key(context, 11, trigger, modifier, false)
+            assert sent_commands(context).is_empty()
+            // A fresh press with the modifier still down opens the switcher.
+            assert send_key(context, 10, trigger, modifier, false)
+            assert send_key(context, 11, trigger, modifier, false)
+            assert sent_commands(context) == [.Next]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a key the app holds still cancels a swipe" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let codes: Vec<i64> = [0, 53]
+        for code in codes {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            assert !send_key(context, 10, code, 0, false)
+            open_swipe(context)
+            assert !send_key(context, 10, code, 0, true)
+            assert !send_key(context, 11, code, 0, false)
+            assert sent_commands(context) == [.Swipe(1), .Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+// Secure input can hide a release from the tap.
+test "switcher keys: a press after a missed release starts over" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        let context = std.hot.box_new(SwitchKeys {})
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert !send_key(context, 12, 58, 0, false)
+        assert !send_key(context, 10, 48, 0, false)
+        assert !send_key(context, 10, 48, 0, true)
+        assert !send_key(context, 11, 48, 0, false)
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+// kCGEventTapDisabledByTimeout and kCGEventTapDisabledByUserInput.
+priv const TIMED_OUT: u32 = 0xfffffffe
+priv const TURNED_OFF: u32 = 0xffffffff
+
+test "switcher keys: a key the app holds still cancels the switcher" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        // Return, a letter, Delete, an arrow and Escape.
+        let codes: Vec<i64> = [36, 0, 51, 124, 53]
+        for code in codes {
+            let context = std.hot.box_new(SwitchKeys {})
+            assert !send_key(context, 10, code, 0, false)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert !send_key(context, 10, code, 0x80000, true)
+            assert !send_key(context, 11, code, 0x80000, false)
+            assert !send_key(context, 12, 58, 0, false)
+            assert sent_commands(context) == [.Next, .Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a held shortcut stays canceled until a new press" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        // Escape, a click, another modifier, or Option released and pressed again.
+        for cancel in 0..4 {
+            let context = std.hot.box_new(SwitchKeys {})
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 10, 48, 0x80000, true)
+            if cancel == 0 { assert send_key(context, 10, 53, 0x80000, false) }
+            else if cancel == 1 { assert !send_key(context, 1, 0, 0x80000, false) }
+            else {
+                assert !send_key(context, 12, 58, if cancel == 2 { 0xc0000 } else { 0 }, false)
+                assert !send_key(context, 12, 58, 0x80000, false)
+            }
+            let closed: SwitchCommand = if cancel == 3 { .Accept } else { .Cancel }
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert sent_commands(context) == [.Next, .Next, move closed]
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert !send_key(context, 12, 58, 0, false)
+            assert sent_commands(context) == [.Next, .Accept]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+@derive(Copy)
+priv struct FakeTap { port: u64, source: u64, context: u64 }
+
+// Stands in for macOS: the settings, the event taps, the keyboard and the clock.
+priv struct Desk {
+    config: SwitchConfig = SwitchConfig {}
+    // Taps that were made and not stopped. on and valid describe the newest.
+    taps: Vec<FakeTap> = []
+    on: bool = false
+    valid: bool = true
+    refuses: bool = false
+    fails: bool = false
+    // How often siphon asked for a new tap.
+    asked: u64 = 0
+    flags: u64 = 0
+    front: i32 = 1
+    // The open windows from ID 77 up, and whether the first one has the focus.
+    lines: Vec<str> = ["One", "Two"]
+    current: bool = false
+    // Whether a scan finds them, in order. Later scans find nothing.
+    windows: Vec<bool> = []
+    scans: u64 = 0
+    // The windows that an accept switched to, and accepts that chose none.
+    chosen: Vec<u32> = []
+    declined: u64 = 0
+    help: str = ""
+    // How often an accept asked the app in front for its focused window.
+    reads: u64 = 0
+    started: u64 = 0
+    turned_on: u64 = 0
+    time: f64 = 0.0
+}
+
+// The app may only name a tap that exists, by the port macOS gave it.
+priv fn check_port(d: Desk, port: u64) { assert d.taps.any { tap => tap.port == port } }
+
+priv layer FakeSwitchHost(desk: u64): SwitchHost {
+    fn config() -> SwitchConfig { std.hot.with_box<Desk, SwitchConfig>(desk) { d => d.config } }
+    fn start(mask: u64, context: u64) -> Option<(u64, u64)> {
+        std.hot.with_box_mut<Desk, Option<(u64, u64)>>(desk) { d =>
+            // Left, right and other mouse button down, key down, key up, flags.
+            let kinds: Vec<u64> = [1, 3, 25, 10, 11, 12]
+            if d.config.fingers > 0 { kinds.push(29) }
+            let wanted: u64 = 0
+            for kind in kinds { wanted |= 1 << kind }
+            assert mask == wanted && context != 0
+            d.asked += 1
+            if d.fails { return .None }
+            d.started += 1
+            d.valid = true
+            d.on = false
+            d.taps.push(FakeTap { port: d.started, source: d.started + 1000, context })
+            .Some((d.started, d.started + 1000))
+        }
+    }
+    fn stop(port: u64, source: u64) {
+        std.hot.with_box_mut<Desk, ()>(desk) { d =>
+            check_port(d, port)
+            assert source == port + 1000
+            if port == d.started { d.on = false }
+            d.taps.retain { tap => tap.port != port }
+        }
+    }
+    fn valid(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started; d.valid } }
+    fn is_on(port: u64) -> bool { std.hot.with_box<Desk, bool>(desk) { d => check_port(d, port); assert port == d.started; d.on } }
+    fn turn_on(port: u64) {
+        std.hot.with_box_mut<Desk, ()>(desk) { d =>
+            check_port(d, port)
+            // The old tap has to be gone, or it could still take a key.
+            assert d.valid && port == d.started && d.taps.len() == 1
+            d.turned_on += 1
+            if !d.refuses { d.on = true }
+        }
+    }
+    fn time() -> f64 { std.hot.with_box<Desk, f64>(desk) { d => d.time } }
+    fn front() -> i32 { std.hot.with_box<Desk, i32>(desk) { d => d.front } }
+    fn modifiers() -> u64 { std.hot.with_box<Desk, u64>(desk) { d => d.flags } }
+    fn show(session: Switcher, config: SwitchConfig) {
+        std.hot.with_box_mut<Desk, ()>(desk) { d => d.help = switch_help(session, config) }
+    }
+    fn close(mut state: App) { state.switcher = .None }
+}
+
+priv fn with_desk(desk: u64, change: (mut Desk) -> ()) { std.hot.with_box_mut<Desk, ()>(desk) { d => change(mut d) } }
+
+priv fn key_app() -> App {
+    let none = Obj { raw: 0 }
+    App {
+        delegate: none, system: none, folders: none, players: none, tv: none, worker: none, cache: none, captures: none
+        menu: Menu { status: none, access: none, record: none }, style: Appearance {}, trusted: true
+    }
+}
+
+priv fn key_context(state: App) -> u64 {
+    let .Some(tap) = state.keyboard else { return 0 }
+    tap.context
+}
+
+// The app has the one tap that exists, and macOS hands that tap's events to the
+// app's own record.
+priv fn tap_matches(state: App, desk: u64) -> bool {
+    std.hot.with_box<Desk, bool>(desk) { d =>
+        let .Some(tap) = state.keyboard else { return d.taps.is_empty() }
+        d.taps.len() == 1 && d.taps[0].port == tap.port && d.taps[0].source == tap.source && d.taps[0].context == tap.context
+    }
+}
+
+// An open switcher over windows without a panel.
+priv fn fake_session(lines: Vec<str>, current: bool, front: i32, command: SwitchCommand) -> Switcher {
+    let none = Obj { raw: 0 }
+    let choices: Vec<Candidate> = []
+    for i in 0..lines.len() {
+        let window = Window { element: .None, id: 77 + i.to_u32(), title: none, frame: EMPTY, status: .Open, active: false, spot: NOWHERE }
+        choices.push(Candidate { application: none, window, rank: if current && i == 0 { 0 } else { i + 1 } })
+    }
+    start_session(none, move choices, front, lines.clone(), command)
+}
+
+priv fn fake_scan(mut state: App, desk: u64, command: SwitchCommand) {
+    let found = std.hot.with_box_mut<Desk, bool>(desk) { d =>
+        d.scans += 1
+        d.scans <= d.windows.len() && d.windows[d.scans - 1]
+    }
+    if found { state.switcher = .Some(std.hot.with_box<Desk, Switcher>(desk) { d => fake_session(d.lines, d.current, d.front, command) }) }
+}
+
+priv fn selected(session: Switcher) -> Option<u32> {
+    let .Some(i) = chosen(session) else { return .None }
+    .Some(session.choices[i].window.id)
+}
+
+priv fn fake_accept(state: App, desk: u64) {
+    let .Some(session) = state.switcher else { return }
+    with_desk(desk) { mut d => if selected(session) is .Some(id) { d.chosen.push(id) } else { d.declined += 1 } }
+}
+
+// Run the queued commands against a counted scan instead of the desktop's.
+priv fn drive(mut state: App, desk: u64) -> bool needs { SwitchHost } {
+    run_commands(mut state, { mut s, command => fake_scan(mut s, desk, command) }, { mut s => fake_accept(s, desk) })
+}
+
+// The scans so far and the windows they led to.
+priv fn outcome(desk: u64) -> (u64, Vec<u32>) { std.hot.with_box<Desk, (u64, Vec<u32>)>(desk) { d => (d.scans, d.chosen.clone()) } }
+
+priv fn notify_off(context: u64, reason: u32) needs { Mac, GestureInput, SwitchHost } {
+    assert !std.hot.with_box_mut<SwitchKeys, bool>(context) { keys => handle_key(mut keys, reason, 0) }
+}
+
+priv fn owns(context: u64, code: i64) -> bool {
+    std.hot.with_box<SwitchKeys, bool>(context) { keys => keys.consumed.contains(code) }
+}
+
+test "switcher keys: a tap that was off passes on the releases" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // Either reason, or a refresh that finds the tap off before the notice.
+        for way in 0..3 {
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            // Hold Tab and Escape, both swallowed.
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 10, 53, 0x80000, false)
+            // Escape goes up unseen. Tab is still down, or down again.
+            with_desk(desk) { mut d => d.on = false }
+            if way == 2 { refresh_tap(mut state) }
+            else { notify_off(context, if way == 0 { TIMED_OUT } else { TURNED_OFF }) }
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.on }
+            assert sent_commands(context) == [.Cancel]
+            assert owns(context, 48) && owns(context, 53)
+            // Escape's last repeat was still on its way when the tap came back on.
+            assert send_key(context, 10, 53, 0, true)
+            assert !send_key(context, 11, 53, 0, false)
+            // The app may have the second press of Tab, so it gets the release.
+            assert send_key(context, 10, 48, 0, true)
+            assert !send_key(context, 11, 48, 0, false)
+            assert !owns(context, 48)
+            // A new press is certain again.
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            stop_tap(mut state)
+        }
+        // The doubt ends with the next press even if its release was hidden.
+        let state = key_app()
+        refresh_tap(mut state)
+        let context = key_context(state)
+        assert send_key(context, 10, 48, 0x80000, false)
+        with_desk(desk) { mut d => d.on = false }
+        notify_off(context, TIMED_OUT)
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 11, 48, 0x80000, false)
+        stop_tap(mut state)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: each kind of swallowed key survives a tap that was off" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 } })
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // Tab, Right arrow, Delete, Escape in the switcher and Escape in a swipe.
+        let codes: Vec<i64> = [48, 124, 51, 53, 53]
+        for i in 0..codes.len() {
+            for reason in [TIMED_OUT, TURNED_OFF] {
+                for lifted in [false, true] {
+                    let code = codes[i]
+                    let state = key_app()
+                    refresh_tap(mut state)
+                    let context = key_context(state)
+                    if i == 4 { open_swipe(context) }
+                    else if i > 0 {
+                        assert send_key(context, 10, 48, 0x80000, false)
+                        assert send_key(context, 11, 48, 0x80000, false)
+                    }
+                    let flags: u64 = if i == 4 { 0 } else { 0x80000 }
+                    assert send_key(context, 10, code, flags, false)
+                    with_desk(desk) { mut d => d.on = false }
+                    notify_off(context, reason)
+                    // A lift that nobody saw leaves the key in the record until its next press.
+                    if !lifted {
+                        assert send_key(context, 10, code, flags, true)
+                        assert !send_key(context, 11, code, flags, false)
+                    }
+                    assert owns(context, code) == lifted
+                    assert !send_key(context, 10, 122, flags, false)
+                    assert !send_key(context, 11, 122, flags, false)
+                    assert !send_key(context, 10, code, 0, false)
+                    assert !send_key(context, 10, code, 0, true)
+                    assert !send_key(context, 11, code, 0, false)
+                    assert sent_commands(context) == [.Cancel]
+                    stop_tap(mut state)
+                }
+            }
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a swipe that a reset canceled can't come back" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, FakeSwitchHost(desk) } {
+        // Both reasons, a refresh that finds the tap off, and new settings.
+        for way in 0..4 {
+            // A hand that opened the switcher, and one that hadn't moved yet.
+            for opened in [true, false] {
+                with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3 } }
+                let state = key_app()
+                refresh_tap(mut state)
+                // With no fingers down, a reset doesn't hold up the next swipe.
+                if way < 3 { with_desk(desk) { mut d => d.on = false } }
+                else { with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3, vertical: true } } }
+                refresh_tap(mut state)
+                with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3 } }
+                refresh_tap(mut state)
+                let context = key_context(state)
+                let _ = sent_commands(context)
+                send_frame(context, 0.0, hand(0.3), false)
+                if opened { send_frame(context, 0.0, hand(0.4), false) }
+                assert sent_commands(context) == (if opened { [.Swipe(1)] } else { [] })
+                with_desk(desk) { mut d =>
+                    if way == 3 { d.config = SwitchConfig { fingers: 3, sensitivity: 11 } } else { d.on = false }
+                }
+                if way < 2 { notify_off(context, if way == 0 { TIMED_OUT } else { TURNED_OFF }) } else { refresh_tap(mut state) }
+                context = key_context(state)
+                let _ = sent_commands(context)
+                // The same fingers move on and lift.
+                for x in [0.4f64, 0.6] { send_frame(context, 0.0, hand(x), false) }
+                send_frame(context, 0.0, lifts(0.6), false)
+                assert sent_commands(context).is_empty()
+                // The next hand swipes as usual.
+                open_swipe(context)
+                send_frame(context, 0.0, lifts(0.4), false)
+                assert sent_commands(context) == [.Swipe(1), .Accept]
+                stop_tap(mut state)
+            }
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a tap that macOS keeps turning off waits for the refresh" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for reason in [TIMED_OUT, TURNED_OFF] {
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            for pass in 0..2 {
+                assert send_key(context, 10, 48, 0x80000, false)
+                with_desk(desk) { mut d => d.on = false; d.turned_on = 0 }
+                for again in 0..5 {
+                    notify_off(context, reason)
+                    assert std.hot.with_box<Desk, u64>(desk) { d => d.turned_on } == 1
+                    assert sent_commands(context) == [.Cancel]
+                    with_desk(desk) { mut d => d.on = false }
+                }
+                refresh_tap(mut state)
+                assert std.hot.with_box<Desk, bool>(desk) { d => d.on && d.turned_on == 2 }
+                let _ = sent_commands(context)
+            }
+            // While macOS refuses, the record waits.
+            assert send_key(context, 10, 48, 0x80000, false)
+            with_desk(desk) { mut d => d.on = false; d.refuses = true }
+            notify_off(context, reason)
+            refresh_tap(mut state)
+            assert owns(context, 48)
+            with_desk(desk) { mut d => d.refuses = false }
+            refresh_tap(mut state)
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert !send_key(context, 11, 48, 0x80000, false)
+            // A dead port can't be turned on.
+            with_desk(desk) { mut d => d.on = false; d.valid = false; d.turned_on = 0 }
+            notify_off(context, reason)
+            assert std.hot.with_box<Desk, u64>(desk) { d => d.turned_on } == 0
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a refresh keeps held keys and drops what was queued" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // New settings, the same with the tap off, a dead port, and settings that need another tap.
+        for way in 0..4 {
+            with_desk(desk) { mut d => d.config = SwitchConfig {} }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 10, 51, 0x80000, false)
+            assert send_key(context, 10, 0, 0x80000, false)
+            state.switcher = .Some(fake_session(["One", "Two"], false, 1, .Next))
+
+            // An unchanged tap that is on is left alone.
+            let before = std.hot.with_box<Desk, (u64, u64)>(desk) { d => (d.started, d.turned_on) }
+            refresh_tap(mut state)
+            assert std.hot.with_box<Desk, (u64, u64)>(desk) { d => (d.started, d.turned_on) } == before
+            assert key_context(state) == context && state.switcher.is_some()
+            assert std.hot.with_box<SwitchKeys, u64>(context) { keys => keys.commands.len() } == 3
+            assert owns(context, 48) && owns(context, 51) && owns(context, 0)
+
+            with_desk(desk) { mut d =>
+                if way < 2 { d.config = SwitchConfig { navigation: 1 } }
+                if way == 3 { d.config = SwitchConfig { fingers: 3 } }
+                if way == 1 { d.on = false }
+                if way == 2 { d.valid = false }
+            }
+            refresh_tap(mut state)
+            context = key_context(state)
+            assert context != 0 && state.switcher.is_none()
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.on && d.valid && d.started == before.0 + (if way < 2 { 0 } else { 1 }) }
+            assert tap_matches(state, desk)
+            assert sent_commands(context) == (if way == 1 { [.Cancel] } else { [] })
+            assert std.hot.with_box<SwitchKeys, bool>(context) { keys => !keys.active && keys.presses.is_empty() }
+            // The held keys stay with siphon.
+            assert owns(context, 48) && owns(context, 51) && owns(context, 0)
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert send_key(context, 10, 51, 0x80000, true)
+            // The app may have pressed them again while no tap was on. With one tap
+            // that was on all along they are still siphon's.
+            assert send_key(context, 11, 48, 0x80000, false) == (way == 0)
+            assert send_key(context, 11, 51, 0x80000, false) == (way == 0)
+            assert sent_commands(context).is_empty()
+            // The new tap reports to siphon under its own port.
+            with_desk(desk) { mut d => d.on = false }
+            notify_off(context, TIMED_OUT)
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.on }
+            // The doubt outlives another change of settings.
+            assert send_key(context, 10, 48, 0x80000, false)
+            with_desk(desk) { mut d => d.on = false }
+            notify_off(context, TIMED_OUT)
+            refresh_tap(mut state)
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.on }
+            with_desk(desk) { mut d => d.config = SwitchConfig { navigation: 2 } }
+            refresh_tap(mut state)
+            assert send_key(key_context(state), 10, 48, 0x80000, true)
+            assert !send_key(key_context(state), 11, 48, 0x80000, false)
+
+            // Without a tap the record ends.
+            assert send_key(key_context(state), 10, 48, 0x80000, false)
+            if way == 0 { state.trusted = false }
+            else { with_desk(desk) { mut d => d.config = SwitchConfig { keyboard: false } } }
+            refresh_tap(mut state)
+            assert state.keyboard is .None
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.taps.is_empty() }
+            state.trusted = true
+            with_desk(desk) { mut d => d.config = SwitchConfig {} }
+            refresh_tap(mut state)
+            assert !owns(key_context(state), 48)
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: one hold scans once when there are no windows" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for presses in 1u64..3 {
+            // A later scan would find a window.
+            with_desk(desk) { mut d => d.windows = [false, true]; d.scans = 0; d.chosen.clear(); d.flags = 0x80000 }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert send_key(context, 10, 0, 0x80000, false)
+            assert send_key(context, 10, 124, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            // A second press of Tab in the same batch may look again.
+            if presses == 2 { assert send_key(context, 10, 48, 0x80000, false) }
+            assert !send_key(context, 12, 58, 0, false)
+            assert drive(mut state, desk)
+            assert outcome(desk) == (presses, if presses == 2 { [77] } else { [] })
+            assert state.switcher.is_none()
+            stop_tap(mut state)
+        }
+        // The same hold in a later batch, then a press after its accept.
+        with_desk(desk) { mut d => d.windows = [false, true]; d.scans = 0; d.chosen.clear() }
+        let state = key_app()
+        refresh_tap(mut state)
+        let context = key_context(state)
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert drive(mut state, desk)
+        assert send_key(context, 10, 48, 0x80000, true)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert !drive(mut state, desk)
+        assert !send_key(context, 12, 58, 0, false)
+        assert !drive(mut state, desk)
+        assert std.hot.with_box<Desk, u64>(desk) { d => d.scans } == 1
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert drive(mut state, desk) && state.switcher.is_some()
+        stop_tap(mut state)
+        // Fingers that keep moving are one hold too.
+        with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3 }; d.scans = 0; d.chosen.clear() }
+        refresh_tap(mut state)
+        open_swipe(key_context(state))
+        send_frame(key_context(state), 0.0, hand(0.47), false)
+        assert drive(mut state, desk)
+        send_frame(key_context(state), 0.0, hand(0.6), false)
+        send_frame(key_context(state), 0.0, lifts(0.6), false)
+        assert !drive(mut state, desk)
+        assert outcome(desk) == (1, [])
+        stop_tap(mut state)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a key that may belong to the app doesn't move the selection" {
+    let desk = std.hot.box_new(Desk { windows: [true, true] })
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        let state = key_app()
+        refresh_tap(mut state)
+        let context = key_context(state)
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 10, 124, 0x80000, false)
+        // Right is released, then pressed for the app, while the tap is off.
+        with_desk(desk) { mut d => d.on = false; d.flags = 0x80000 }
+        notify_off(context, TIMED_OUT)
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert drive(mut state, desk) && state.switcher.is_some()
+        assert send_key(context, 10, 124, 0x80000, true)
+        // It cancels, and the picker is closed before the next shortcut.
+        assert drive(mut state, desk)
+        assert state.switcher.is_none() && outcome(desk) == (1, [])
+        assert !send_key(context, 11, 124, 0x80000, false)
+        // A new press moves it again, and so do its repeats.
+        assert send_key(context, 10, 48, 0x80000, false)
+        assert send_key(context, 10, 124, 0x80000, false)
+        assert send_key(context, 10, 124, 0x80000, true)
+        assert sent_commands(context) == [.Next, .Next, .Next]
+        stop_tap(mut state)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: events during a scan don't start another one" {
+    let desk = std.hot.box_new(Desk { flags: 0x80000 })
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for presses in 0u64..3 {
+            // The first scan finds nothing. A later press looks again, a repeat doesn't.
+            with_desk(desk) { mut d => d.windows = [false, false, true]; d.scans = 0; d.chosen.clear() }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert run_commands(mut state, { _s, _command =>
+                with_desk(desk) { mut d => d.scans += 1 }
+                for _ in 0..2 { assert send_key(context, 10, 48, 0x80000, true) }
+                for _ in 0..presses {
+                    assert send_key(context, 11, 48, 0x80000, false)
+                    assert send_key(context, 10, 48, 0x80000, false)
+                }
+                if presses == 0 { assert !send_key(context, 12, 58, 0, false) }
+            }, { _s => assert false })
+            assert drive(mut state, desk) == (presses > 0)
+            assert std.hot.with_box<Desk, u64>(desk) { d => d.scans } == presses + 1
+            // The picker is open after the third scan. Releasing Option accepts.
+            assert state.switcher.is_some() == (presses == 2)
+            assert !send_key(context, 12, 58, 0, false)
+            let _ = drive(mut state, desk)
+            assert outcome(desk).1 == (if presses == 2 { [77] } else { [] })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a swipe without samples closes after 5 seconds" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 }, windows: [true] })
+    provide { std.Unsafe } { provide { Mac, GestureInput, FakeSwitchHost(desk) } {
+        let state = key_app()
+        refresh_tap(mut state)
+        for x in [0.3f64, 0.4] { send_frame(key_context(state), 100.0, hand(x), false) }
+        for (time, open) in [(100.0f64, true), (104.999, true), (105.0, false)] {
+            with_desk(desk) { mut d => d.time = time }
+            assert drive(mut state, desk)
+            assert state.switcher.is_some() == open
+        }
+        stop_tap(mut state)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// A frame from the trackpad, with every finger at x.
+priv fn touch(context: u64, desk: u64, x: f64, fingers: Vec<Finger>) {
+    let time = std.hot.with_box<Desk, f64>(desk) { d => d.time }
+    send_frame(context, time, [touch_of(i.to_i64() + 1, fingers[i], x) for i in 0..fingers.len()], false)
+}
+
+test "switcher keys: only a lift ends a hand that a reset canceled" {
+    let desk = std.hot.box_new(Desk { time: 100.0 })
+    provide { std.Unsafe } { provide { Mac, FakeSwitchHost(desk) } {
+        let three: Vec<Finger> = [.Touching, .Touching, .Touching]
+        let rest: Vec<Finger> = [.Resting, .Resting, .Resting]
+        // Before the reset the hand is short of a finger, has opened the switcher, rests, or
+        // has lifted one finger to accept. The last way has no reset: the hand opened the
+        // switcher, then rests.
+        for way in 0..5 {
+            // The hand goes with a lift, or is just missing from the next sample.
+            for lifted in [true, false] {
+                let fingers: u64 = if way == 0 { 4 } else { 3 }
+                with_desk(desk) { mut d => d.config = SwitchConfig { fingers }; d.windows = [true, true, true]; d.scans = 0; d.chosen.clear() }
+                let state = key_app()
+                refresh_tap(mut state)
+                let context = key_context(state)
+                touch(context, desk, 0.3, three)
+                if way == 1 || way >= 3 { touch(context, desk, 0.4, three) }
+                if way == 3 { touch(context, desk, 0.4, [.Touching, .Touching, .Lifting]) }
+                if way == 2 || way == 4 { touch(context, desk, 0.4, rest) }
+                if way < 4 { with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3, sensitivity: 20 } } }
+                refresh_tap(mut state)
+                context = key_context(state)
+                let _ = drive(mut state, desk)
+                assert state.switcher.is_none()
+                let before = std.hot.with_box<Desk, u64>(desk) { d => d.scans }
+                // It moves on, rests, and moves again.
+                for x in [0.4f64, 0.6] { touch(context, desk, x, three) }
+                touch(context, desk, 0.6, rest)
+                for x in [0.4f64, 0.6] { touch(context, desk, x, three) }
+                touch(context, desk, 0.6, if lifted { [.Lifting, .Lifting, .Lifting] } else { [] })
+                assert !drive(mut state, desk)
+                assert outcome(desk) == (before, [])
+                // The next hand swipes at once.
+                for x in [0.3f64, 0.4] { touch(context, desk, x, three) }
+                touch(context, desk, 0.4, [.Lifting, .Lifting, .Lifting])
+                assert drive(mut state, desk)
+                assert outcome(desk) == (before + 1, [77])
+                stop_tap(mut state)
+            }
+        }
+        // A hand that rests before it opened anything can still swipe.
+        with_desk(desk) { mut d => d.config = SwitchConfig { fingers: 3 } }
+        let state = key_app()
+        refresh_tap(mut state)
+        touch(key_context(state), desk, 0.3, three)
+        touch(key_context(state), desk, 0.3, rest)
+        for x in [0.3f64, 0.4] { touch(key_context(state), desk, x, three) }
+        assert sent_commands(key_context(state)) == [.Swipe(1)]
+        stop_tap(mut state)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+priv const OPTION: u64 = 0x80000
+
+// Play a story and return the scans, and the windows it switched to. Steps are separated by |.
+// A frame lists its fingers in the trackpad's order, touching unless marked: r rests, l lifts,
+// c is canceled, x lifts canceled, s stops touching without a word. ! cancels the frame, @40
+// puts the hand at 0.40, - is a frame with an empty list and none is one without a list. The
+// timer runs after each step, except after one that starts with +. The other steps are named
+// below.
+priv fn play(story: str) -> (u64, Vec<u32>) needs { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 }, windows: [true, true, true, true], time: 100.0 })
+    provide { FakeSwitchHost(desk) } {
+        let state = key_app()
+        refresh_tap(mut state)
+        for step in story.split("|") {
+            let words = std.text.split_whitespace(step)
+            let quiet = words[0] == "+"
+            if quiet { words = words[1..words.len()].to_vec() }
+            let context = key_context(state)
+            let word = words[0]
+            if word == "tab" {
+                with_desk(desk) { mut d => d.flags = OPTION }
+                assert !send_key(context, 12, 58, OPTION, false)
+                assert send_key(context, 10, 48, OPTION, false)
+                assert send_key(context, 11, 48, OPTION, false)
+            } else if word == "app-tab" {
+                // The keyboard switcher is off.
+                assert !send_key(context, 12, 58, OPTION, false)
+                assert !send_key(context, 10, 48, OPTION, false)
+                assert !send_key(context, 11, 48, OPTION, false)
+            } else if word == "option-up" {
+                with_desk(desk) { mut d => d.flags = 0 }
+                assert !send_key(context, 12, 58, 0, false)
+            } else if word == "escape" {
+                let flags = std.hot.with_box<Desk, u64>(desk) { d => d.flags }
+                let _ = send_key(context, 10, 53, flags, false)
+                let _ = send_key(context, 11, 53, flags, false)
+            } else if word == "click" { assert !send_key(context, 1, 0, 0, false) }
+            else if word == "settings" {
+                with_desk(desk) { mut d => d.config.sensitivity = 11 }
+                refresh_tap(mut state)
+            } else if word == "front" { with_desk(desk) { mut d => d.front += 1 } }
+            else if word == "refuse" { with_desk(desk) { mut d => d.fails = true } }
+            else if word == "keyboard" || word == "trackpad" {
+                with_desk(desk) { mut d =>
+                    if word == "keyboard" { d.config.keyboard = words[1] == "on" }
+                    else { d.config.fingers = (std.num.parse_i64(words[1]) ?? 0).to_u64() }
+                }
+                refresh_tap(mut state)
+            } else if word == "none" { deliver_touches(context, [], [], words.len() > 1) }
+            else if word == "off" {
+                with_desk(desk) { mut d => d.on = false }
+                notify_off(context, TIMED_OUT)
+            } else if word == "dead" {
+                // The tap dies and macOS makes no new one.
+                with_desk(desk) { mut d => d.on = false; d.valid = false; d.fails = true }
+                refresh_tap(mut state)
+            } else if word == "new-tap" {
+                with_desk(desk) { mut d => d.fails = false }
+                refresh_tap(mut state)
+            } else if word == "wait" {
+                // 5 seconds, or as many milliseconds as it says.
+                let wait = if words.len() > 1 { (std.num.parse_i64(words[1]) ?? 0).to_f64() / 1000.0 } else { 5.0 }
+                with_desk(desk) { mut d => d.time += wait }
+            }
+            else if word == "wait-less" { with_desk(desk) { mut d => d.time += 4.999 } }
+            else {
+                let x = 0.3
+                let cancelled = false
+                let places: Vec<(i64, Finger)> = []
+                for word in words {
+                    if word == "-" { continue }
+                    if word == "!" { cancelled = true; continue }
+                    if word.starts_with("@") { x = (std.num.parse_i64(word[1..word.len()]) ?? 0).to_f64() / 100.0; continue }
+                    let finger: Finger = if word.len() == 1 { .Touching } else {
+                        match word[1..2] {
+                            "r" => .Resting
+                            "l" => .Lifting
+                            "c" => .Canceled
+                            "x" => .CanceledLift
+                            "s" => .Silent
+                            _ => { assert false; .Silent }
+                        }
+                    }
+                    places.push((std.num.parse_i64(word[0..1]) ?? 0, finger))
+                }
+                let touches = [touch_of(place.0, place.1, x) for place in places]
+                let time = std.hot.with_box<Desk, f64>(desk) { d => d.time }
+                if touches.is_empty() { send_frame(context, time, touches, cancelled) }
+                else { deliver_touches(context, touches, [], cancelled) }
+            }
+            if !quiet { let _ = drive(mut state, desk) }
+        }
+        assert state.switcher.is_none()
+        stop_tap(mut state)
+    }
+    let result = outcome(desk)
+    std.hot.box_drop<Desk>(desk)
+    result
+}
+
+// Each story comes with its scans and the number of windows it switches to.
+priv fn check_stories(stories: Vec<(str, u64, u64)>) needs { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+    let wrong: Vec<str> = []
+    for story in stories {
+        let result = play(story.0)
+        if result.0 != story.1 || result.1.len() != story.2 {
+            wrong.push("${story.0}: ${result.0} scans and ${result.1}, expected ${story.1} and ${story.2}")
+        }
+    }
+    for line in wrong { dbg(line.clone()) }
+    assert wrong.is_empty()
+}
+
+// Each story that must not switch stands next to one that must.
+test "switcher swipe: only fingers that lifted since a cancel swipe again" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        check_stories([
+            // A hand opens the switcher, and lifting one finger accepts.
+            ("1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("1 | 1 2 | 1 2 3 | 1 2 3 @40 | 1l 2 3 @40", 1, 1)
+            // One finger lifts while two rest, then new settings. The two haven't lifted.
+            ("1 2 3 | 1l 2r 3r | settings | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | 1l 2r 3r | settings | 2 3 4 | 2 3 4 @47 | 2l 3l 4l @47", 0, 0)
+            ("1 2 3 | 1l 2r 3r | settings | 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("1 2 3 | 1l 2r 3r | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            // The same with a frame that macOS canceled.
+            ("1 2 3 | 1l 2r 3r ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | 1l 2r 3r ! | 2r 3r 4 5 6 | 2r 3r 4 5 6 @40 | 2r 3r 4l 5 6 @40", 1, 1)
+            // Fingers that were down when the keyboard switcher opened.
+            ("1 2 | tab | escape | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 0)
+            ("1 2 | tab | option-up | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("1 2 | tab | escape | 1l 2l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            ("1 2 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            // Fingers that came while it was open, and one that rested.
+            ("tab | 1 2 | escape | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 0)
+            ("1r | tab | escape | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 0)
+            ("1r | tab | escape | 1r 2 3 4 | 1r 2 3 4 @40 | 1r 2l 3l 4l @40", 2, 1)
+            // Another finger starts to rest as the canceled hand lifts.
+            ("1 2 3 | escape | 1l 2l 3l 4r | 4r 5 6 7 | 4r 5 6 7 @40 | 4r 5l 6 7 @40", 1, 1)
+            ("1 2 3 | escape | 1l 2l 3r | 3r 4 5 6 | 3r 4 5 6 @40 | 3r 4l 5 6 @40", 1, 1)
+            ("1 2 3 | escape | 1l 2l 3r | 3 4 5 | 3 4 5 @40 | 3l 4l 5l @40", 0, 0)
+            // A spent finger lifts, and those that came beside it are free.
+            ("1 2 3 | escape | 1l 2l 3 | 3 4 5 | 3l 4 5 | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            // The spent finger counts wherever it stands, also behind a resting one.
+            ("1 2 3 | escape | 1l 2l 3 | 3 4 5 | 3 4 5 @40 | 3 4l 5 @40", 0, 0)
+            ("1 2 3 | escape | 1l 2l 3 | 4 3 5 | 4 3 5 @40 | 4l 3 5 @40", 0, 0)
+            ("1 2 3 | escape | 1l 2l 3 | 4 5 3 | 4 5 3 @40 | 4l 5 3 @40", 0, 0)
+            ("8r 1 2 3 | escape | 8r 1l 2l 3 | 8r 4 5 3 | 8r 4 5 3 @40 | 8r 4l 5 3 @40", 0, 0)
+            ("1 8r 2 3 | escape | 1l 8r 2l 3 | 4 8r 5 3 | 4 8r 5 3 @40 | 4l 8r 5 3 @40", 0, 0)
+            ("1 2 3 | click | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            // The resting finger comes first, in the middle or last.
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4r 1l 2 3 @40", 1, 1)
+            ("1 4r 2 3 | 1 4r 2 3 @40 | 1 4r 2l 3 @40", 1, 1)
+            ("1 2 4r 3 | 1 2 4r 3 @40 | 1 2 4r 3l @40", 1, 1)
+            ("1 2 3 4r | 1 2 3 4r @40 | 1 2 3l 4r @40", 1, 1)
+            ("4r 1 2 | 4r 1 2 @40 | 4r 1l 2 @40", 0, 0)
+            ("1 4r 2 | 1 4r 2 @40 | 1l 4r 2 @40", 0, 0)
+            // Coming to rest isn't a lift.
+            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1r 2l 3 @40", 1, 1)
+            // A lift only counts without a cancel on any finger or the frame.
+            ("1 2 3 | 1 2 3 @40 | 1x 2l 3l @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 2l 3x @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 2l 3l @40 !", 1, 0)
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4x 1l 2 3 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1c 2 3 @40 | 1 2 3 @52 | 1l 2l 3l @52", 1, 0)
+            ("1 2 3 | 1 2 3 @40 ! | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l @52", 0, 0)
+            ("1 2 3 | 1 2 3 @40 | 1x 2l 3l @40 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            // Without a reported lift the fingers are gone, but nothing was chosen.
+            ("1 2 3 | 1 2 3 @40 | 1s 2s 3s @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1s 2 3 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | -", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 2 3 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | - | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            // One reported lift is enough if the others go in the same frame.
+            ("1 2 3 | 1 2 3 @40 | 1l @40", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | 1l 2s 3 @40", 1, 1)
+            // The lift of a finger outside the swipe.
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4l 1 2 @40", 1, 0)
+            ("4r 1 2 3 | 4r 1 2 3 @40 | 4l 1 2 3 @40 | 1l 2 3 @40", 1, 1)
+            // What is left of a hand that accepted can't swipe with a new finger.
+            ("1 2 3 | 1 2 3 @40 | 1l 2 3 @40 | 2 3 4 | 2 3 4 @40 | 2l 3 4 @40", 1, 1)
+            // A swap of fingers and one finger too many.
+            ("1 2 3 | 1 2 3 @40 | 1 2 4 @40 | 1 2 4 | 1 2 4 @40 | 1l 2l 4l @40", 1, 0)
+            // Four fingers land for a gesture of macOS, and one lifts before the others move.
+            ("1 2 3 4 | 1 2 3 4l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("8r 1 2 3 4 | 8r 1 2 3 4l | 8r 1 2 3 | 8r 1 2 3 @40 | 8r 1l 2l 3l @40", 0, 0)
+            ("1 2 3 4 | 1l 2l 3l 4l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("1 2 3 4 | 1l 2l 3l 4 | 4 5 6 | 4l 5 6 | 5 6 7 | 5 6 7 @40 | 5l 6 7 @40", 1, 1)
+            // The tap goes off, or it dies and a new one comes later.
+            ("1 2 3 | off | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 | off | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | off | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            ("1 2 3 | dead | new-tap | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | dead | new-tap | 4 5 6 | 4 5 6 @40 | 4l 5 6 @40", 1, 1)
+            // A lost lift is over after 5 seconds.
+            ("1 2 3 | escape | wait-less | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | escape | wait | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+        ])
+    } }
+}
+
+test "switcher swipe: a canceled frame without fingers cancels" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        check_stories([
+            // Without a list of fingers only the cancel counts. An empty list always closes the swipe.
+            ("1 2 3 | 1 2 3 @40 | none ! | 1l 2l 3l @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | none | 1l 2l 3l @40", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | ! | 1l 2l 3l @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | - | 1l 2l 3l @40", 1, 0)
+            // The fingers from before still have to lift, a new hand doesn't.
+            ("1 2 3 | 1 2 3 @40 | none ! | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l @52", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | ! | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l @52", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | none ! | 1l 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            ("1 2 3 | 1 2 3 @40 | none ! | 4 5 6 | 4 5 6 @40 | 4l 5l 6l @40", 2, 1)
+            ("8r 1 2 3 | 8r 1 2 3 @40 | none ! | 8r 1l 2l 3l | 8r 5 6 7 | 8r 5 6 7 @40 | 8r 5l 6 7 @40", 2, 1)
+            // Fingers that lift in the canceled frame are free.
+            ("1 2 3 | 1 2 3 @40 | 1l 2l 3l @40 ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            // Before a swipe opens, after it accepted, and with nothing on the trackpad.
+            ("1 2 3 | none ! | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | none | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("1 2 3 | 1 2 3 @40 | + 1l 2 3 @40 | none ! | 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 2)
+            ("none ! | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("none | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("tab | none ! | option-up", 1, 1)
+            // The canceled frame counts as a sign of life.
+            ("1 2 3 | escape | wait-less | none ! | wait-less | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | none ! | wait | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            // One finger can't lift and touch in the same frame.
+            ("1 2 3 | 1 2 3 @40 | 1l 1 2 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1 1l 2 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 1r 2 3 @40", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1l 1 2 @40 | 1l 2l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            ("1 2 3 | 1 2 3 @40 | 1l 2 @40", 1, 1)
+        ])
+    } }
+}
+
+test "switcher swipe: a canceled frame after a pause finds the old fingers gone" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        let swipe = "1 2 3 | 1 2 3 @40 | 1l 2l 3l @40"
+        let beside = "8r 1 2 3 | 8r 1 2 3 @40 | 8r 1l 2l 3l @40"
+        for (wait, gone) in [(4999u64, 0u64), (5000, 1), (5001, 1), (6000, 1)] {
+            check_stories([
+                // The swipe was canceled or is still open, and no timer runs during the pause.
+                ("1 2 3 | 1 2 3 @40 | escape | + wait $wait | + none ! | + $swipe", 1 + gone, gone)
+                ("1 2 3 | 1 2 3 @40 | + wait $wait | + none ! | + $swipe", 1 + gone, gone)
+                ("1 2 3 | 1 2 3 @40 | + wait $wait | + ! | + $swipe", 1 + gone, gone)
+                // Old fingers that lift before the next swipe are free either way.
+                ("1 2 3 | 1 2 3 @40 | escape | + wait $wait | + none ! | 1l 2l 3l | $swipe", 2, 1)
+                // A finger rests the whole time and says nothing during the pause.
+                ("8r 1 2 3 | 8r 1 2 3 @40 | escape | + wait $wait | + none ! | + $beside", 1 + gone, gone)
+                // It still sends frames, so only the time since the last one counts.
+                ("8r | + wait 4999 | + 8r | + wait $wait | + none ! | + $beside", 1, 1)
+                ("8r | tab | escape | + wait 4999 | + 8r | + wait $wait | + none ! | + 8 1 2 | 8 1 2 @40 | 8l 1l 2l @40", 1 + gone, gone)
+            ])
+        }
+    } }
+}
+
+test "switcher keys: another app in front ends the hold with all its presses" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        check_stories([
+            // Tab again, then Option goes up, before the timer sees the other app.
+            ("tab | + tab | + option-up | front | tab | option-up", 2, 1)
+            ("tab | + front | + tab | option-up | tab | option-up", 2, 1)
+            ("tab | + tab | + escape | + front | option-up | tab | option-up", 2, 1)
+            ("tab | + tab | + click | + front | option-up", 1, 0)
+            // The same without another app.
+            ("tab | + tab | option-up", 1, 1)
+            // Option is still down. The hold is over, and the next press starts one.
+            ("tab | + tab | front | option-up", 1, 0)
+            ("tab | + tab | front | option-up | tab | option-up", 2, 1)
+            ("tab | + tab | front | tab | option-up", 2, 1)
+            ("tab | front | tab | option-up", 2, 1)
+            // A hold that started before the timer ran stays, whatever ended the first.
+            ("tab | + option-up | + tab | + option-up | front", 2, 1)
+            ("tab | + tab | + option-up | + tab | + option-up | front", 2, 1)
+            ("tab | + tab | + option-up | + tab | front | option-up", 2, 1)
+            ("tab | + tab | + escape | + tab | front | option-up", 2, 1)
+            ("tab | + tab | + click | + tab | + tab | front | option-up", 2, 1)
+            // Swipes, before and after the end, and across from one kind to the other.
+            ("1 2 3 | 1 2 3 @40 | + 1 2 3 @47 | front | 1 2 3 @52 | 1l 2l 3l @52", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | + 1l 2l 3l @40 | front | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+            ("1 2 3 | 1 2 3 @40 | + 1l 2l 3l @40 | + 1 2 3 | + 1 2 3 @40 | front | 1l 2l 3l @40", 2, 1)
+            ("1 2 3 | 1 2 3 @40 | + tab | front | option-up", 2, 1)
+            ("tab | + tab | + option-up | + 1 2 3 | + 1 2 3 @40 | front | 1l 2l 3l @40", 2, 1)
+            // A tap that goes off, new settings and a canceled frame around the loss.
+            ("tab | + tab | + off | front | tab | option-up", 2, 1)
+            ("tab | + tab | + front | + off | tab | option-up", 2, 1)
+            ("tab | + tab | + settings | front | option-up | tab | option-up", 2, 1)
+            ("tab | + tab | + front | + settings | + tab | option-up", 2, 1)
+            ("1 2 3 | 1 2 3 @40 | + none ! | front | 1l 2l 3l | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 2, 1)
+        ])
+    } }
+}
+
+test "switcher swipe: new trackpad settings count while macOS refuses a tap" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        check_stories([
+            // The trackpad is off, and the keyboard still switches.
+            ("refuse | trackpad 0 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("1 2 3 | 1 2 3 @40 | refuse | trackpad 0 | 1l 2l 3l @40", 1, 0)
+            ("1 2 3 | + 1 2 3 @40 | + 1l 2l 3l @40 | + refuse | trackpad 0", 0, 0)
+            ("refuse | trackpad 0 | tab | option-up", 1, 1)
+            ("refuse | trackpad 0 | 1 2 3 | tab | 1 2 3 @40 | option-up", 1, 1)
+            // The same once macOS makes the tap, and when the trackpad comes back.
+            ("refuse | trackpad 0 | new-tap | tab | option-up", 1, 1)
+            ("refuse | trackpad 0 | trackpad 3 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            // siphon still follows the fingers it does nothing with.
+            ("1 2 3 | escape | refuse | trackpad 0 | 1l 2l 3l | trackpad 3 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("refuse | trackpad 0 | 1 2 3 | trackpad 3 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            // Another number of fingers.
+            ("refuse | trackpad 4 | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 0, 0)
+            ("refuse | trackpad 4 | 1 2 3 4 | 1 2 3 4 @40 | 1l 2l 3l 4l @40", 1, 1)
+            ("1 2 3 | refuse | trackpad 4 | 1 2 3 4 | 1 2 3 4 @40 | 1l 2l 3l 4l @40", 0, 0)
+        ])
+    } }
+}
+
+test "switcher keys: settings and taps change before, during and after a hold" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        check_stories([
+            // The keyboard is off, and the trackpad still switches.
+            ("refuse | keyboard off | app-tab | option-up", 0, 0)
+            ("tab | refuse | keyboard off | app-tab | option-up", 1, 0)
+            ("+ tab | + option-up | + refuse | keyboard off", 0, 0)
+            ("refuse | keyboard off | app-tab | 1 2 3 | 1 2 3 @40 | 1l 2l 3l @40", 1, 1)
+            ("refuse | keyboard off | app-tab | keyboard on | tab | option-up", 1, 1)
+            // The same settings changes around the commands of a hold.
+            ("+ tab | + settings | option-up | tab | option-up", 1, 1)
+            ("tab | + tab | + settings | option-up | tab | option-up", 2, 1)
+            ("tab | + option-up | + settings | tab | option-up", 2, 1)
+            ("tab | settings | tab | option-up", 2, 1)
+            // The same with a tap that goes off, or that dies and comes back later.
+            ("+ tab | + off | option-up | tab | option-up", 1, 1)
+            ("tab | + tab | + off | option-up | tab | option-up", 2, 1)
+            ("tab | + option-up | + off | tab | option-up", 2, 1)
+            ("+ tab | + dead | new-tap | option-up | tab | option-up", 1, 1)
+            ("tab | + tab | dead | new-tap | option-up | tab | option-up", 2, 1)
+            ("tab | + option-up | + dead | new-tap | tab | option-up", 2, 1)
+        ])
+    } }
+}
+
+test "switcher keys: a key held through new settings stays with siphon" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for refused in [false, true] {
+            with_desk(desk) { mut d => d = Desk { config: SwitchConfig { fingers: 3 } } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            // The keyboard goes off under the same tap, or the trackpad does and macOS refuses another.
+            with_desk(desk) { mut d =>
+                d.config.keyboard = false
+                if refused { d.config = SwitchConfig { navigation: 1 }; d.fails = true }
+            }
+            refresh_tap(mut state)
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.started == 1 && d.asked == (if refused { 2 } else { 1 }) }
+            // The app never got the press, so it gets neither repeat nor release.
+            assert send_key(context, 10, 48, OPTION, true)
+            assert send_key(context, 11, 48, OPTION, false)
+            assert sent_commands(context).is_empty()
+            // The next press follows the new settings.
+            assert send_key(context, 10, 48, OPTION, false) == refused
+            assert send_key(context, 11, 48, OPTION, false) == refused
+            // They count only once, so the next refresh leaves the new hold alone.
+            refresh_tap(mut state)
+            assert sent_commands(context) == (if refused { [.Next] } else { [] })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a tap that goes off during a scan stops the accept" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // It stays on, goes off without a notice, or dies.
+        for way in 0..3 {
+            with_desk(desk) { mut d => d = Desk { windows: [true, true, true] } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert send_key(context, 11, 48, OPTION, false)
+            assert !send_key(context, 12, 58, 0, false)
+            assert run_commands(mut state, { mut s, command =>
+                fake_scan(mut s, desk, command)
+                with_desk(desk) { mut d => d.on = way == 0; d.valid = way != 2 }
+            }, { mut s => fake_accept(s, desk) })
+            assert state.switcher.is_none()
+            assert outcome(desk) == (1, if way == 0 { [77] } else { [] })
+            // The next hold works, and its accept comes without a scan before it.
+            refresh_tap(mut state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert drive(mut state, desk)
+            assert !send_key(context, 12, 58, 0, false)
+            with_desk(desk) { mut d => d.on = false }
+            assert drive(mut state, desk)
+            assert outcome(desk) == (2, if way == 0 { [77, 77] } else { [77] })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+priv fn beside_thumb(order: u64, a: str, b: str, c: str) -> str {
+    if order == 0 { "8r $a $b $c" } else if order == 1 { "$a 8r $b $c" } else { "$a $b $c 8r" }
+}
+
+// However the first swipe ends, its thumb goes on resting and new hands swipe.
+test "switcher swipe: a thumb that keeps resting never stops a new hand" {
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange } {
+        // The end, and the windows that the first swipe switches to.
+        let ends: Vec<(str, u64)> = [
+            ("8r 1l 2 3 @40", 1), ("escape", 0), ("click", 0), ("8r 1 2 3 4 @40", 0), ("wait", 0), ("settings", 0), ("off", 0)
+            ("8r 1r 2r 3r @40", 0), ("8r 1 2 3 @40 !", 0)
+        ]
+        // The thumb comes first, in the middle or last in every frame.
+        for order in 0u64..3 {
+            let (land, lift) = (beside_thumb(order, "5", "6", "7"), beside_thumb(order, "5l", "6l", "7l"))
+            let swipes = ""
+            for _ in 0..3 { swipes.push(" | $land | $land @40 | $lift @40") }
+            for end in ends {
+                let first = beside_thumb(order, "1", "2", "3")
+                let gone = beside_thumb(order, "1l", "2l", "3l")
+                let result = play("$first | $first @40 | ${end.0} | $gone$swipes")
+                assert result.0 == 4 && result.1.len() == end.1 + 3
+            }
+            // The same after the keyboard switcher.
+            for end in ["escape", "option-up"] {
+                let result = play("8r | tab | $end$swipes")
+                assert result.0 == 4 && result.1.len() == (if end == "escape" { 3 } else { 4 })
+            }
+        }
+    } }
+}
+
+test "switcher keys: new settings count at once while macOS refuses a tap" {
+    let desk = std.hot.box_new(Desk { windows: [true, true] })
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for dead in [false, true] {
+            with_desk(desk) { mut d => d = Desk { windows: [true, true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert drive(mut state, desk) && state.switcher.is_some()
+            with_desk(desk) { mut d =>
+                d.config = SwitchConfig { navigation: 1, fingers: 3 }
+                d.fails = true
+                if dead { d.valid = false; d.on = false }
+            }
+            // Each refresh asks for the right tap again.
+            for i in 0u64..3 {
+                refresh_tap(mut state)
+                assert tap_matches(state, desk) && key_context(state) == context && owns(context, 48)
+                assert state.switcher.is_none()
+                let _ = drive(mut state, desk)
+                assert std.hot.with_box<Desk, bool>(desk) { d => d.asked == i + 2 && d.started == 1 }
+            }
+            if !dead {
+                // Down moves the selection now, and Right belongs to the app.
+                assert send_key(context, 10, 48, OPTION, false)
+                assert send_key(context, 10, 125, OPTION, false)
+                assert send_key(context, 11, 125, OPTION, false)
+                assert !send_key(context, 10, 124, OPTION, false)
+                assert !send_key(context, 11, 124, OPTION, false)
+                assert sent_commands(context) == [.Next, .Next, .Cancel]
+            }
+            with_desk(desk) { mut d => d.fails = false }
+            refresh_tap(mut state)
+            refresh_tap(mut state)
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.asked == 5 && d.started == 2 }
+            assert tap_matches(state, desk) && state.switcher.is_none()
+            context = key_context(state)
+            assert owns(context, 48) && std.hot.with_box<Desk, bool>(desk) { d => d.on }
+            // The key held since before still repeats to siphon, but the app may
+            // have pressed it again.
+            assert send_key(context, 10, 48, OPTION, true)
+            assert !send_key(context, 11, 48, OPTION, false)
+            assert sent_commands(context).is_empty()
+            assert send_key(context, 10, 48, OPTION, false)
+            assert send_key(context, 10, 125, OPTION, false)
+            assert sent_commands(context) == [.Next, .Next]
+            stop_tap(mut state)
+            assert std.hot.with_box<Desk, bool>(desk) { d => d.taps.is_empty() }
+        }
+        // Without an old tap there is nothing to keep.
+        with_desk(desk) { mut d => d = Desk { fails: true } }
+        let state = key_app()
+        refresh_tap(mut state)
+        assert state.keyboard is .None && tap_matches(state, desk)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+priv fn reset_tap(mut state: App, desk: u64, way: u64) needs { Mac, GestureInput, SwitchHost } {
+    if way == 1 || way == 2 { with_desk(desk) { mut d => d.on = false } }
+    if way == 1 { notify_off(key_context(state), TIMED_OUT) }
+    if way == 3 { with_desk(desk) { mut d => d.config = SwitchConfig { navigation: 1 } } }
+    if way == 4 { state.trusted = false }
+    if way > 1 { refresh_tap(mut state) }
+}
+
+test "switcher keys: a reset during a scan or an accept stops the batch" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // No reset, a notice, a refresh that finds the tap off, new settings and lost access.
+        for way in 0u64..5 {
+            for late in [false, true] {
+                with_desk(desk) { mut d => d = Desk { windows: [true, true, true] } }
+                let state = key_app()
+                refresh_tap(mut state)
+                let context = key_context(state)
+                // Two complete switches wait in one batch.
+                for _ in 0..2 {
+                    assert send_key(context, 10, 48, OPTION, false)
+                    assert send_key(context, 11, 48, OPTION, false)
+                    assert !send_key(context, 12, 58, 0, false)
+                }
+                assert run_commands(mut state, { mut s, command =>
+                    if !late { reset_tap(mut s, desk, way) }
+                    fake_scan(mut s, desk, command)
+                }, { mut s =>
+                    fake_accept(s, desk)
+                    if late { reset_tap(mut s, desk, way) }
+                })
+                assert state.switcher.is_none()
+                assert outcome(desk) == (if way == 0 { (2, [77, 77]) } else { (1, if late { [77] } else { [] }) })
+                // The next press works, and the reset doesn't close it again later.
+                state.trusted = true
+                refresh_tap(mut state)
+                let _ = drive(mut state, desk)
+                with_desk(desk) { mut d => d.windows = [true, true, true, true]; d.flags = OPTION }
+                assert send_key(key_context(state), 10, 48, OPTION, false)
+                assert drive(mut state, desk) && state.switcher.is_some()
+                stop_tap(mut state)
+            }
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: an empty scan drops only its own hold" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // What comes in during the empty scan, the scans after it, and what a lift accepts.
+        for way in 0..6 {
+            with_desk(desk) { mut d => d = Desk { config: SwitchConfig { fingers: 3 }, windows: [false, way != 1, true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            if way < 4 { assert send_key(context, 10, 48, OPTION, false) } else { open_swipe(context) }
+            // This hold is over before the scan.
+            if way == 2 { assert !send_key(context, 12, 58, 0, false) }
+            assert run_commands(mut state, { mut s, command =>
+                fake_scan(mut s, desk, command)
+                if way == 1 {
+                    // Tab again, then Escape and a swipe.
+                    assert send_key(context, 11, 48, OPTION, false)
+                    assert send_key(context, 10, 48, OPTION, false)
+                }
+                if way == 0 || way == 1 { assert send_key(context, 10, 53, OPTION, false) }
+                if way == 3 { assert send_key(context, 10, 48, OPTION, true) }
+                if way >= 4 {
+                    // The hand moves on and lifts.
+                    send_frame(context, 0.0, hand(0.6), false)
+                    if way == 4 { send_frame(context, 0.0, lifts(0.6), false) }
+                }
+                if way != 3 && way != 5 { open_swipe(context) }
+            }, { mut s => fake_accept(s, desk) })
+            assert state.switcher.is_none()
+            with_desk(desk) { mut d => d.flags = 0 }
+            let _ = drive(mut state, desk)
+            // The second swipe is open, and its fingers still decide.
+            assert state.switcher.is_some() == (way != 3 && way != 5)
+            send_frame(context, 0.0, lifts(0.4), false)
+            let _ = drive(mut state, desk)
+            assert state.switcher.is_none()
+            let scans: u64 = if way == 1 { 3 } else if way == 3 || way == 5 { 1 } else { 2 }
+            assert outcome(desk) == (scans, if way == 3 || way == 5 { [] } else { [77] })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: another app in front ends only the hold before it" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for again in [false, true] {
+            with_desk(desk) { mut d => d = Desk { windows: [true, true, true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert run_commands(mut state, { mut s, command =>
+                fake_scan(mut s, desk, command)
+                with_desk(desk) { mut d => d.front = 2 }
+                assert send_key(context, 10, 48, OPTION, true)
+                assert send_key(context, 11, 48, OPTION, false)
+                assert !send_key(context, 12, 58, 0, false)
+                assert !send_key(context, 12, 58, OPTION, false)
+                if again { assert send_key(context, 10, 48, OPTION, false) }
+            }, { mut s => fake_accept(s, desk) })
+            // The old hold chose a window for the old app. The new press scans again.
+            assert drive(mut state, desk)
+            assert outcome(desk) == (if again { 2 } else { 1 }, [])
+            assert state.switcher.is_some() == again
+            assert !send_key(context, 12, 58, 0, false)
+            let _ = drive(mut state, desk)
+            assert outcome(desk).1 == (if again { [77] } else { [] })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a press acts on the app in front when the timer runs" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        // Option goes up after the timer ran, or before.
+        for quick in [false, true] {
+            with_desk(desk) { mut d => d = Desk { windows: [true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            assert send_key(context, 11, 48, OPTION, false)
+            if quick { assert !send_key(context, 12, 58, 0, false) }
+            // A click brings another app to the front, with its own list and focused window.
+            with_desk(desk) { mut d => d.front = 2; d.lines = ["New", "Old", "Older"]; d.current = true }
+            assert drive(mut state, desk)
+            if !quick {
+                assert state.switcher is .Some(session) && session.front == 2 && session.lines == ["New", "Old", "Older"]
+                assert !send_key(context, 12, 58, 0, false)
+                assert drive(mut state, desk)
+            }
+            // The next window after the focused one.
+            assert state.switcher.is_none() && outcome(desk) == (1, [78])
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// Counts the reads of the app in front and answers none, so nothing gets raised.
+priv layer SilentAx(desk: u64): Ax {
+    fn attribute(_element: Obj, _name: Obj, mut _raw: u64) -> i32 {
+        with_desk(desk) { mut d => d.reads += 1 }
+        AX_CANNOT_COMPLETE
+    }
+    fn window_id(_element: Obj, mut _result: u32) -> i32 { AX_CANNOT_COMPLETE }
+    fn timeout(_element: Obj, _seconds: f32) -> i32 { 0 }
+    fn clock() -> f64 { 100.0 }
+}
+
+test "switcher swipe: a new front app or a chosen app that quit stops the accept" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, Private, GestureInput, FakeSwitchHost(desk), SilentAx(desk) } {
+        // Nothing changes during the scan, another app comes to the front, or the chosen app quits.
+        for way in 0..3 {
+            with_desk(desk) { mut d => d = Desk { config: SwitchConfig { fingers: 3 }, windows: [true], current: true } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            open_swipe(context)
+            send_frame(context, 0.0, lifts(0.4), false)
+            // Any running app will do. An app object without a process counts as terminated.
+            let application = if way == 2 { Mac.autorelease(create(c"NSRunningApplication")) } else { Mac.at(Mac.running(workspace()), 0) }
+            assert Mac.terminated(application) == (way == 2) && !is_excluded(application)
+            assert run_commands(mut state, { mut s, command =>
+                fake_scan(mut s, desk, command)
+                let .Some(session) = std.mem.take(mut s.switcher) else { return }
+                session.choices[1].application = application
+                s.switcher = .Some(move session)
+                if way == 1 { with_desk(desk) { mut d => d.front = 2 } }
+            }, { mut s =>
+                assert s.switcher is .Some(session) && selected(session) == .Some(78)
+                accept_switch(mut s)
+            })
+            // Only an accept that goes on asks the front app for its focused window.
+            assert state.switcher.is_none() && state.jump.is_none()
+            assert (std.hot.with_box<Desk, u64>(desk) { d => d.reads } > 0) == (way == 0)
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: a search without a match switches to nothing" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        let letter = typed_letter(0)
+        assert !letter.is_empty()
+        for matches in [false, true] {
+            // Two letters match the second window, three match none.
+            with_desk(desk) { mut d => d = Desk { lines: ["-", "$letter$letter"], windows: [true], flags: OPTION } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let context = key_context(state)
+            assert send_key(context, 10, 48, OPTION, false)
+            for _ in 0..3 {
+                assert send_key(context, 10, 0, OPTION, false)
+                assert send_key(context, 11, 0, OPTION, false)
+            }
+            if matches { assert send_key(context, 10, 51, OPTION, false) }
+            assert drive(mut state, desk) && state.switcher is .Some(session) && session.matches.is_empty() == !matches
+            assert !send_key(context, 12, 58, 0, false)
+            assert drive(mut state, desk) && state.switcher.is_none()
+            assert outcome(desk) == (1, if matches { [78] } else { [] })
+            assert std.hot.with_box<Desk, u64>(desk) { d => d.declined } == (if matches { 0 } else { 1 })
+            stop_tap(mut state)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher keys: the hint names the key that goes back" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, FakeSwitchHost(desk) } {
+        for activation in 0i64..4 {
+            for navigation in 0i64..3 {
+                let config = SwitchConfig { activation, navigation }
+                let modifier = switch_modifier(config)
+                let trigger = switch_trigger(config)
+                with_desk(desk) { mut d => d = Desk { config, lines: ["One", "Two", "Three"], windows: [true], flags: modifier } }
+                let state = key_app()
+                refresh_tap(mut state)
+                let context = key_context(state)
+                assert send_key(context, 10, trigger, modifier, false)
+                assert send_key(context, 11, trigger, modifier, false)
+                assert drive(mut state, desk)
+                let help = std.hot.with_box<Desk, str>(desk) { d => d.help.clone() }
+                let (code, name) = back_key(config)
+                assert help.contains("⇧ $name  Back") && name == (if code == 48 { "Tab" } else { "Space" })
+                // From the first window back to the last.
+                assert send_key(context, 10, code, modifier | 0x20000, false)
+                assert send_key(context, 11, code, modifier | 0x20000, false)
+                assert drive(mut state, desk) && state.switcher is .Some(session) && selected(session) == .Some(79)
+                // Shift-Tab stays the app's key where the hint doesn't name it.
+                if code != 48 {
+                    assert !send_key(context, 10, 48, modifier | 0x20000, false)
+                    assert !send_key(context, 11, 48, modifier | 0x20000, false)
+                    assert sent_commands(context) == [.Cancel]
+                }
+                stop_tap(mut state)
+            }
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+priv extern service TouchChange {
+    @indirect fn set(fp: u64, hid: Obj, field: u32, value: i64)
+}
+
+// Build the event that macOS sends for these fingers, without posting it.
+// Fingers on a display have the same layout and one more mark.
+priv fn gesture_event(touches: Vec<Touch>, displays: Vec<i64>, mask: u32) -> u64 needs { Mac, TouchFixture, TouchChange } {
+    let time: u64 = 1
+    let hand = symbol(c"IOHIDEventCreateDigitizerEvent")
+    let finger = symbol(c"IOHIDEventCreateDigitizerFingerEvent")
+    let append = symbol(c"IOHIDEventAppendEvent")
+    let serialize = symbol(c"IOHIDEventCreateData")
+    let change = symbol(c"IOHIDEventSetIntegerValue")
+    assert hand != 0 && finger != 0 && append != 0 && serialize != 0 && change != 0
+    let parent = TouchFixture.hand(hand, 0, time, 3, 0, 0, mask, 0, 0.4, 0.4, 0.0, 0.0, 0.0, true, true, 0)
+    defer Mac.cf_release(parent.raw)
+    for touch in touches {
+        let c = touch.contact
+        let child = TouchFixture.finger(finger, 0, time, c.slot.to_u32(), c.id.to_u32(), touch.mask.to_u32(), c.x, c.y,
+                                        0.0, 0.0, 0.0, touch.touching, touch.touching, 0)
+        if displays.contains(c.id) { TouchChange.set(change, child, 0xb0019, 1) }
+        TouchFixture.append(append, parent, child, 0)
+        Mac.cf_release(child.raw)
+    }
+    let payload = TouchFixture.serialize(serialize, 0, parent)
+    defer Mac.cf_release(payload.raw)
+    let base = TouchFixture.event(0)
+    defer Mac.cf_release(base)
+    Mac.set_type(base, 29)
+    let encoded = TouchFixture.encode(0, base)
+    defer Mac.cf_release(encoded.raw)
+    let data = TouchFixture.writable(encoded)
+    defer Mac.release(data)
+    let size = Mac.length(payload)
+    let header: Vec<u8> = [(size / 256).to_u8(), (size % 256).to_u8(), 16, 109]
+    let subtype: Vec<u8> = [0, 1, 64, 110, 0, 0, 0, 11]
+    let cls = Mac.class_named(c"NSData")
+    TouchFixture.add(data, Mac.data(cls, header))
+    TouchFixture.add(data, payload)
+    TouchFixture.add(data, Mac.data(cls, subtype))
+    let event = TouchFixture.decode(0, data)
+    assert event != 0
+    event
+}
+
+priv fn deliver_touches(context: u64, touches: Vec<Touch>, displays: Vec<i64>, cancelled: bool)
+    needs { Mac, GestureInput, TouchFixture, TouchChange, SwitchHost } {
+    deliver_masked(context, touches, displays, if cancelled { 128 } else { 4 })
+}
+
+// The same with the mask of the whole frame.
+priv fn deliver_masked(context: u64, touches: Vec<Touch>, displays: Vec<i64>, mask: u32)
+    needs { Mac, GestureInput, TouchFixture, TouchChange, SwitchHost } {
+    let event = gesture_event(touches, displays, mask)
+    defer Mac.cf_release(event)
+    assert !std.hot.with_box_mut<SwitchKeys, bool>(context) { keys => handle_key(mut keys, 29, event) }
+}
+
+test "switcher swipe: a trackpad event reaches the swipe finger by finger" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 }, time: 7.0 })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        // A plain lift, a canceled finger, a canceled frame, a fourth finger that rests or
+        // touches, and a fourth finger on a display.
+        for way in 0..6 {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] {
+                let touches = hand(x)
+                if way >= 3 { touches.insert(way - 3, touch_of(4, if way == 3 { .Resting } else { .Touching }, x))? }
+                deliver_touches(context, touches, if way == 5 { [4] } else { [] }, false)
+            }
+            let here = std.hot.with_box<SwitchKeys, u64>(context) { keys => assert keys.swipe.time == 7.0; keys.swipe.here.len() }
+            assert here == (if way == 3 || way == 4 { 4 } else { 3 })
+            let touches = lifts(0.4)
+            if way == 1 { touches[2].mask = 130 }
+            deliver_touches(context, touches, [], way == 2)
+            let end: SwitchCommand = if way == 1 || way == 2 { .Cancel } else { .Accept }
+            assert sent_commands(context) == (if way == 4 { [] } else { [.Swipe(1), end] })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// macOS sets several bits at once: 1 for in range, 2 for a change of touching, 4 for a move,
+// 128 for canceled and 512 for resting.
+test "switcher swipe: a mask with several bits means what each bit means" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 } })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let canceled: Vec<SwitchCommand> = [.Swipe(1), .Cancel]
+        let accepted: Vec<SwitchCommand> = [.Swipe(1), .Accept]
+        // The last frame of an open swipe: the frame's mask, the first finger's mask, whether
+        // that finger touches, and whether it accepts. The other two lift.
+        let ends: Vec<(u32, i64, bool, bool)> = [
+            (4, 2, false, true), (4, 3, false, true), (4, 6, false, true), (4, 7, false, true)
+            (5, 3, false, true), (7, 3, false, true)
+            (128, 3, false, false), (132, 3, false, false), (135, 3, false, false)
+            (4, 128, true, false), (4, 132, true, false), (4, 132, false, false), (4, 135, false, false)
+        ]
+        for (frame, mask, touching, accepts) in ends {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            let touches = lifts(0.4)
+            touches[0].mask = mask
+            touches[0].touching = touching
+            deliver_masked(context, touches, [], frame)
+            let commands = sent_commands(context)
+            if commands != (if accepts { accepted } else { canceled }) { dbg((frame, mask, touching, commands.clone())) }
+            assert commands == (if accepts { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // All three go with the same mask. Without bit 2 none of them reports a lift.
+        for mask in [3i64, 1, 5] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            let touches = lifts(0.4)
+            for i in 0..3 { touches[i].mask = mask }
+            deliver_touches(context, touches, [], false)
+            assert sent_commands(context) == (if mask == 3 { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // A frame that lists no fingers. Those from before still have to lift.
+        for frame in [4u32, 5, 128, 132] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] { deliver_touches(context, hand(x), [], false) }
+            deliver_masked(context, [], [], frame)
+            deliver_touches(context, lifts(0.4), [], false)
+            assert sent_commands(context) == (if frame < 128 { accepted } else { canceled })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // A fourth finger that rests beside the swipe, or that is one too many.
+        for mask in [512i64, 516, 517, 4, 5] {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            for x in [0.3f64, 0.4] {
+                let touches = hand(x)
+                touches.push(touch_of(4, .Resting, x))
+                touches[3].mask = mask
+                deliver_touches(context, touches, [], false)
+            }
+            deliver_touches(context, lifts(0.4), [], false)
+            assert sent_commands(context) == (if mask >= 512 { accepted } else { [] })
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+// Three fingers with these numbers in these places on the trackpad.
+priv fn numbered(fingers: Vec<(i64, i64)>, x: f64) -> Vec<Touch> {
+    let touches = [touch_of(finger.0, .Touching, x) for finger in fingers]
+    for i in 0..fingers.len() {
+        touches[i].contact.slot = fingers[i].1
+        // A finger that takes another's place is at the same height.
+        touches[i].contact.y = 0.2 + i.to_f64() / 10.0
+    }
+    touches
+}
+
+test "switcher swipe: a finger is the same only in number and place" {
+    let desk = std.hot.box_new(Desk { config: SwitchConfig { fingers: 3 } })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let first: Vec<(i64, i64)> = [(1, 1), (2, 2), (3, 3)]
+        // The number is the same in another place, or another number is in its place.
+        for other in [(1i64, 7i64), (7, 1)] {
+            let swapped: Vec<(i64, i64)> = [other, (2, 2), (3, 3)]
+            for opened in [false, true] {
+                // Another finger moves on in place of the first.
+                let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+                deliver_touches(context, numbered(first, 0.3), [], false)
+                if opened { deliver_touches(context, numbered(first, 0.4), [], false) }
+                deliver_touches(context, numbered(swapped, 0.47), [], false)
+                assert sent_commands(context) == (if opened { [.Swipe(1), .Cancel] } else { [] })
+                std.hot.box_drop<SwitchKeys>(context)
+            }
+            // Another finger lifts, or the first one does.
+            for same in [false, true] {
+                let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+                for x in [0.3f64, 0.4] { deliver_touches(context, numbered(first, x), [], false) }
+                let touches = numbered(if same { first } else { swapped }, 0.4)
+                touches[0].mask = 2
+                touches[0].touching = false
+                deliver_touches(context, touches, [], false)
+                let end: SwitchCommand = if same { .Accept } else { .Cancel }
+                assert sent_commands(context) == [.Swipe(1), end]
+                std.hot.box_drop<SwitchKeys>(context)
+            }
+        }
+        // New fingers after a cancel, though their numbers or places were there before.
+        let others: Vec<Vec<(i64, i64)>> = [[(1, 7), (2, 8), (3, 9)], [(7, 1), (8, 2), (9, 3)]]
+        for fresh in others {
+            let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+            deliver_touches(context, numbered(first, 0.3), [], true)
+            for x in [0.3f64, 0.4] { deliver_touches(context, numbered(fresh, x), [], false) }
+            assert sent_commands(context) == [.Swipe(1)]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+        // One number in three places is three fingers.
+        let context = std.hot.box_new(SwitchKeys { config: SwitchConfig { fingers: 3 } })
+        for x in [0.3f64, 0.4] { deliver_touches(context, numbered([(5, 1), (5, 2), (5, 3)], x), [], false) }
+        assert sent_commands(context) == [.Swipe(1)]
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Showing { Nothing, Picker, Swiping }
+
+// The A key types another letter on some keyboard layouts.
+priv fn typed_letter(flags: u64) -> str needs { Mac, SwitchKeyEvent } {
+    let event = SwitchKeyEvent.make(0, 0, true)
+    defer Mac.cf_release(event)
+    SwitchKeyEvent.set_flags(event, flags)
+    let .Some(keypress) = Mac.native_event(Mac.class_named(c"NSEvent"), event) else { return "" }
+    let .Some(chars) = Mac.base_chars(keypress) else { return "" }
+    string_value(chars)
+}
+
+// A finger that really is on the trackpad.
+@derive(Copy)
+priv struct Print {
+    id: i64
+    resting: bool = false
+    // siphon saw it in a frame, and it was there when a hand was canceled.
+    seen: bool = false
+    spent: bool = false
+}
+
+// The switcher on screen: its windows in order, the selected one, and the
+// letters and spaces typed.
+priv struct ModelPanel {
+    trackpad: bool, front: i32, windows: Vec<u32>, at: u64 = 0
+    // A swipe is back where it began.
+    home: bool = false
+    current: bool
+    query: Vec<bool> = []
+}
+
+@derive(Eq, Show)
+priv struct Drive { scans: u64 = 0, chosen: Vec<u32> = [], declined: u64 = 0 }
+
+// What the tables above handle_key promise, written without its code.
+priv struct KeyModel {
+    config: SwitchConfig
+    flags: u64 = 0
+    showing: Showing = .Nothing
+    // Commands since the last timer tick, and where a new press asked to open.
+    expected: Vec<SwitchCommand> = []
+    news: Vec<u64> = []
+    // Keys that are really down, those the app thinks are down, and siphon's record.
+    held: Set<i64> = Set.new()
+    app: Set<i64> = Set.new()
+    siphon: Set<i64> = Set.new()
+    unsure: Set<i64> = Set.new()
+    panel: Option<ModelPanel> = .None
+    // Fingers on the trackpad. A swipe has three, and began at a place in hundredths.
+    prints: Vec<Print> = []
+    swipe: Vec<i64> = []
+    from: i64 = 0
+    steps: i64 = 0
+    last_frame: f64 = 0.0
+}
+
+// The swipe is over. Every finger that siphon knows has to lift.
+priv fn model_spend(mut model: KeyModel) {
+    model.prints = [Print { spent: p.spent || p.seen, ..p } for p in model.prints]
+    model.swipe.clear()
+    model.steps = 0
+}
+
+priv fn model_cancel(mut model: KeyModel) {
+    if model.showing != .Nothing { model.expected.push(.Cancel) }
+    if model.showing != .Nothing || !model.swipe.is_empty() { model_spend(mut model) }
+    model.showing = .Nothing
+}
+
+// Return whether siphon takes the key.
+priv fn model_press(mut model: KeyModel, code: i64, letter: str, fresh: bool) -> bool {
+    if model.showing != .Picker {
+        let swiping = model.showing == .Swiping
+        model_cancel(mut model)
+        if swiping && code == 53 { return true }
+    }
+    let option = model.config.activation == 0 || model.config.activation == 1
+    let wanted: u64 = if option { 0x80000 } else { 0x40000 }
+    if !model.config.keyboard || model.flags & 0x1c0000 != wanted { return false }
+    let tab = model.config.activation == 0 || model.config.activation == 2
+    let step: SwitchCommand = if model.flags & 0x20000 != 0 { .Previous } else { .Next }
+    if code == (if tab { 48 } else { 49 }) {
+        model.showing = .Picker
+        model_spend(mut model)
+        if fresh { model.news.push(model.expected.len()) }
+        model.expected.push(move step)
+        return true
+    }
+    if model.showing != .Picker { return false }
+    let nav = model.config.navigation
+    if nav == 0 && code == 123 || nav == 1 && code == 126 { model.expected.push(.Previous) }
+    else if nav == 0 && code == 124 || nav == 1 && code == 125 { model.expected.push(.Next) }
+    else if nav == 2 && code == 48 { model.expected.push(move step) }
+    else if code == 51 { model.expected.push(.Delete) }
+    else if code == 0 { model.expected.push(.Type(letter.clone())) }
+    else if code == 49 { model.expected.push(.Type(" ")) }
+    else {
+        model_cancel(mut model)
+        return code == 53
+    }
+    true
+}
+
+priv fn model_flags(mut model: KeyModel) {
+    if model.showing != .Picker { return }
+    let wanted: u64 = if model.config.activation < 2 { 0x80000 } else { 0x40000 }
+    if model.flags & wanted == 0 {
+        model.expected.push(.Accept)
+        model.showing = .Nothing
+    } else if model.flags & 0x1c0000 != wanted { model_cancel(mut model) }
+}
+
+// Forget what is open or queued. The panel stays until the timer runs. The app
+// may have pressed any key again if the tap was off.
+priv fn model_reset(mut model: KeyModel, was_off: bool) {
+    model.showing = .Nothing
+    model.expected.clear()
+    model.news.clear()
+    if was_off { model.unsure = model.siphon.clone() }
+    model_spend(mut model)
+}
+
+// After 5 seconds without a frame siphon counts no finger as down.
+priv fn model_expire(mut model: KeyModel, time: f64) -> bool {
+    if time - model.last_frame < 5.0 { return false }
+    let known = model.prints.any { p => p.seen }
+    if model.showing == .Swiping {
+        model.expected.push(.Cancel)
+        model.showing = .Nothing
+    }
+    model.prints = [Print { seen: false, spent: false, ..p } for p in model.prints]
+    model.swipe.clear()
+    model.steps = 0
+    known
+}
+
+// One frame. Each finger does something, and those left out have vanished.
+// Return whether three fingers touched but may not swipe.
+priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, cancelled: bool, time: f64) -> bool {
+    let _ = model_expire(mut model, time)
+    model.last_frame = time
+    if cancelled && moves.is_empty() {
+        // It says nothing about the fingers from before.
+        if model.showing == .Swiping {
+            model.expected.push(.Cancel)
+            model.showing = .Nothing
+        }
+        model_spend(mut model)
+        return false
+    }
+    // Take what an expiry changed from the model's own list.
+    let known = model.prints.clone()
+    let swipe = model.swipe.clone()
+    let stopped = cancelled
+    let lifted = false
+    model.prints = []
+    for (print, finger) in moves {
+        if finger == .Canceled || finger == .CanceledLift { stopped = true }
+        if finger == .Lifting && swipe.contains(print.id) { lifted = true }
+        if finger == .Lifting || finger == .CanceledLift || finger == .Silent { continue }
+        let spent = known.any { p => p.id == print.id && p.spent }
+        model.prints.push(Print { id: print.id, resting: finger == .Resting, seen: true, spent })
+    }
+    let touching = model.prints.filter { p => !p.resting }
+    let same = touching.all { p => swipe.contains(p.id) }
+    let swiping = model.showing == .Swiping
+    if stopped || model.showing == .Picker || touching.len() > model.config.fingers || touching.len() == 3 && !swipe.is_empty() && !same {
+        if swiping {
+            model.expected.push(.Cancel)
+            model.showing = .Nothing
+        }
+        model_spend(mut model)
+        return false
+    }
+    if touching.len() < model.config.fingers {
+        if swiping {
+            model.expected.push(if lifted && same && model.steps != 0 { .Accept } else { .Cancel })
+            model.showing = .Nothing
+            model_spend(mut model)
+        }
+        model.swipe.clear()
+        return false
+    }
+    if swipe.is_empty() {
+        if touching.any({ p => p.spent }) { return true }
+        model.swipe = [p.id for p in touching]
+        model.from = x
+        model.steps = 0
+        return false
+    }
+    // The places are far from every step's edge.
+    let distance = (x - model.from).abs()
+    let steps: i64 = if distance == 0 { 0 } else if distance < 14 { 1 } else if distance == 17 { 2 } else { 3 }
+    if x < model.from { steps = -steps }
+    if steps != model.steps {
+        model.steps = steps
+        model.showing = .Swiping
+        model.expected.push(.Swipe(steps))
+    }
+    false
+}
+
+priv fn model_selected(panel: ModelPanel) -> Option<u32> {
+    if panel.home || panel.windows.is_empty() { .None } else { .Some(panel.windows[panel.at]) }
+}
+
+priv fn model_step(mut panel: ModelPanel, command: SwitchCommand) {
+    let count = panel.windows.len()
+    if command is .Swipe(steps) {
+        // From the focused window, or from in front of the first one.
+        let place = if panel.current || steps <= 0 { steps } else { steps - 1 }
+        panel.at = ((place + 30) % 3).to_u64()
+        panel.home = steps == 0 || panel.current && panel.at == 0
+        return
+    }
+    if command == .Next || command == .Previous {
+        if count > 0 { panel.at = (panel.at + (if command == .Next { 1 } else { count - 1 })) % count }
+        return
+    }
+    if command is .Type(text) { panel.query.push(text != " ") }
+    else if command == .Delete {
+        if panel.query.is_empty() { return }
+        panel.query = panel.query.slice(0, panel.query.len() - 1)
+    }
+    // The first two windows have two letters, the last has none.
+    let longest: u64 = 0
+    let run: u64 = 0
+    for letter in panel.query {
+        run = if letter { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    panel.windows = if longest == 0 { [77, 78, 79] } else if longest < 3 { [77, 78] } else { [] }
+    panel.at = 0
+}
+
+// Run the queue as the timer does.
+priv fn model_drive(mut model: KeyModel, front: i32, current: bool, windows: Vec<bool>, on: bool) -> Drive {
+    let queue = std.mem.take(mut model.expected)
+    let news = std.mem.take(mut model.news)
+    let wanted: u64 = if model.config.activation < 2 { 0x80000 } else { 0x40000 }
+    let result = Drive {}
+    let moved = model.panel is .Some(panel) && panel.front != front
+    let released = queue.is_empty() && model.panel is .Some(panel) && !panel.trackpad && model.flags & wanted == 0
+    // Another app came to the front, so the open hold ends without a choice.
+    let next: u64 = 0
+    if moved {
+        while next < queue.len() && queue[next] != .Accept && queue[next] != .Cancel { next += 1 }
+        if next == queue.len() { released = true }
+    }
+    if moved || released { model.panel = .None }
+    if released {
+        if model.showing == .Swiping { model_spend(mut model) }
+        model.showing = .Nothing
+        return result
+    }
+    if queue.is_empty() { return result }
+    // Each opening may scan once. A hold is over at its accept or cancel.
+    let may_open = true
+    for i in next..queue.len() {
+        let command = queue[i]
+        if command == .Accept || command == .Cancel {
+            // Without a tap that is on, a choice made after a scan can't be trusted.
+            if command == .Accept && (on || result.scans == 0) && std.mem.take(mut model.panel) is .Some(panel) {
+                if model_selected(panel) is .Some(id) { result.chosen.push(id) } else { result.declined += 1 }
+            }
+            model.panel = .None
+            may_open = true
+            continue
+        }
+        if news.contains(i) { may_open = true }
+        if std.mem.take(mut model.panel) is .Some(panel) {
+            model_step(mut panel, command)
+            model.panel = .Some(move panel)
+            continue
+        }
+        if !may_open || command is .Type(_) || command == .Delete { continue }
+        may_open = false
+        if windows[result.scans] {
+            let panel = ModelPanel { trackpad: command is .Swipe(_), front, windows: [77, 78, 79], current }
+            // The first step leaves the focused window, or lands on the first one.
+            if panel.trackpad || current || command == .Previous { model_step(mut panel, command) }
+            model.panel = .Some(move panel)
+        }
+        result.scans += 1
+    }
+    if model.panel.is_none() {
+        if model.showing == .Swiping { model_spend(mut model) }
+        model.showing = .Nothing
+    }
+    result
+}
+
+// New, touching, resting, lifted, gone, spent, canceled.
+priv const FINGER_STATES: u64 = 7
+
+priv fn finger_states(print: Print, finger: Finger) -> Vec<u64> {
+    let states: Vec<u64> = []
+    if !print.seen { states.push(0) }
+    if finger == .Touching { states.push(1) }
+    if finger == .Resting { states.push(2) }
+    if finger == .Lifting { states.push(3) }
+    if finger == .Silent { states.push(4) }
+    if print.spent { states.push(5) }
+    if finger == .Canceled || finger == .CanceledLift { states.push(6) }
+    states
+}
+
+// The app gets the release of every press it received and nothing of a press
+// siphon swallowed. The commands match the model after every event, and the
+// scans, the open window list, the selected window and the accepted ones after
+// every timer tick. Fingers touch, rest, lift and vanish in any mix. The tap goes off and on and settings change at
+// any point, with keys changing while siphon can't see them.
+@timeout(ms: 60000)
+test "switcher keys: every order keeps a key with whoever got its press" {
+    let desk = std.hot.box_new(Desk {})
+    provide { std.Unsafe } { provide { Mac, GestureInput, SwitchKeyEvent, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let codes: Vec<i64> = [48, 49, 53, 51, 0, 123, 124, 125, 126, 122]
+        let masks: Vec<u64> = [0x80000, 0x40000, 0x100000, 0x20000]
+        let letter = typed_letter(0)
+        let capital = typed_letter(0x20000)
+        assert !letter.is_empty() && !capital.is_empty() && letter != " "
+        let random = std.rand.seeded(20261231)
+        let kept_by_app: u64 = 0
+        let kept_by_siphon: u64 = 0
+        let missed: u64 = 0
+        let after_reset: u64 = 0
+        let app_canceled: u64 = 0
+        let stayed_closed: u64 = 0
+        let clicked: u64 = 0
+        let typed: u64 = 0
+        let pressed_again: u64 = 0
+        let two_held: u64 = 0
+        let resettled: u64 = 0
+        let waited: u64 = 0
+        let late_notice: u64 = 0
+        let empty_hold: u64 = 0
+        let looked_again: u64 = 0
+        let accepted: u64 = 0
+        let declined: u64 = 0
+        let refused: u64 = 0
+        let expired: u64 = 0
+        let kept_open: u64 = 0
+        let swiped: u64 = 0
+        let withheld: u64 = 0
+        let focus_lost: u64 = 0
+        let at_once: u64 = 0
+        let ignored: u64 = 0
+        let bare: u64 = 0
+        let off_in_scan: u64 = 0
+        // How often two fingers of one frame were in each pair of states.
+        let pairs: Vec<u64> = Vec.filled(FINGER_STATES * FINGER_STATES, 0)
+        for round in 0i64..144 {
+            let config = SwitchConfig {
+                activation: round % 4, navigation: round / 4 % 3
+                keyboard: round % 8 != 7, fingers: 3
+            }
+            // Two windows match one or two letters, the third none.
+            let lines: Vec<str> = ["$letter$letter", "$letter$letter", "-"]
+            with_desk(desk) { mut d => d = Desk { config, lines: lines.clone(), time: 100.0 } }
+            let state = key_app()
+            refresh_tap(mut state)
+            let model = KeyModel { config }
+            // The model's tap: on, already retried, and a notice not yet sent.
+            let on = true
+            // Whether the tap reports the trackpad.
+            let reports = true
+            let fails = false
+            // Actions and keys that come next, to reach rare orders more often.
+            let plan: Vec<(u64, i64)> = []
+            let retried = false
+            let notice: Option<u32> = .None
+            // Keys the app pressed while the tap was off, and swallowed keys
+            // that were down during a reset.
+            let unseen: Set<i64> = Set.new()
+            // The settings, which siphon reads at the next refresh.
+            let wanted = config
+            let time: f64 = 100.0
+            // The next finger's number. One place on the trackpad has one finger.
+            let next_finger: i64 = 1
+            let carried: Set<i64> = Set.new()
+            for step in 0..800 {
+                let context = key_context(state)
+                let modifier = switch_modifier(model.config)
+                // Favor the switcher's own shortcut so that it is often open.
+                let code = if random.below(4) == 0 { switch_trigger(model.config) } else { codes[random.below(codes.len())] }
+                let action = random.below(32)
+                if plan.is_empty() && model.panel.is_some() && model.showing == .Picker && random.below(2) == 0 {
+                    // Press the shortcut again or type three letters, let go of the modifier and
+                    // run the timer. Or refresh while the switcher is open.
+                    let trigger = switch_trigger(model.config)
+                    plan = match random.below(5) {
+                        0 | 1 => [(8, trigger), (8, trigger), (15, 0), (20, 0)]
+                        2 => [(8, 0), (8, 0), (8, 0), (8, 0), (8, 0), (8, 0), (15, 0), (20, 0)]
+                        _ => [(24, 0)]
+                    }
+                } else if plan.is_empty() && model.panel.is_none() && model.showing == .Picker && random.below(4) == 0 {
+                    // Let the timer open it.
+                    plan.push((20, 0))
+                }
+                if !plan.is_empty() {
+                    action = plan[0].0
+                    code = plan[0].1
+                    plan = plan[1..plan.len()].to_vec()
+                } else if model.expected.contains(.Accept) && !model.news.is_empty() && random.below(2) == 0 {
+                    // Turn the tap off between a hold and the timer.
+                    action = if on { 22 } else { 20 }
+                }
+                let before = model.showing
+                let text = if model.flags & 0x20000 == 0 { letter } else { capital }
+                if action < 14 {
+                    let repeat = action < 8
+                    if !on {
+                        // Straight to the app.
+                        if !model.held.contains(code) {
+                            let _ = model.held.insert(code)
+                            let _ = model.app.insert(code)
+                            let _ = unseen.insert(code)
+                        } else if !repeat {
+                            let _ = model.held.remove(code)
+                            let _ = model.app.remove(code)
+                            let _ = carried.remove(code)
+                        }
+                    } else if model.held.contains(code) {
+                        let swallowed = model.siphon.contains(code)
+                        if repeat {
+                            if swallowed && before == .Picker && !model.unsure.contains(code) { let _ = model_press(mut model, code, text, false) }
+                            else { model_cancel(mut model) }
+                        }
+                        let kept = swallowed && (repeat || !model.unsure.contains(code))
+                        let result = send_key(context, if repeat { 10 } else { 11 }, code, model.flags, repeat)
+                        if result != kept {
+                            dbg("round $round step $step code $code flags ${model.flags} repeat $repeat expected=$kept now=$result")
+                        }
+                        assert result == kept
+                        // An app never gets a repeat of a press it didn't get.
+                        if repeat && !result { assert model.app.contains(code) }
+                        let shortcut = model.flags & 0x1c0000 == modifier && code == switch_trigger(model.config)
+                        if carried.contains(code) { after_reset += 1 }
+                        if !repeat {
+                            if swallowed && unseen.contains(code) { pressed_again += 1 }
+                            let _ = model.held.remove(code)
+                            let _ = model.siphon.remove(code)
+                            let _ = model.unsure.remove(code)
+                            let _ = carried.remove(code)
+                            if !result { let _ = model.app.remove(code) }
+                            // The key is up, so the app must not think it's down.
+                            assert !model.app.contains(code)
+                        } else {
+                            if swallowed && model.flags & modifier == 0 { kept_by_siphon += 1 }
+                            if !swallowed && shortcut { kept_by_app += 1 }
+                            if !swallowed && before == .Picker { app_canceled += 1 }
+                            if swallowed && shortcut && model.config.keyboard && before == .Nothing { stayed_closed += 1 }
+                        }
+                    } else {
+                        let taken = model_press(mut model, code, text, true)
+                        let result = send_key(context, 10, code, model.flags, false)
+                        if result != taken { dbg("round $round step $step press $code flags ${model.flags} expected=$taken now=$result") }
+                        assert result == taken
+                        let _ = model.held.insert(code)
+                        let _ = unseen.remove(code)
+                        let _ = model.siphon.remove(code)
+                        let _ = model.unsure.remove(code)
+                        let _ = if taken { model.siphon.insert(code) } else { model.app.insert(code) }
+                    }
+                } else if action < 17 {
+                    if action == 14 { model.flags = modifier }
+                    else { model.flags = model.flags ^ (if action == 15 { modifier } else { masks[random.below(masks.len())] }) }
+                    if on {
+                        model_flags(mut model)
+                        assert !send_key(context, 12, 58, model.flags, false)
+                    }
+                } else if action == 17 {
+                    if on {
+                        model_cancel(mut model)
+                        if before == .Picker { clicked += 1 }
+                        assert !send_key(context, 1, 0, model.flags, false)
+                    }
+                } else if action == 18 || action >= 26 {
+                    // Up to five frames in a row, so that a hand can land, move and lift.
+                    for _ in 0..1 + random.below(5) {
+                        // A frame that doesn't list its fingers. Only a canceled one counts.
+                        if on && reports && random.below(if model.showing == .Swiping { 10 } else { 40 }) == 0 {
+                            let canceled = random.below(2) == 0
+                            if canceled && model.showing == .Swiping { bare += 1 }
+                            if canceled { let _ = model_frame(mut model, [], 0, true, time) }
+                            deliver_touches(context, [], [], canceled)
+                            continue
+                        }
+                        // A hand that swipes or has to lift often does lift.
+                        let ends = model.showing == .Swiping || model.prints.any { p => p.spent && !p.resting }
+                        let mood = if ends && random.below(3) == 0 { 0 } else { random.below(12) }
+                        let moves: Vec<(Print, Finger)> = []
+                        let vanished: Vec<Print> = []
+                        for print in model.prints {
+                            let finger: Finger = if mood == 0 { if random.below(12) == 0 { .Touching } else { .Lifting } }
+                                else if mood > 2 { if print.resting && random.below(8) != 0 { .Resting } else { .Touching } }
+                                else {
+                                    match random.below(12) {
+                                        0 | 1 => .Resting
+                                        2 | 3 => .Lifting
+                                        4 => .Canceled
+                                        5 => .CanceledLift
+                                        6 => .Silent
+                                        _ => .Touching
+                                    }
+                                }
+                            // A finger can also be left out of the frame.
+                            if mood < 3 && random.below(12) == 0 { vanished.push(print) } else { moves.push((print, finger)) }
+                        }
+                        // New fingers, most often as many as a swipe still needs.
+                        let touching = moves.filter({ m => m.1 == .Touching }).len()
+                        let landing: u64 = if mood > 8 && touching < 3 { 3 - touching } else if mood < 4 { random.below(3) } else { 0 }
+                        for _ in 0..landing {
+                            if moves.len() + vanished.len() >= 7 { break }
+                            let finger: Finger = match random.below(12) { 0 | 1 => .Resting, 2 => .Canceled, 3 => .Lifting, _ => .Touching }
+                            while moves.any({ m => m.0.id % 10 == next_finger % 10 })
+                                  || vanished.any({ p => p.id % 10 == next_finger % 10 }) { next_finger += 1 }
+                            moves.push((Print { id: next_finger }, finger))
+                            next_finger += 1
+                        }
+                        random.shuffle(mut moves)
+                        let x = [30i64, 40, 47, 52][random.below(4)]
+                        let cancelled = random.below(40) == 0
+                        if random.below(40) == 0 {
+                            if random.below(2) == 0 { time += 5.0 } else { time += 4.9 }
+                            with_desk(desk) { mut d => d.time = time }
+                        }
+                        let touches = [touch_of(m.0.id, m.1, x.to_f64() / 100.0) for m in moves]
+                        for i in 0..touches.len() {
+                            for j in 0..i { assert touches[i].contact.slot != touches[j].contact.slot }
+                        }
+                        if !on || !reports {
+                            // siphon doesn't see these.
+                            model.prints = [Print { resting: m.1 == .Resting, ..m.0 } for m in moves if m.1 == .Touching || m.1 == .Resting || m.1 == .Canceled]
+                            continue
+                        }
+                        for i in 0..moves.len() {
+                            for j in 0..moves.len() {
+                                if i == j { continue }
+                                for a in finger_states(moves[i].0, moves[i].1) {
+                                    for b in finger_states(moves[j].0, moves[j].1) { pairs[a * FINGER_STATES + b] += 1 }
+                                }
+                            }
+                        }
+                        if model_expire(mut model, time) { expired += 1 }
+                        if model.config.fingers == 0 && moves.filter({ m => m.1 == .Touching }).len() == 3 { ignored += 1 }
+                        let started = model.showing == .Swiping
+                        if model_frame(mut model, moves, x, cancelled, time) { withheld += 1 }
+                        if !started && model.showing == .Swiping { swiped += 1 }
+                        // The old tap still reports the trackpad, but the feature is off.
+                        if model.config.fingers == 0 && !touches.is_empty() { deliver_touches(context, touches, [], cancelled) }
+                        else { send_frame(context, time, touches, cancelled) }
+                    }
+                } else if action == 19 {
+                    // Secure input: the app gets a release that the tap doesn't.
+                    if model.held.remove(code) { missed += 1 }
+                    let _ = model.app.remove(code)
+                    let _ = carried.remove(code)
+                } else if action < 22 {
+                    // The timer. Another app may have come to the front.
+                    let windows = [random.below(3) != 0 for i in 0..model.expected.len() + 1]
+                    let front: i32 = if random.below(if model.panel.is_some() && !model.news.is_empty() { 3 } else { 12 }) == 0 { 2 } else { 1 }
+                    let current = random.below(2) == 0
+                    let flags = model.flags
+                    with_desk(desk) { mut d =>
+                        d.windows = windows.clone()
+                        d.scans = 0
+                        d.chosen.clear()
+                        d.declined = 0
+                        d.front = front
+                        d.current = current
+                        d.flags = flags
+                    }
+                    for command in model.expected { if command is .Type(_) { typed += 1 } }
+                    let starts = model.expected.filter({ c => c is .Swipe(_) }).len() + model.news.len()
+                    let opens = model.expected.filter({ c => c == .Next || c == .Previous || c is .Swipe(_) }).len()
+                    if model_expire(mut model, time) { expired += 1 }
+                    // A new press between the loss of focus and the end of the hold.
+                    if model.panel is .Some(panel) && panel.front != front && !model.news.is_empty() {
+                        let end = model.expected.find_index({ c => c == .Accept || c == .Cancel }) ?? model.expected.len()
+                        if model.news[0] < end { focus_lost += 1 }
+                    }
+                    if !on && !model.news.is_empty() && windows[0] && model.panel.is_none() && model.expected.contains(.Accept) { off_in_scan += 1 }
+                    let expected = model_drive(mut model, front, current, windows, on)
+                    let _ = drive(mut state, desk)
+                    let result = std.hot.with_box<Desk, Drive>(desk) { d => Drive { scans: d.scans, chosen: d.chosen.clone(), declined: d.declined } }
+                    if result != expected { dbg("round $round step $step expected=$expected now=$result windows=$windows") }
+                    assert result == expected
+                    assert result.scans <= starts
+                    // The open switcher shows what the model shows.
+                    if state.switcher is .Some(session) {
+                        let .Some(panel) = model.panel else { assert false; return }
+                        assert panel.trackpad == session.trackpad
+                        assert selected(session) == model_selected(panel)
+                        assert [session.choices[i].window.id for i in session.matches] == panel.windows
+                    } else { assert model.panel.is_none() }
+                    if result.scans > 0 && !windows[0] && opens > result.scans { empty_hold += 1 }
+                    if result.scans > 1 { looked_again += 1 }
+                    accepted += result.chosen.len()
+                    declined += result.declined
+                } else {
+                    // Resets are rarer so that the switcher stays open for a while.
+                    let held = model.held.clone()
+                    let refuses = random.below(6) == 0
+                    // Once macOS refuses, it often goes on refusing.
+                    fails = random.below(if fails { 5 } else { 8 }) < (if fails { 4 } else { 1 })
+                    with_desk(desk) { mut d => d.refuses = refuses; d.fails = fails }
+                    let stale = model.siphon.items().filter({ c => !held.contains(c) }).len()
+                    let kept = model.siphon.len() - stale
+                    let was_on = on
+                    let checked = false
+                    if action == 22 {
+                        if on && random.below(3) == 0 {
+                            on = false
+                            // A dead port never says so.
+                            let valid = random.below(6) != 0
+                            notice = if !valid { .None } else if random.below(2) == 0 { .Some(TIMED_OUT) } else { .Some(TURNED_OFF) }
+                            with_desk(desk) { mut d => d.on = false; d.valid = valid }
+                        }
+                    } else if action == 23 {
+                        if notice is .Some(reason) {
+                            notice = .None
+                            model_reset(mut model, true)
+                            model.expected.push(.Cancel)
+                            if on { late_notice += 1 }
+                            if retried { waited += 1 }
+                            else {
+                                retried = true
+                                on = on || !refuses
+                                checked = on
+                            }
+                            notify_off(context, reason)
+                        }
+                    } else if action == 24 || random.below(3) == 0 {
+                        let changed = action == 25
+                        if changed {
+                            let keyboard = random.below(8) != 0
+                            wanted = SwitchConfig {
+                                activation: random.below(4).to_i64(), navigation: random.below(3).to_i64()
+                                keyboard, fingers: if keyboard && random.below(2) == 0 { 0 } else { 3 }
+                            }
+                            with_desk(desk) { mut d => d.config = wanted }
+                        }
+                        let valid = std.hot.with_box<Desk, bool>(desk) { d => d.valid }
+                        let same = valid && reports == (wanted.fingers > 0)
+                        retried = false
+                        if wanted != model.config {
+                            // They count at once, whatever tap there is.
+                            model.config = wanted
+                            model_reset(mut model, false)
+                            model.panel = .None
+                            if !same && fails { at_once += 1 }
+                        }
+                        if !same && !fails {
+                            reports = wanted.fingers > 0
+                            model_reset(mut model, true)
+                            model.panel = .None
+                            notice = .None
+                            on = !refuses
+                            checked = on
+                            // A tap that can't come on yet stays off.
+                            if !on && was_on { resettled += 1 }
+                        } else {
+                            // The old tap goes on, if it still can.
+                            if !same { refused += 1 }
+                            if !same && on && model.panel.is_some() { kept_open += 1 }
+                            if !on {
+                                model_reset(mut model, true)
+                                model.expected.push(.Cancel)
+                                on = valid && !refuses
+                                checked = on
+                            }
+                        }
+                        refresh_tap(mut state)
+                        context = key_context(state)
+                        assert tap_matches(state, desk)
+                    }
+                    if checked {
+                        if kept >= 2 { two_held += 1 }
+                        for code in model.siphon.items() { if held.contains(code) { let _ = carried.insert(code) } }
+                    }
+                    assert std.hot.with_box<Desk, bool>(desk) { d => d.on } == on
+                }
+                let expected = model.expected
+                let commands = std.hot.with_box<SwitchKeys, Vec<SwitchCommand>>(context) { keys => keys.commands.clone() }
+                if commands != expected {
+                    dbg("round $round step $step action $action code $code flags ${model.flags} $before expected=$expected now=$commands")
+                }
+                assert commands == expected
+            }
+            stop_tap(mut state)
+        }
+        // Prove the hard orders came up.
+        assert kept_by_app > 50 && kept_by_siphon > 50 && missed > 50
+        assert after_reset > 50 && app_canceled > 50 && stayed_closed > 50 && clicked > 50 && typed > 50
+        assert pressed_again > 50 && two_held > 50 && waited > 20 && late_notice > 20
+        assert refused > 50 && kept_open > 5 && expired > 20 && swiped > 50 && withheld > 50
+        assert focus_lost > 30 && at_once > 50 && ignored > 50 && bare > 50 && off_in_scan > 50
+        for a in 0..FINGER_STATES {
+            for b in 0..FINGER_STATES {
+                if pairs[a * FINGER_STATES + b] < 50 { dbg("finger states $a and $b met ${pairs[a * FINGER_STATES + b]} times") }
+                assert pairs[a * FINGER_STATES + b] >= 50
+            }
+        }
+        assert resettled > 5 && empty_hold > 50 && looked_again > 50 && accepted > 50 && declined > 15
+    } }
+    std.hot.box_drop<Desk>(desk)
+}
+
+test "switcher search: punctuation is ordinary text" {
+    let lines: Vec<str> = ["TextEdit !important.css", "Mail Inbox", "Sheets US$ rates", "Notes ^top 'quoted' a\\b"]
+    assert search_windows(lines, "!imp") == [0]
+    assert search_windows(lines, "!") == [0]
+    assert search_windows(lines, "US$") == [2]
+    assert search_windows(lines, "$") == [2]
+    assert search_windows(lines, "^top") == [3]
+    assert search_windows(lines, "'quoted'") == [3]
+    assert search_windows(lines, "'") == [3]
+    assert search_windows(lines, "a\\ notes") == [3]
+    assert search_windows(lines, "!mail").is_empty()
+}
+
+test "switcher search: every word has to match, in any order" {
+    let lines: Vec<str> = ["Sheets US$ rates", "Sheets EU rates", "Mail US$"]
+    assert search_windows(lines, "rates US$") == [0]
+    assert search_windows(lines, "  US$   rates ") == [0]
+    assert search_windows(lines, "   ") == [0, 1, 2]
+    assert search_windows([], "US$").is_empty()
+}
+
+// The library's own ranking is the reference for text without operators.
+test "switcher search: plain text keeps the library's ranking" {
+    let words: Vec<str> = ["Safari", "Résumé", "TextEdit", "Budget", "budget", "Quarterly", "Mail", "Inbox",
+                           "main.swift", "Straße", "Kelvin \u{212a}", "日本語", "foo-bar", "a", "x_y"]
+    let queries: Vec<str> = ["a", "s", "k", "bu", "bud", "txed", "Qrt bdgt", "RÉM", "é", "日", "budget budget",
+                             "ma in", "a a a", "main.swift", "foo-bar x_y", "r t e", "zzzz", "mail  safari"]
+    let random = std.rand.seeded(7)
+    // Cover short lists and the library's separate path for 64 or more lines.
+    let sizes: Vec<u64> = [1, 5, 40, 200]
+    let reordered: u64 = 0
+    for size in sizes {
+        let lines: Vec<str> = []
+        for i in 0..size {
+            let line: Vec<str> = []
+            for j in 0..random.below(5) { line.push(words[random.below(words.len())].clone()) }
+            lines.push(std.text.join(line, " "))
+        }
+        for query in queries {
+            let matcher = fuzzy.Matcher.new(.Insensitive)
+            let expected = [hit.index for hit in matcher.rank_lines(query, lines, 0, .Fuzzy)]
+            assert search_windows(lines, query) == expected
+            for i in 0..expected.len() { if i > 0 && expected[i] < expected[i - 1] { reordered += 1 } }
+        }
+    }
+    assert reordered > 50
+    // Better score, then the shorter line, then the original order.
+    let ties: Vec<str> = ["Mail budget overview", "Mail budget", "Mail b-u-d-g-e-t", "Mail budget"]
+    assert search_windows(ties, "budget") == [1, 3, 0, 2]
+}
