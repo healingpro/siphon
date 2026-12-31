@@ -6,20 +6,28 @@ namespace siphon
 
 priv const FROZEN: f64 = 1000.0
 priv const NO_VALUE: i32 = -25212
+// Hovers don't begin at zero, so a limit must count from the hover's own start.
+// Adding 0.08 + 0.12 or 2.3 + 0.2 to this start is exact, as the boundaries need.
+priv const START: f64 = 12.5
 
-priv enum Answer { Flag(bool), Text(str), Pair(f64, f64), Windows(Vec<str>), Missing, Refused }
+priv enum Answer { Flag(bool), Text(str), Pair(f64, f64), Window(str), Windows(Vec<str>), Missing, Refused }
 
-// One Accessibility call siphon must make. `limit` is the timeout it must ask
-// for. `takes` is how long the app needs. A longer wait than the limit times out.
+// One Accessibility call siphon must make. A read must follow exactly one
+// timeout request, for its own target and `limit`. `takes` is how long the app
+// needs. A longer wait than the limit times out. A reset clears the timeout.
 priv struct Expected { target: str, name: str, limit: f64, takes: f64, answer: Answer }
+
+priv struct Asked { target: str, limit: f32 }
 
 priv struct Script {
     owner: Obj
     application: Obj
+    arguments: Obj // The settings that the script's fixed ones replaced.
     clock: f64 = 0.0
     steps: Vec<Expected> = []
     next: u64 = 0
-    limits: Map<str, f64> = Map.new()
+    asked: Vec<Asked> = [] // Timeouts requested since the last read.
+    limited: Set<str> = Set.new()
     answered: Vec<str> = []
     log: Vec<str> = []
     problem: str = "" // The first divergence. Later ones are consequences.
@@ -29,7 +37,10 @@ priv fn expect(target: str, name: str, limit: f64, takes: f64, answer: Answer) -
     Expected { target: target.clone(), name: name.clone(), limit, takes, answer: answer.clone() }
 }
 
-priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+priv fn reset(target: str) -> Expected { expect(target, "reset", 0.0, 0.0, .Missing) }
+
+// Allows for rounding only. Every limit is far coarser.
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000000001 && b - a < 0.000000001 }
 
 priv fn diverge(mut script: Script, problem: str) {
     if !script.problem.is_empty() { return }
@@ -37,10 +48,66 @@ priv fn diverge(mut script: Script, problem: str) {
     script.problem = "$problem\ncalls before it:\n  $before"
 }
 
+// Accessibility returns a new, equal element each time, and so does this.
+priv fn window_element(name: str) -> Obj needs { Mac } {
+    let pid: i32 = match name { "First" => 0x7ffffff1, "Second" => 0x7ffffff2, _ => 0x7ffffff3 }
+    Mac.later(Mac.ax_app(pid))
+}
+
 priv fn target_name(script: Script, element: Obj) -> str needs { Mac } {
     if Mac.equal(element, script.owner) { return "app" }
-    if Mac.kind(element, Mac.class_named(c"NSString")) { return string_value(element) }
+    for name in ["First", "Second"] {
+        if Mac.equal(element, window_element(name)) { return name.clone() }
+    }
+    if Mac.kind(element, Mac.class_named(c"NSString")) { return "text '${string_value(element)}'" }
     "unknown element"
+}
+
+priv fn show_asked(asked: Vec<Asked>, target: str) -> str {
+    if asked.is_empty() { return "none" }
+    if asked.len() == 1 && asked[0].target == target { return "${asked[0].limit}" }
+    std.text.join(["${a.target} ${a.limit}" for a in asked], ", ")
+}
+
+// Take the next step if it is this call. Anything else is a divergence.
+priv fn take_step(mut script: Script, call: str, made: str) -> Option<Expected> {
+    let wanted = if script.next < script.steps.len() {
+        let step = script.steps[script.next]
+        "${step.target}.${step.name}"
+    } else { "no call" }
+    if wanted == call {
+        script.next += 1
+        return .Some(script.steps[script.next - 1].clone())
+    }
+    if script.answered.contains(call) {
+        diverge(mut script, "repeated read: $made, expected $wanted")
+        return .None
+    }
+    let later = false
+    for i in script.next..script.steps.len() {
+        if "${script.steps[i].target}.${script.steps[i].name}" == call { later = true }
+    }
+    diverge(mut script, "${if later { "wrong order" } else { "unexpected call" }}: $made, expected $wanted")
+    .None
+}
+
+priv fn check_unread(mut script: Script) {
+    if script.asked.is_empty() { return }
+    diverge(mut script, "timeout without a read: ${show_asked(script.asked, "")}")
+    script.asked.clear()
+}
+
+priv fn set_timeout(mut script: Script, element: Obj, seconds: f32) needs { Mac } {
+    let target = target_name(script, element)
+    if seconds != 0.0 {
+        let _ = script.limited.insert(target.clone())
+        script.asked.push(Asked { target, limit: seconds })
+        return
+    }
+    check_unread(mut script)
+    let _ = script.limited.remove(target)
+    let made = "$target.reset at=${script.clock}"
+    if take_step(mut script, "$target.reset", made).is_some() { script.log.push(made) }
 }
 
 // Check a call against the script, charge its time and return the answer.
@@ -48,33 +115,17 @@ priv fn target_name(script: Script, element: Obj) -> str needs { Mac } {
 priv fn answer_call(mut script: Script, element: Obj, name: str) -> Option<Answer> needs { Mac } {
     let target = target_name(script, element)
     let call = "$target.$name"
-    let limit = script.limits.lookup(target) ?? 0.0
-    let made = "$call limit=$limit at=${script.clock}"
-    let wanted = if script.next < script.steps.len() {
-        let step = script.steps[script.next]
-        "${step.target}.${step.name}"
-    } else { "no call" }
-    if wanted != call {
-        if script.answered.contains(call) {
-            diverge(mut script, "repeated read: $made, expected $wanted")
-            return .None
-        }
-        let later = false
-        for i in script.next..script.steps.len() {
-            if "${script.steps[i].target}.${script.steps[i].name}" == call { later = true }
-        }
-        diverge(mut script, "${if later { "wrong order" } else { "unexpected call" }}: $made, expected $wanted")
-        return .None
-    }
-    let step = script.steps[script.next].clone()
-    if !near(limit, step.limit) {
+    let asked = std.mem.take(mut script.asked)
+    let made = "$call limit=${show_asked(asked, target)} at=${script.clock}"
+    let .Some(step) = take_step(mut script, call, made) else { return .None }
+    // Compare as f32, the precision siphon passes to Accessibility.
+    let limit = step.limit.to_f32()
+    if asked.len() != 1 || asked[0].target != target || asked[0].limit != limit {
         diverge(mut script, "wrong timeout: $made, expected limit=${step.limit}")
         return .None
     }
-    script.next += 1
-    // Compare as f32, the precision siphon passes to Accessibility.
-    if step.takes.to_f32() > limit.to_f32() {
-        script.clock += limit
+    if step.takes.to_f32() > limit {
+        script.clock += step.limit
         script.log.push("$made timed out")
         return .None
     }
@@ -97,9 +148,10 @@ priv layer ScriptedAx(token: u64): Ax needs { Mac, TestValues } {
                 let pair = Point { x, y }
                 raw = TestValues.create(if string_value(name) == "AXPosition" { 1 } else { 2 }, mut pair).raw
             }
+            .Some(.Window(window)) => { raw = Mac.retain(window_element(window)).raw }
             .Some(.Windows(names)) => {
                 let list = create(c"NSMutableArray")
-                for title in names { Mac.add_object(list, ns(title)) }
+                for window in names { Mac.add_object(list, window_element(window)) }
                 raw = list.raw
             }
         }
@@ -109,13 +161,10 @@ priv layer ScriptedAx(token: u64): Ax needs { Mac, TestValues } {
         // A made-up ID could match someone's real window, so siphon gets none.
         result = 0
         let answer = std.hot.with_box_mut<Script, Option<Answer>>(token) { s => answer_call(mut s, element, "id") }
-        if answer.is_none() { AX_CANNOT_COMPLETE } else { NO_VALUE }
+        if answer is .Some(.Missing) { NO_VALUE } else { AX_CANNOT_COMPLETE }
     }
     fn timeout(element: Obj, seconds: f32) -> i32 {
-        std.hot.with_box_mut<Script, ()>(token) { s =>
-            let target = target_name(s, element)
-            if seconds == 0.0 { let _ = s.limits.remove(target) } else { s.limits.insert(target, seconds.to_f64()) }
-        }
+        std.hot.with_box_mut<Script, ()>(token) { s => set_timeout(mut s, element, seconds) }
         0
     }
     fn clock() -> f64 { std.hot.with_box<Script, f64>(token) { s => s.clock } }
@@ -127,6 +176,8 @@ priv const TEST_PID: u64 = 0x7fffffff
 
 priv extern service TestApp {
     @c_symbol("siphon_test_app") fn handler() -> std.ffi.CFn<fn(Obj, u64) -> u64>
+    @objc("volatileDomainForName:") fn arguments(settings: Obj, name: Obj) -> Option<Obj>
+    @objc("setVolatileDomain:forName:") fn set_arguments(settings: Obj, values: Obj, name: Obj)
 }
 
 @c_fn("siphon_test_app")
@@ -153,10 +204,23 @@ priv fn stand_in_app(front: bool) -> Obj needs { Mac, TestApp } {
 
 priv fn new_script(front: bool) -> u64 needs { Mac, TestApp } {
     let application = stand_in_app(front)
-    std.hot.box_new(move Script { owner: Mac.ax_app(Mac.pid(application)), application })
+    let arguments = Mac.retain(TestApp.arguments(defaults(), ns("NSArgumentDomain")) ?? Mac.autorelease(create(c"NSDictionary")))
+    fix_settings()
+    std.hot.box_new(move Script { owner: Mac.ax_app(Mac.pid(application)), application, arguments })
 }
 
-priv fn drop_script(token: u64) needs { Mac } {
+// Launch arguments outrank saved settings and are never saved themselves.
+priv fn fix_settings() needs { Mac, TestApp } {
+    let values = Mac.autorelease(create(c"NSMutableDictionary"))
+    Mac.save(values, flag(true), minimized_key())
+    Mac.save(values, flag(false), space_key())
+    TestApp.set_arguments(defaults(), values, ns("NSArgumentDomain"))
+}
+
+priv fn drop_script(token: u64) needs { Mac, TestApp } {
+    let arguments = std.hot.with_box<Script, Obj>(token) { s => s.arguments }
+    TestApp.set_arguments(defaults(), arguments, ns("NSArgumentDomain"))
+    Mac.release(arguments)
     Mac.release(std.hot.with_box<Script, Obj>(token) { s => s.owner })
     Mac.release(scripted_app(token))
     std.hot.box_drop<Script>(token)
@@ -179,12 +243,13 @@ priv fn finish(mut script: Script) {
         let step = script.steps[script.next]
         diverge(mut script, "unused response: ${step.target}.${step.name}")
     }
-    if !script.limits.is_empty() { diverge(mut script, "timeout left on ${script.limits.keys_view()[0]}") }
+    check_unread(mut script)
+    if !script.limited.is_empty() { diverge(mut script, "timeout left on ${script.limited.items_view()[0]}") }
 }
 
 priv fn hold_budget(token: u64, began: f64, budget: f64) {
     std.hot.with_box_mut<Script, ()>(token) { s =>
-        if s.clock - began > budget + 0.000001 { diverge(mut s, "overrun: ${s.clock - began} of $budget") }
+        if s.clock - began > budget + 0.000000001 { diverge(mut s, "overrun: ${s.clock - began} of $budget") }
     }
 }
 
@@ -225,7 +290,10 @@ priv fn rest_on_icon(mut state: App, token: u64) -> WindowList needs { std.sys.S
     listed
 }
 
-priv struct Retried { complete: bool, expired: bool, titles: Vec<str>, frames: Vec<Rect>, active: Vec<bool> }
+priv struct Retried {
+    complete: bool, expired: bool, names: Vec<str>, titles: Vec<str>, frames: Vec<Rect>
+    active: Vec<bool>, status: Vec<Status>
+}
 
 // Each tick has its own autorelease pool, so progress must be retained.
 priv fn retry(mut state: App, token: u64) -> Option<Retried> needs { std.sys.Stdio, Mac, Private, Ax } {
@@ -236,11 +304,19 @@ priv fn retry(mut state: App, token: u64) -> Option<Retried> needs { std.sys.Std
     hold_budget(token, began, 0.2)
     verify_script(token)
     let .Some(result) = move retried else { return .None }
+    let target = hover_target(token)
+    assert result.target.application == target.application && result.target.icon == target.icon
+    assert string_value(result.target.screen) == "screen" && !result.repeat
+    assert [w.id for w in result.listed.windows if w.id != 0].is_empty()
     .Some(Retried {
         complete: result.listed.complete, expired: result.expired
+        names: std.hot.with_box<Script, Vec<str>>(token) { s =>
+            [target_name(s, w.element ?? Obj { raw: 0 }) for w in result.listed.windows]
+        }
         titles: [string_value(w.title) for w in result.listed.windows]
         frames: [w.frame for w in result.listed.windows]
         active: [w.active for w in result.listed.windows]
+        status: [w.status for w in result.listed.windows]
     })
 }
 
@@ -248,7 +324,7 @@ priv fn pending_times(state: App) -> (f64, f64) {
     if state.pending is .Some(p) { (p.pause, p.until) } else { (-1.0, -1.0) }
 }
 
-priv fn frozen_first_read() -> Vec<Expected> { [expect("app", "AXHidden", 0.08, FROZEN, .Missing)] }
+priv fn frozen_first_read() -> Vec<Expected> { [expect("app", "AXHidden", 0.08, FROZEN, .Missing), reset("app")] }
 
 test "frozen hover: retries keep each answer and finish once the app responds" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
@@ -258,12 +334,15 @@ test "frozen hover: retries keep each answer and finish once the app responds" {
         defer drop_script(token)
         provide { ScriptedAx(token) } {
             let state = hover_state()
-            at(token, 0.0, frozen_first_read())
+            // The second window was used last, so it must be listed first.
+            state.recent.push(Focus { element: window_element("Second"), id: 0 })
+            at(token, START, frozen_first_read())
             let first = rest_on_icon(mut state, token)
             assert !first.complete && first.windows.is_empty()
-            assert near(Ax.clock(), 0.08)
+            assert near(Ax.clock(), START + 0.08)
+            assert state.pending is .Some(p) && p.scan.fallback_attempted
             let (pause, until) = pending_times(state)
-            assert near(pause, 0.28) && until == 2.5
+            assert near(pause, START + 0.28) && until == START + 2.5
 
             // Nothing is read before the pause ends, then exactly one read is.
             at(token, pause - 0.000001, [])
@@ -271,47 +350,60 @@ test "frozen hover: retries keep each answer and finish once the app responds" {
             at(token, pause, frozen_first_read())
             assert retry(mut state, token) is .Some(second) && !second.complete && !second.expired
             let (pause, until) = pending_times(state)
-            assert near(pause, 0.56) && until == 2.5
+            assert near(pause, START + 0.56) && until == START + 2.5
 
             // The app wakes, then stalls once its focused window is known.
             at(token, pause + 0.000001, [
                 expect("app", "AXHidden", 0.08, 0.01, .Flag(false))
-                expect("app", "AXFocusedWindow", 0.19, 0.01, .Text("First"))
-                expect("First", "AXRole", 0.18, 0.01, .Text("AXWindow"))
-                expect("app", "AXWindows", 0.17, FROZEN, .Missing)
+                expect("app", "AXFocusedWindow", 0.19, 0.02, .Window("First"))
+                expect("First", "AXRole", 0.17, 0.005, .Text("AXWindow"))
+                reset("First")
+                expect("app", "AXWindows", 0.165, FROZEN, .Missing)
+                reset("app")
             ])
             assert retry(mut state, token) is .Some(third) && !third.complete && third.titles.is_empty()
             let (pause, until) = pending_times(state)
-            assert near(pause, 0.960001) && until == 2.5
+            assert near(pause, START + 0.960001) && until == START + 2.5
 
             // It lists its windows, then stalls on the first title.
             at(token, pause, [
-                expect("app", "AXWindows", 0.2, 0.01, .Windows(["First", "Second"]))
-                expect("First", "AXRole", 0.19, 0.01, .Text("AXWindow"))
-                expect("First", "AXPosition", 0.18, 0.01, .Pair(10.0, 20.0))
-                expect("First", "AXSize", 0.17, 0.01, .Pair(300.0, 200.0))
-                expect("First", "AXMinimized", 0.16, 0.01, .Flag(false))
-                expect("First", "id", 0.15, 0.01, .Missing)
-                expect("First", "AXTitle", 0.14, FROZEN, .Missing)
+                expect("app", "AXWindows", 0.2, 0.015, .Windows(["First", "Second"]))
+                reset("app")
+                expect("First", "AXRole", 0.185, 0.01, .Text("AXWindow"))
+                expect("First", "AXPosition", 0.175, 0.02, .Pair(10.0, 20.0))
+                expect("First", "AXSize", 0.155, 0.005, .Pair(300.0, 200.0))
+                expect("First", "AXMinimized", 0.15, 0.01, .Flag(false))
+                expect("First", "id", 0.14, 0.03, .Missing)
+                expect("First", "AXTitle", 0.11, FROZEN, .Missing)
+                reset("First")
             ])
             assert retry(mut state, token) is .Some(fourth) && !fourth.complete && fourth.titles.is_empty()
             let (pause, until) = pending_times(state)
-            assert near(pause, 1.360001) && until == 2.5
+            assert near(pause, START + 1.360001) && until == START + 2.5
 
-            // Only the unanswered title and the second window are left.
+            // Only the unanswered title and the second window are left. A
+            // minimized window is also asked for its tabs.
             at(token, pause, [
-                expect("First", "AXTitle", 0.2, 0.01, .Text("Draft"))
-                expect("Second", "AXRole", 0.19, 0.01, .Text("AXWindow"))
-                expect("Second", "AXPosition", 0.18, 0.01, .Pair(30.0, 40.0))
-                expect("Second", "AXSize", 0.17, 0.01, .Pair(500.0, 400.0))
-                expect("Second", "AXMinimized", 0.16, 0.01, .Flag(false))
-                expect("Second", "id", 0.15, 0.01, .Missing)
-                expect("Second", "AXTitle", 0.14, 0.01, .Text("Notes"))
+                expect("First", "AXTitle", 0.2, 0.02, .Text("Draft"))
+                reset("First")
+                expect("Second", "AXRole", 0.18, 0.01, .Text("AXWindow"))
+                expect("Second", "AXPosition", 0.17, 0.015, .Pair(30.0, 40.0))
+                expect("Second", "AXSize", 0.155, 0.005, .Pair(500.0, 400.0))
+                expect("Second", "AXMinimized", 0.15, 0.02, .Flag(true))
+                expect("Second", "id", 0.13, 0.01, .Missing)
+                expect("Second", "AXTitle", 0.12, 0.03, .Text("Notes"))
+                reset("Second")
+                expect("Second", "AXChildren", 0.09, 0.01, .Missing)
+                reset("Second")
             ])
             let .Some(last) = retry(mut state, token) else { assert false; return }
             assert last.complete && !last.expired
-            assert last.titles == ["Draft", "Notes"] && last.active == [true, false]
-            assert last.frames == [rect(10.0, 20.0, 300.0, 200.0), rect(30.0, 40.0, 500.0, 400.0)]
+            assert last.names == ["Second", "First"] && last.titles == ["Notes", "Draft"]
+            assert last.active == [false, true] && last.status == [.Minimized, .Open]
+            assert last.frames == [rect(30.0, 40.0, 500.0, 400.0), rect(10.0, 20.0, 300.0, 200.0)]
+            // A finished scan repeats sooner than an interrupted one.
+            let (pause, until) = pending_times(state)
+            assert near(pause, START + 1.530001) && until == START + 2.5
             clear_pending(mut state)
         }
     } }
@@ -328,7 +420,8 @@ test "frozen hover: the first answer has 0.08 seconds" {
                 let state = hover_state()
                 let steps: Vec<Expected> = [expect("app", "AXHidden", 0.08, takes, .Flag(false))]
                 if takes <= 0.08 { steps.push(expect("app", "AXWindows", 0.2 - takes, 0.0, .Windows([]))) }
-                at(token, 0.0, steps)
+                steps.push(reset("app"))
+                at(token, START, steps)
                 let listed = rest_on_icon(mut state, token)
                 assert listed.complete == (takes <= 0.08)
                 assert state.pending.is_none() == (takes <= 0.08)
@@ -350,17 +443,21 @@ test "frozen hover: a scan stops at its 0.2 second budget" {
             provide { ScriptedAx(token) } {
                 let state = hover_state()
                 let steps: Vec<Expected> = [
-                    expect("app", "AXHidden", 0.08, 0.08, .Flag(false))
+                    expect("app", "AXHidden", 0.08, 0.08, .Flag(true))
                     expect("app", "AXWindows", 0.12, takes, .Windows(["First"]))
+                    reset("app")
                 ]
                 if takes == 0.11 { steps.push(expect("First", "AXRole", 0.01, FROZEN, .Missing)) }
-                at(token, 0.0, steps)
+                // Before the end the window is still visited. At the end it isn't.
+                if takes < 0.12 { steps.push(reset("First")) }
+                at(token, START, steps)
                 assert !rest_on_icon(mut state, token).complete
-                assert near(Ax.clock(), if takes == 0.11 { 0.2 } else { 0.08 + std.f64.min(takes, 0.12) })
+                assert near(Ax.clock(), START + (if takes == 0.11 { 0.2 } else { 0.08 + std.f64.min(takes, 0.12) }))
+                assert state.pending is .Some(p) && p.scan.hidden == .Some(true)
                 // A list that arrived is kept. A late one is requested again.
                 let (pause, _) = pending_times(state)
-                at(token, pause, [if takes <= 0.12 { expect("First", "AXRole", 0.2, FROZEN, .Missing) }
-                                  else { expect("app", "AXWindows", 0.2, FROZEN, .Missing) }])
+                at(token, pause, if takes <= 0.12 { [expect("First", "AXRole", 0.2, FROZEN, .Missing), reset("First")] }
+                                 else { [expect("app", "AXWindows", 0.2, FROZEN, .Missing), reset("app")] })
                 assert retry(mut state, token) is .Some(again) && !again.complete
                 clear_pending(mut state)
             }
@@ -377,9 +474,11 @@ test "frozen hover: no read starts with 5 ms or less left" {
             defer drop_script(token)
             provide { ScriptedAx(token) } {
                 let owner = std.hot.with_box<Script, Obj>(token) { s => s.owner }
-                at(token, 0.0, if left > 0.005 { [expect("app", "AXHidden", left, 0.0, .Flag(true))] } else { [] })
+                // Subtracting the clock from twice its value leaves it exactly.
+                at(token, left, if left > 0.005 { [expect("app", "AXHidden", left, 0.001, .Flag(true)), reset("app")] }
+                                else { [reset("app")] })
                 let busy = false
-                let hidden = ax_flag_read(owner, "AXHidden", left, mut busy)
+                let hidden = ax_flag_read(owner, "AXHidden", left * 2.0, mut busy)
                 let _ = Ax.timeout(owner, 0.0)
                 verify_script(token)
                 assert hidden == (left > 0.005) && busy == (left <= 0.005)
@@ -392,34 +491,34 @@ test "frozen hover: retries stop 2.5 seconds after the hover began" {
     provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
         let pool = Mac.pool()
         defer Mac.drain(pool)
-        for start in [2.499999f64, 2.5, 2.500001] {
+        for after in [2.499999f64, 2.5, 2.500001] {
             let token = new_script(false)
             defer drop_script(token)
             provide { ScriptedAx(token) } {
                 let state = hover_state()
-                at(token, 0.0, frozen_first_read())
+                at(token, START, frozen_first_read())
                 let _ = rest_on_icon(mut state, token)
-                at(token, start, if start < 2.5 { frozen_first_read() } else { [] })
-                assert retry(mut state, token).is_some() == (start < 2.5)
-                assert state.pending.is_some() == (start < 2.5)
+                at(token, START + after, if after < 2.5 { frozen_first_read() } else { [] })
+                assert retry(mut state, token).is_some() == (after < 2.5)
+                assert state.pending.is_some() == (after < 2.5)
                 clear_pending(mut state)
             }
         }
-        // A retry that ends at 2.3 leaves no room for another 0.2 second pause.
+        // A retry that ends 2.3 seconds in leaves no room for another 0.2 second pause.
         for ends in [2.299999f64, 2.3, 2.300001] {
             let token = new_script(false)
             defer drop_script(token)
             provide { ScriptedAx(token) } {
                 let state = hover_state()
-                at(token, 0.0, frozen_first_read())
+                at(token, START, frozen_first_read())
                 let _ = rest_on_icon(mut state, token)
-                at(token, ends, [expect("app", "AXHidden", 0.08, 0.0, .Refused)])
+                at(token, START + ends, [expect("app", "AXHidden", 0.08, 0.0, .Refused), reset("app")])
                 assert retry(mut state, token) is .Some(result) && result.expired == (ends >= 2.3)
                 clear_pending(mut state)
                 // The first scan follows the same rule when keeping its progress.
-                at(token, 0.0, frozen_first_read())
+                at(token, START, frozen_first_read())
                 let first = first_scan(state, scripted_app(token)) { Ax.clock() }
-                keep_scan(mut state, move first, hover_target(token), ends)
+                keep_scan(mut state, move first, hover_target(token), START + ends)
                 assert state.pending.is_some() == (ends < 2.3)
                 verify_script(token)
                 clear_pending(mut state)
@@ -435,18 +534,22 @@ test "frozen hover: the script reports each kind of divergence" {
         let hidden = expect("app", "AXHidden", 0.2, 0.01, .Flag(false))
         let windows = expect("app", "AXWindows", 0.19, 0.01, .Windows([]))
         let cases: Vec<(str, Vec<Expected>)> = [
-            ("", [hidden.clone(), windows.clone()])
+            ("", [hidden.clone(), windows.clone(), reset("app")])
             ("unexpected call: app.AXWindows", [hidden.clone()])
-            ("unused response: app.AXTitle", [hidden.clone(), windows.clone(), expect("app", "AXTitle", 0.18, 0.0, .Missing)])
+            ("unused response: app.AXTitle", [hidden.clone(), windows.clone(), reset("app"), expect("app", "AXTitle", 0.18, 0.0, .Missing)])
             ("wrong order: app.AXHidden", [windows.clone(), hidden.clone()])
             ("wrong timeout: app.AXHidden", [expect("app", "AXHidden", 0.08, 0.01, .Flag(false))])
+            ("wrong timeout: app.AXHidden", [expect("app", "AXHidden", 0.200001, 0.01, .Flag(false))])
+            ("unexpected call: app.reset", [hidden.clone(), windows.clone()])
+            ("wrong order: app.reset", [hidden.clone(), windows.clone(), reset("First"), reset("app")])
+            ("unused response: First.reset", [hidden.clone(), windows.clone(), reset("app"), reset("First")])
             ("unexpected call: app.AXHidden", [expect("First", "AXHidden", 0.2, 0.01, .Flag(false))])
         ]
         for (wanted, steps) in cases {
             let token = new_script(false)
             defer drop_script(token)
             provide { ScriptedAx(token) } {
-                at(token, 0.0, steps)
+                at(token, START, steps)
                 let _ = read_windows(scripted_app(token), [], true, false, 0.2)
                 let found = problem(token)
                 if wanted.is_empty() { assert found == "" }
@@ -458,7 +561,7 @@ test "frozen hover: the script reports each kind of divergence" {
         let again = new_script(false)
         defer drop_script(again)
         provide { ScriptedAx(again) } {
-            at(again, 0.0, [hidden.clone(), windows.clone()])
+            at(again, START, [hidden.clone(), windows.clone(), reset("app")])
             let _ = read_windows(scripted_app(again), [], true, false, 0.2)
             let _ = read_windows(scripted_app(again), [], true, false, 0.2)
         }
@@ -467,10 +570,56 @@ test "frozen hover: the script reports each kind of divergence" {
         let slow = new_script(false)
         defer drop_script(slow)
         provide { ScriptedAx(slow) } {
-            at(slow, 0.0, [expect("app", "AXHidden", 0.3, FROZEN, .Missing)])
+            at(slow, START, [expect("app", "AXHidden", 0.3, FROZEN, .Missing), reset("app")])
             let _ = read_windows(scripted_app(slow), [], true, false, 0.3)
-            hold_budget(slow, 0.0, 0.2)
+            hold_budget(slow, START, 0.2)
         }
         assert problem(slow).starts_with("overrun:")
+    } }
+}
+
+test "frozen hover: each read needs one timeout for its own target" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, TestValues, TestApp } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let app = Mac.later(Mac.ax_app(TEST_PID.to_i32()))
+        let first = window_element("First")
+        let name = ns("app")
+        let cases: Vec<(str, Obj, Vec<(Obj, f32)>)> = [
+            ("", app, [(app, 0.08)])
+            ("wrong timeout: app.AXHidden limit=none", app, [])
+            ("wrong timeout: app.AXHidden limit=app", app, [(app, 0.08), (app, 0.08)])
+            ("wrong timeout: app.AXHidden limit=First", app, [(first, 0.08)])
+            ("wrong timeout: app.AXHidden limit=0.080", app, [(app, 0.080001)])
+            ("unexpected call: text 'app'.AXHidden", name, [(name, 0.08)])
+            ("unexpected call: First.AXHidden", first, [(first, 0.08)])
+        ]
+        for (wanted, element, timeouts) in cases {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                at(token, START, [expect("app", "AXHidden", 0.08, 0.01, .Flag(true)), reset("app")])
+                for (target, limit) in timeouts { let _ = Ax.timeout(target, limit) }
+                let raw: u64 = 0
+                if Ax.attribute(element, ns("AXHidden"), mut raw) == 0 { Mac.release(Obj { raw }) }
+                let _ = Ax.timeout(app, 0.0)
+                let found = problem(token)
+                if wanted.is_empty() { assert found == "" } else { assert found.starts_with(wanted) }
+            }
+        }
+        // A timeout must be followed by its read, and reset afterwards.
+        for resets in [false, true] {
+            let token = new_script(false)
+            defer drop_script(token)
+            provide { ScriptedAx(token) } {
+                at(token, START, if resets { [reset("app")] } else { [expect("app", "AXHidden", 0.08, 0.01, .Missing)] })
+                let _ = Ax.timeout(app, 0.08)
+                if resets { let _ = Ax.timeout(app, 0.0) } else {
+                    let raw: u64 = 0
+                    let _ = Ax.attribute(app, ns("AXHidden"), mut raw)
+                }
+            }
+            assert problem(token).starts_with(if resets { "timeout without a read: app" } else { "timeout left on app" })
+        }
     } }
 }
