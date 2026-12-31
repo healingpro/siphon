@@ -128,7 +128,7 @@ PATH="$dir:$PATH" reject sh -c 'tests/native.sh 1</dev/null'
 # Blood leaves out "ok" when a test failed or was refused.
 for before in "$good" 'listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0' \
     'listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1' '  skip cases=1: run make test' \
-    'ok listed=0' 'listed=0  picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0' ' ok  listed=' 'listed=x'; do
+    'ok listed=0' 'listed=0  picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0' ' ok  listed=' 'listed=x' 'listed = 0 picked=1'; do
     printf '%s\n' "$before" "$good" >"$dir/out"
     PATH="$dir:$PATH" reject tests/native.sh
 done

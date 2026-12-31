@@ -16,7 +16,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output "$@" 2>&1 |
             next
         }
         # Blood leaves out "ok" when a test failed or was refused. Count a damaged summary too.
-        /^[ \t]*(ok[ \t]+)?listed=/ { summaries++; verdict = $0 }
+        /^[ \t]*(ok[ \t]+)?listed[ \t]*=/ { summaries++; verdict = $0 }
         /^[ \t]*skip cases=/ { skips++ }
         { print; fflush() }
         END {

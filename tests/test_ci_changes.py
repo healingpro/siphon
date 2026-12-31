@@ -27,7 +27,7 @@ def cic_job(text, name):
 
 
 def cic_step():
-    """The step's `env:` mapping and `run: |` script, as written in ci.yml."""
+    """The step's `env:` mapping, `run: |` script and shell, as written in ci.yml."""
     job = cic_job(CIC_WORKFLOW.read_text(), "changes")
     steps = [s for s in re.split(r"^(?=      - )", job, flags=re.M) if f"name: {CIC_STEP}\n" in s]
     if len(steps) != 1:
@@ -35,9 +35,11 @@ def cic_step():
     env = re.search(r"^        env:\n((?:          .*\n)+)", steps[0], re.M)[1]
     pairs = [line.strip().split(": ", 1) for line in env.splitlines() if not line.strip().startswith("#")]
     script = textwrap.dedent(steps[0].split("run: |\n", 1)[1])
+    # Without `shell: bash`, GitHub leaves pipefail out.
+    shell = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"] if "\n        shell: bash\n" in steps[0] else ["bash", "-e", "-c"]
     if "${{" in script:
         raise AssertionError("pass event values through env:, not into the script")
-    return dict(pairs), script
+    return dict(pairs), script, shell
 
 
 def cic_expand(value, context):
@@ -106,7 +108,7 @@ class CicChanges(unittest.TestCase):
         (state / "bin" / "curl").chmod(0o755)
         (state / "body").write_text(json.dumps({"workflow_runs": list(runs)}) if body is None else body)
         (state / "status").write_text(str(status))
-        env, script = cic_step()
+        env, script, shell = cic_step()
         context = {"github.event_name": event, "github.token": "made-up-token",
                    "github.event.pull_request.base.sha": pr_base,
                    "github.event.before": "" if event != "push" else before or self.good}
@@ -116,8 +118,7 @@ class CicChanges(unittest.TestCase):
                            GITHUB_OUTPUT=str(output), GITHUB_API_URL="https://api.invalid",
                            GITHUB_REPOSITORY="o/r", GITHUB_RUN_NUMBER=str(CIC_SELF))
         environment.update({key: cic_expand(value, context) for key, value in env.items()})
-        done = sp.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-                      cwd=self.repo, env=environment, capture_output=True, text=True, timeout=10)
+        done = sp.run([*shell, script], cwd=self.repo, env=environment, capture_output=True, text=True, timeout=10)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.args = (state / "args").read_text().splitlines() if (state / "args").exists() else []
         written = output.read_text().splitlines()
@@ -165,6 +166,7 @@ class CicChanges(unittest.TestCase):
                       for number in (0, -1, 1.5, "1", True)},
                    "one run number twice": (json.dumps({"workflow_runs": [run, cic_run(self.side_same)]}), 0),
                    "a lost byte": (passing.replace("success", "succ\0ess"), 0),
+                   "junk after a lost byte": (passing + "\0junk", 0),
                    "runs by name": (json.dumps({"workflow_runs": {"CI": run}}), 0),
                    "two answers": (passing + passing, 0),
                    "still running": (json.dumps({"workflow_runs": [cic_run(self.good, status="in_progress")]}), 0)}

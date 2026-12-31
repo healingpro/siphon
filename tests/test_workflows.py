@@ -40,7 +40,7 @@ defaults() {
         case $1 in
         -array-add)
             # Only the folder of this run may be added, as a tile the Dock keeps.
-            [[ $domain.$key == com.apple.dock.persistent-others && $2 == *"directory-tile"*"/state/folder/<"* ]] ||
+            [[ $domain.$key == com.apple.dock.persistent-others && $2 == "$TILE" ]] ||
                 return 64
             : >"$STATE/tile"
             return 0 ;;
@@ -71,7 +71,7 @@ killall() {
 }
 # PIDS replaces the answer, and LOST is what the first question returns without one.
 pgrep() {
-    [[ $* == "-x Dock" ]] || return 64
+    [[ $# == 2 && $1 == -x && $2 == Dock ]] || return 64
     if (( $(<"$STATE/kills") && $(<"$STATE/late") )); then
         echo $(($(<"$STATE/late") - 1)) >"$STATE/late"
         echo 100
@@ -121,6 +121,10 @@ git() {
     done
 }
 """
+# What the Dock needs to know about a folder in it.
+TILE = ("<dict><key>tile-type</key><string>directory-tile</string><key>tile-data</key><dict><key>file-data</key>"
+        "<dict><key>_CFURLString</key><string>file://{folder}/</string><key>_CFURLStringType</key><integer>15</integer>"
+        "</dict></dict></dict>")
 # The only real programs a step can find.
 TOOLS = ("bash", "cat", "env", "mkdir", "tee")
 
@@ -128,7 +132,7 @@ TOOLS = ("bash", "cat", "env", "mkdir", "tee")
 def checked(name, script):
     """Refuse to run a script that could reach a program by another way than its plain name."""
     # The one path in the steps is where they create their folder.
-    found = re.search(r"""(?<![\w.$}/:<-])/(?!tmp/siphon-stack\.X|dev/null\b)\w|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
+    found = re.search(r"""(?<![\w.$}/:<-])/(?!tmp/siphon-stack\.XXXXXX\)|dev/null\b)\w|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
                       re.sub(r"\A#!/bin/bash\n", "", script))
     if found:
         raise AssertionError(f"{name}: this test does not run a script with {found[0]!r}")
@@ -199,7 +203,7 @@ class Steps(unittest.TestCase):
             output = root / "output"
             output.touch()
             environment = {"PATH": str(tools), "HOME": folder, "STATE": str(state), "BASH_ENV": str(root / "fakes.sh"),
-                           "GITHUB_OUTPUT": str(output), "WRITEBACK": "", "STUCK": "", "KILL": "0", "PIDS": "",
+                           "GITHUB_OUTPUT": str(output), "WRITEBACK": "", "STUCK": "", "KILL": "0", "PIDS": "", "TILE": TILE.format(folder=(state / "folder").resolve()),
                            "LOST": "", "SCRIPT": "0", "BROKEN_SLEEP": "", "UNREADABLE": "", "CONTRACT": "0", "MAKE": "0", **env}
             # What GitHub runs for `shell: bash`.
             done = sp.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "step.sh"], cwd=root,
@@ -306,7 +310,7 @@ class Steps(unittest.TestCase):
         # No other step may change what the tested ones set up.
         blocks = re.split(r"(?m)^(?=      - )", text)
         self.assertEqual([next((n for n in (TABS, "Test with Stage Manager", MATRIX) if f"name: {n}\n" in block), block)
-                          for block in blocks if re.search(r"\bdefaults [a-z]|killall|restart-dock", block)],
+                          for block in blocks if re.search(r"\bdefaults\s+[a-z]|killall|restart-dock", block)],
                          [TABS, "Test with Stage Manager", MATRIX])
         self.assertNotRegex(text, r"continue-on-error|if: false|make .*\|\| *true|contract\.py .*\|\| *true")
         self.assertNotRegex(text, r"(?m)^    if:")

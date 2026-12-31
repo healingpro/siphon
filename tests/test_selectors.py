@@ -1,6 +1,6 @@
 """A renamed or new desktop test must not silently drop out of every -k selector."""
 from pathlib import Path
-import json
+import ast
 import re
 import shlex
 import tempfile
@@ -22,11 +22,9 @@ def command(line):
     return re.match(r"""(?:[^'"#\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?<=\S)#)*""", line)[0]
 
 
-def runs(path, line):
-    """The arguments of each native test run that this line starts itself."""
-    if path.endswith(".py"):
-        return [json.loads(found) for found in re.findall(r'\["tests/native\.sh"[^\]]*\]', line)]
-    lexer = shlex.shlex(re.sub(r"^\s*(- )?(run: )?[@+-]*", "", command(line)), posix=True, punctuation_chars=";&|")
+def runs(line):
+    """The arguments of each native test run that this line of a script starts itself."""
+    lexer = shlex.shlex(re.sub(r"^\s*(- )?(run: )?[@+-]*", "", line), posix=True, punctuation_chars=";&|")
     lexer.whitespace_split, lexer.commenters = True, ""
     try:
         words = list(lexer)
@@ -40,18 +38,37 @@ def runs(path, line):
             end = next((j for j in range(i, len(words)) if re.fullmatch("[;&|]+", words[j])), len(words))
             found.append(words[i:end])
             start = False
-        elif not re.match(r"\w+=", word) and word not in ("(", "{", "!", "if", "then", "else", "do", "reject", "$(APP_TEST)"):
+        elif not re.match(r"\w+=", word) and word not in ("(", "{", "!", "if", "then", "else", "do", "reject"):
             start = False
     return found
 
 
-def names_in(arguments):
-    """Each -k with its text, in every form Blood accepts."""
-    for i, word in enumerate(arguments):
-        if word == "-k":
-            yield arguments[i + 1] if i + 1 < len(arguments) else ""
-        elif word.startswith("-k"):
-            yield word[2:].removeprefix("=")
+def python_runs(text):
+    """The lists that a Python script assigns as the command of a native test run."""
+    lists = [node.value for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Assign) and isinstance(node.value, ast.List)]
+    words = [[item.value if isinstance(item, ast.Constant) else None for item in found.elts] for found in lists]
+    return [found for found in words if found[:1] == ["tests/native.sh"]]
+
+
+def commands(path, text):
+    """Each run as its arguments, or as the text this guard can't read. There is one way to write a run,
+    because a guard that guesses what other lines do would count some that never run."""
+    if path.endswith(".py"):
+        found = python_runs(text)
+        return found + ["native.sh"] * (sum("native.sh" in str(node.value) for node in ast.walk(ast.parse(text))
+                                            if isinstance(node, ast.Constant)) - len(found))
+    result = []
+    for line in map(command, text.replace("\\\n", " ").splitlines()):
+        # guards.sh also passes -k to a fake blood on a temporary PATH.
+        if 'PATH="$dir' in line:
+            continue
+        found = runs(line)
+        result += found
+        if re.search(r"native\.sh|GUI_TEST|\bblood\b.*\btest\b", line):
+            selectors = len(re.findall(r"""(?<![^\s'"])-k(?![\w-])""", line))
+            if selectors != sum(word == "-k" for run in found for word in run) or "--list" in line:
+                result.append(line.strip())
+    return result
 
 
 def errors(files):
@@ -69,14 +86,18 @@ def errors(files):
     for path, text in files.items():
         if path.endswith(".blood"):
             continue
-        for line in text.replace("\\\n", " ").splitlines():
-            # guards.sh also passes -k to a fake blood on a temporary PATH.
-            if 'PATH="$dir' in line:
+        if path == "Makefile":
+            if re.findall(r"(?m)^.*GUI_TEST\s*[:+?]*=.*$", text) != ["GUI_TEST = tests/native.sh"]:
+                found.append(f"{path}: GUI_TEST has to be tests/native.sh")
+            text = text.replace("$(APP_TEST)", re.search(r"(?m)^APP_TEST = (.*)$", text)[1])
+        for arguments in commands(path, text):
+            if isinstance(arguments, str):
+                found.append(f"{path}: this guard can't read {arguments!r}")
                 continue
-            for k, arguments in ((k, arguments) for arguments in runs(path, line) for k in names_in(arguments)):
+            for k in [after for word, after in zip(arguments, arguments[1:] + [""]) if word == "-k"]:
                 # Blood matches part of "siphon.<name>" ignoring case; --exact keeps case.
                 # It ignores a dead -k beside a live one, so check each separately.
-                names = {n for n in tests if (k in (n, "siphon." + n) if "--exact" in arguments
+                names = {n for n in tests if k and (k in (n, "siphon." + n) if "--exact" in arguments
                                               else k.lower() in ("siphon." + n).lower())}
                 if not names:
                     found.append(f"{path}: -k {k!r} matches no test")
@@ -117,15 +138,37 @@ class SelectorTest(unittest.TestCase):
                           "'live Command-Tab previews follow the selected app and dismiss on Escape'"])
 
     def test_only_a_command_that_runs_counts(self):
-        orphan = ["no command selects desktop test 'live Command-Tab previews follow the selected app and dismiss on Escape'"]
+        orphan = "no command selects desktop test 'live Command-Tab previews follow the selected app and dismiss on Escape'"
         real = "SIPHON_NATIVE=first $(GUI_TEST) -k 'live Command-Tab'"
+        self.assertEqual(self.mutate("Makefile", real, "# " + real), [orphan])
         for printed in ("echo " + real, "SIPHON_NATIVE=first echo $(GUI_TEST) -k 'live Command-Tab'", f'echo "; {real}"',
-                        "true || echo " + real, "# " + real, "printf '%s' " + real):
+                        "true || echo " + real, "printf '%s' " + real, "env " + real, "./tests/native.sh -k 'live Command-Tab'",
+                        real + " --list", "$(GUI_TEST) '-k=live Command-Tab'"):
             with self.subTest(printed):
-                self.assertEqual(self.mutate("Makefile", real, printed), orphan)
-        for run in ("@" + real, "cd . && " + real, "if ! " + real + "; then exit 1; fi", real.replace("-k ", "-k=")):
+                found = self.mutate("Makefile", real, printed)
+                self.assertTrue(any(error.startswith("Makefile: this guard can't read") for error in found), found)
+        for run in ("@" + real, "cd . && " + real, "if ! " + real + "; then exit 1; fi"):
             with self.subTest(run):
                 self.assertEqual(self.mutate("Makefile", real, run), [])
+        self.assertEqual(self.mutate("Makefile", real, "$(GUI_TEST) -k"), ["Makefile: -k '' matches no test", orphan])
+
+    def test_the_runner_runs(self):
+        for runner in ("echo tests/native.sh", "true tests/native.sh", ""):
+            self.assertEqual(self.mutate("Makefile", "GUI_TEST = tests/native.sh", "GUI_TEST = " + runner),
+                             ["Makefile: GUI_TEST has to be tests/native.sh"])
+        self.assertEqual(self.mutate("Makefile", "\ntest-denied: app\n", "\ntest-denied: GUI_TEST = echo\ntest-denied: app\n"),
+                         ["Makefile: GUI_TEST has to be tests/native.sh"])
+        self.assertTrue(self.mutate("Makefile", " && SIPHON_BUNDLE=", " && echo SIPHON_BUNDLE=")[0].startswith("Makefile: this guard can't read"))
+
+    def test_the_harness_command(self):
+        path, real = "tests/harness/run.py", 'command = ["tests/native.sh", "-k", "live Dock click"]'
+        self.assertIn(real, self.files[path])
+        name = next(error for error in self.mutate(path, real, "command = []"))
+        self.assertTrue(name.startswith("no command selects desktop test 'live Dock click"), name)
+        self.assertEqual(self.mutate(path, real, 'command = []  # ["tests/native.sh", "-k", "live Dock click"]'), [name])
+        self.assertEqual(self.mutate(path, real, 'print(["tests/native.sh", "-k", "live Dock click"])'),
+                         [f"{path}: this guard can't read 'native.sh'", name])
+        self.assertEqual(self.mutate(path, real, "command = ['tests/native.sh',\n                       '-k', 'live Dock click']"), [])
 
     def test_a_blood_file_runs_no_command(self):
         path = "tests/gui_tests.blood"

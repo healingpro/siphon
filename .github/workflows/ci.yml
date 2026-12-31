@@ -141,10 +141,10 @@ jobs:
                 exit 0
               fi
               url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100"
-              # jq has to see the answer itself, because a shell variable loses some bytes.
+              # A shell variable would lose a NUL byte, and jq stops reading there.
               if ! passed=$(curl --fail --silent --show-error --max-time 30 \
                     -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$url" |
-                  jq -rs --argjson self "$GITHUB_RUN_NUMBER" '
+                  tr '\000' '\001' | jq -rs --argjson self "$GITHUB_RUN_NUMBER" '
                     if length == 1 and (.[0].workflow_runs | type) == "array" then .[0].workflow_runs
                     else error("unexpected answer") end
                     | if all(.[]; (.run_number | type) == "number" and .run_number >= 1
