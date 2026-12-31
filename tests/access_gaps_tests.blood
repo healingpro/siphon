@@ -1,0 +1,68 @@
+namespace siphon
+
+// Calls are recorded as digits, oldest first: 1 clock, 2 timeout, 3 window_id.
+@derive(Copy)
+priv struct IdRead {
+    time: f64 = 0.0
+    trace: u64 = 0
+    seconds: f32 = -1.0
+    error: i32 = 0
+    id: u32 = 0
+}
+
+priv layer IdAx(token: u64): Ax {
+    fn attribute(element: Obj, name: Obj, mut raw: u64) -> i32 { 0 }
+    fn window_id(element: Obj, mut result: u32) -> i32 {
+        std.hot.with_box_mut<IdRead, ()>(token) { f => f.trace = f.trace * 10 + 3 }
+        let f = std.hot.with_box<IdRead, IdRead>(token) { f => f }
+        result = f.id
+        f.error
+    }
+    fn timeout(element: Obj, seconds: f32) -> i32 {
+        std.hot.with_box_mut<IdRead, ()>(token) { f =>
+            f.trace = f.trace * 10 + 2
+            f.seconds = seconds
+        }
+        0
+    }
+    fn clock() -> f64 {
+        std.hot.with_box_mut<IdRead, ()>(token) { f => f.trace = f.trace * 10 + 1 }
+        std.hot.with_box<IdRead, f64>(token) { f => f.time }
+    }
+}
+
+@derive(Copy)
+priv struct IdResult { id: u32, busy: bool, calls: IdRead }
+
+priv fn read_fake_id(start: IdRead, deadline: f64, was_busy: bool) -> IdResult {
+    let token = std.hot.box_new(start)
+    defer std.hot.box_drop<IdRead>(token)
+    let busy = was_busy
+    let id: u32 = 0
+    provide { IdAx(token) } { id = read_window_id(Obj { raw: 7 }, deadline, mut busy) }
+    IdResult { id, busy, calls: std.hot.with_box<IdRead, IdRead>(token) { f => f } }
+}
+
+test "a busy scan or a spent budget never reads a window ID" {
+    let skipped = read_fake_id(IdRead { id: 5 }, 0.0, true)
+    assert skipped.id == 0 && skipped.busy && skipped.calls.trace == 0
+    // At the deadline and past it.
+    for deadline in [100.0f64, 99.0] {
+        let spent = read_fake_id(IdRead { time: 100.0, id: 5 }, deadline, false)
+        assert spent.id == 0 && spent.busy && spent.calls.trace == 1
+    }
+}
+
+test "a window ID read is limited to the time left" {
+    let unlimited = read_fake_id(IdRead { time: 100.0, id: 5 }, 0.0, false)
+    assert unlimited.id == 5 && !unlimited.busy && unlimited.calls.trace == 3
+    let limited = read_fake_id(IdRead { time: 100.0, id: 5 }, 100.25, false)
+    assert limited.id == 5 && !limited.busy && limited.calls.trace == 123 && limited.calls.seconds == 0.25
+}
+
+test "a failed window ID read returns zero and only a timeout marks the app busy" {
+    for error in [-25200i32, AX_CANNOT_COMPLETE] {
+        let failed = read_fake_id(IdRead { id: 5, error }, 0.0, false)
+        assert failed.id == 0 && failed.busy == (error == AX_CANNOT_COMPLETE)
+    }
+}

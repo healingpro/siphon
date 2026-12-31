@@ -8,6 +8,7 @@ test "a window on several Spaces is here when any of them is current" {
         Space { id: 7, place: .Desktop(3), current: true }
     ]
     assert spot([3, 4, 7], two) == .Some(Spot { place: .All, here: true })
+    assert spot([3, 4], two) == .Some(Spot { place: .All, here: true })
     let last: Vec<Space> = [
         Space { id: 3, place: .Desktop(1), current: false },
         Space { id: 4, place: .Desktop(2), current: false },

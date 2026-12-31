@@ -1,0 +1,14 @@
+namespace siphon
+
+test "Apple event codes pack each byte in order" {
+    assert fourcc("abcd") == 0x61626364
+}
+
+test "the media strip sits directly below the header" {
+    let screen = rect(0.0, 0.0, 1440.0, 900.0)
+    let icon = rect(700.0, 0.0, 48.0, 48.0)
+    let .Some(g) = dock_layout(icon, screen, screen, 128.0, 1, Appearance {}, true) else { assert false; return }
+    let strip = player_frame(g)
+    assert strip.h == PLAYER_HEIGHT && strip.x >= 0.0 && strip.x + strip.w <= g.frame.w
+    assert strip.y + strip.h == g.frame.h - grid_top(g.style)
+}
