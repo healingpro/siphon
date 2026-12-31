@@ -6,7 +6,7 @@ Described at commit [`60fdb40`](https://github.com/mrkai77/Subsurface/tree/60fdb
 
 | Idea in Subsurface | siphon today |
 |---|---|
-| Physical distances, in millimetres | Missing. Thresholds are 0 to 1 per axis, so they differ by direction and by trackpad |
+| Physical distances, in millimetres | Partial. Swipes are measured in parts of the width on both axes with one assumed shape, so distances still grow with the trackpad |
 | Settle time before a swipe can start (it still counts movement made while landing) | Missing. The origin is set on the first frame with enough fingers, and movement counts from the next one |
 | Choosing between swipe, pinch and rotate, then locking | Swipe only |
 | Palm rejection | Partial. Ignores fingers macOS marks as resting, but has no palm check |

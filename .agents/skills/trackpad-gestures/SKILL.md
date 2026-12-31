@@ -45,7 +45,7 @@ Most subtle gesture bugs are unit or sign errors. The three layers disagree:
 | Digitizer fields | 0 to 1 **per axis** | down | `CGEventGetTimestamp`, nanoseconds |
 | `MTContact` | 0 to 1 per axis; Subsurface converts to mm | up, from the bottom-left corner | `timestamp`, seconds |
 
-**Normalized distances differ by axis.** On one MacBook Pro's 124.8 × 76.8 mm trackpad, siphon's 0.03 opening threshold is 3.7 mm sideways but 2.3 mm vertically, and other trackpads differ again. That size is an example, not a constant to assume: siphon runs on other people's Macs. Diagonals and angles computed from raw 0 to 1 values are skewed the same way. Convert to millimetres before comparing axes or measuring a pinch or rotation. [Finding the trackpad's size](references/digitizer.md#finding-the-trackpads-size) explains how to get it, with a fallback for when it is missing. Compensate everywhere the value is used, including browsing steps, the rebase after an edge slip and the test fixtures, not only where the picker opens. Converting also changes how straight a vertical swipe must be, and the drift limit and grid rows use the other axis, so decide on those and tell the user.
+**Normalized distances differ by axis.** On one MacBook Pro's 124.8 × 76.8 mm trackpad, 0.03 is 3.7 mm sideways but 2.3 mm vertically, and other trackpads differ again. Diagonals and angles computed from raw 0 to 1 values are skewed the same way. Swipes are therefore measured in parts of the width on both axes, using one assumed shape, `TRACKPAD_ASPECT`. Only the lower row still counts in parts of the height. For a pinch or rotation, convert to millimetres: [finding the trackpad's size](references/digitizer.md#finding-the-trackpads-size) explains how, with a fallback for when it is missing. Convert everywhere a value is used, including the rebase after an edge slip and the test fixtures, not only where the picker opens.
 
 **Digitizer y grows downward.** Real swipes up give a falling `y`. In vertical mode up means next, so `swipe_sample` flips the sign when it queues the command, unless **Reverse vertical direction** is on. Travel and steps inside the recognizer keep the raw sign. `MTContact` grows upward, so never copy a sign from Subsurface.
 
@@ -60,7 +60,7 @@ These come from Subsurface and from recordings behind siphon's recognizer. Check
 5. **Make lifted fingers earn a restart.** Four fingers becoming three isn't a new three-finger swipe. siphon tracks these as `spent`; Subsurface has `disallowActivationFromFingerCountDecrease`.
 6. **Separate a lift from a disappearance.** Only a reported lift may accept. A cancel or a missing finger cancels. Silence isn't a lift: still fingers send nothing for up to 0.8 seconds. A wrong accept switches the user's window, while a wrong cancel costs one more swipe.
 7. **Use hysteresis for anything that repeats,** so a finger resting on a boundary doesn't flicker between two steps.
-8. **Measure time with event timestamps.** A slow window scan delays delivery and makes a flick look like a slow drag. Subsurface computes velocity from the wall clock, so don't copy that part.
+8. **Measure time with event timestamps.** A slow window scan delays delivery and makes a flick look like a slow drag. That matters because speed, not distance, decides whether a swipe moves one window or browses. Subsurface computes velocity from the wall clock, so don't copy that part.
 9. **Do little in the callback.** Update state, queue a command and return. Scan windows and draw elsewhere.
 
 ## Start from real hands
@@ -90,7 +90,7 @@ Then run, in this order:
 | Check | Proves |
 |---|---|
 | `blood test tests/switch_swipe_tests.blood tests/switcher_keys_tests.blood` | Recognition logic. No desktop needed. Add your own test file. Don't use `-k swipe`: it matches test names only and skips recognizer tests without that word |
-| `blood test tests/real_touches_tests.blood --show-output` | How many real swipes switch windows, and that nothing else opens the picker. Raise its minimum counts when you improve them |
+| `blood test tests/real_touches_tests.blood --show-output` | Real swipes move exactly one window, also when turned, stretched, slowed or sped up, and nothing else opens the picker. Raise its minimum counts when you improve them |
 | `make test-guards`, then `blood test`, `blood check` and `blood lint` | Nothing else broke |
 | `make test-touch` | Simulated contacts reach the event tap and switch real windows. Needs an idle, unlocked Mac. If you changed timing or distances, check that its simulated hand still waits long enough and stays on the trackpad |
 | A person using a real trackpad | Direction, feel, palms, and conflicts with system gestures |

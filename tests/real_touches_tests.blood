@@ -36,6 +36,16 @@ priv fn replay(frames: Vec<RealFrame>, fingers: u64, vertical: bool) -> SwitchKe
     keys
 }
 
+// The same with the two-row picker open on this many windows.
+priv fn replay_rows(frames: Vec<RealFrame>, total: u64) -> Vec<SwitchCommand> {
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    for f in frames {
+        swipe_frame(mut keys, f.touches, false, 10.0 + f.time)
+        if keys.swipe.open { keys.swipe.grid_total = total; keys.swipe.grid_current = true }
+    }
+    std.mem.take(mut keys.commands)
+}
+
 // How many recordings switch windows, and never the wrong way.
 priv fn real_switches(names: Vec<(str, bool, i64)>, fingers: u64) -> u64 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let switched: u64 = 0
@@ -103,27 +113,27 @@ priv fn vary(frames: Vec<RealFrame>, cos: f64, sin: f64, size: f64, pace: f64) -
 }
 
 @timeout(ms: 60000)
-test "real hands: swipes still work when tilted, stretched or sped up" {
+test "real hands: swipes still move one window when tilted, stretched, slowed or sped up" {
     provide { std.sys.Host } {
         // Degrees with their cosine and sine.
         let turns: Vec<(i64, f64, f64)> = [(-25, 0.906308, -0.422618), (-15, 0.965926, -0.258819), (-5, 0.996195, -0.087156), (0, 1.000000, 0.000000), (5, 0.996195, 0.087156), (15, 0.965926, 0.258819), (25, 0.906308, 0.422618)]
-        let swipes: Vec<(Vec<Vec<RealFrame>>, bool, i64, u64)> = []
-        for (name, vertical, sign) in three_swipes() { swipes.push((real_touches(name)?, vertical, sign, 3)) }
-        for (name, vertical, sign) in four_swipes() { swipes.push((real_touches(name)?, vertical, sign, 4)) }
+        let swipes: Vec<(Vec<Vec<RealFrame>>, bool, i64, u64, bool)> = []
+        for (name, vertical, sign) in three_swipes() { swipes.push((real_touches(name)?, vertical, sign, 3, name.starts_with("three-slow"))) }
+        for (name, vertical, sign) in four_swipes() { swipes.push((real_touches(name)?, vertical, sign, 4, false)) }
         for (turn, cos, sin) in turns {
             let tried: Vec<u64> = [0, 0]
             let worked: Vec<u64> = [0, 0]
-            for size in [0.8f64, 1.0, 1.25] { for pace in [0.7f64, 1.0, 1.4] {
-                for (takes, vertical, sign, fingers) in swipes { for take in takes {
+            for size in [0.8f64, 1.0, 1.25] { for pace in [0.5f64, 1.0, 2.0] {
+                for (takes, vertical, sign, fingers, slow) in swipes { for take in takes {
                     let frames = vary(take, cos, sin, size, pace)
                     if frames.is_empty() { continue }
                     let axis: u64 = if vertical { 1 } else { 0 }
                     tried[axis] += 1
                     let commands = replay(frames, fingers, vertical).commands
-                    for command in commands {
-                        if command is .Swipe(steps) { assert steps * sign >= 0 }
-                    }
-                    if commands.contains(.Accept) { worked[axis] += 1 }
+                    // Slow slides go further.
+                    if slow { assert commands.contains(.Swipe(2 * sign)) && commands.contains(.Accept) }
+                    else if commands != [.Swipe(sign), .Accept] { assert commands.is_empty(); continue }
+                    worked[axis] += 1
                     // A swipe up or down is never a sideways one, until it tilts far.
                     if vertical && turn.abs() <= 15 { assert replay(frames, fingers, false).commands.is_empty() }
                 } }
@@ -180,9 +190,60 @@ test "real hands: reversing the vertical direction makes down the next window" {
     }
 }
 
-test "real hands: a four-finger flick moves one window" {
+// The slowest of these flicks went on for 0.3 s after the picker opened.
+test "real hands: a flick moves one window and a slow slide browses" {
     provide { std.sys.Host } {
-        for frames in real_touches("four-flick-left")? { assert replay(frames, 4, false).commands == [.Swipe(-1), .Accept] }
+        for fingers in [3u64, 4] {
+            for (name, vertical, sign) in (if fingers == 3 { three_swipes() } else { four_swipes() }) {
+                for frames in real_touches(name)? {
+                    let commands = replay(frames, fingers, vertical).commands
+                    if name.starts_with("three-slow") { assert commands.contains(.Swipe(3 * sign)) }
+                    else { assert commands == [.Swipe(sign), .Accept] }
+                }
+            }
+        }
+    }
+}
+
+// They came back 41 to 45 mm and stopped 10 mm short of where they began. After a
+// finger slipped off the edge, hands came back 15 mm just to be comfortable again.
+test "real hands: going back selects the original window, slipping off the edge doesn't" {
+    provide { std.sys.Host } {
+        // Zero is the single row. Two rows of five windows leave one column each way.
+        for total in [0u64, 5, 10] {
+            for frames in real_touches("three-return")? { assert replay_rows(frames, total) == [.Swipe(1), .Swipe(0), .Cancel] }
+            for frames in real_touches("three-edge")? { assert replay_rows(frames, total) == [.Swipe(1), .Accept] }
+        }
+    }
+}
+
+// Hands drop up to 14 mm in these flicks and more in others, so distance can't tell
+// a flick from a turn. Direction can.
+test "real hands: a flick stays in its row and a turn down reaches the lower one" {
+    provide { std.sys.Host } {
+        let turns: Vec<(f64, f64)> = [(0.906308, -0.422618), (0.965926, -0.258819), (1.0, 0.0), (0.965926, 0.258819), (0.906308, 0.422618)]
+        let flicks: u64 = 0
+        let lower: u64 = 0
+        for (cos, sin) in turns { for total in [5u64, 10] {
+            for (name, vertical, sign) in three_swipes() {
+                if vertical || name.starts_with("three-slow") { continue }
+                for take in real_touches(name)? {
+                    let frames = vary(take, cos, sin, 0.9, 1.0)
+                    if frames.is_empty() { continue }
+                    flicks += 1
+                    assert replay_rows(frames, total) == [.Swipe(sign), .Accept]
+                }
+            }
+            for take in real_touches("three-turn-down")? {
+                let frames = vary(take, cos, sin, 0.9, 1.0)
+                if frames.is_empty() { continue }
+                lower += 1
+                // A tilted hand may also reach the next column.
+                let commands = replay_rows(frames, total)
+                assert commands[commands.len() - 2] is .Lower(_) && commands[commands.len() - 1] == .Accept
+            }
+        } }
+        assert flicks > 150 && lower > 20
     }
 }
 
@@ -249,8 +310,8 @@ test "real hands: a pinch or twist that slides rarely switches windows" {
             } } }
         }
         let _ = dbg("$switched of $tried sliding pinches and twists switched windows")
-        // It was 65 before finger spacing counted. Lower it with every improvement.
-        assert tried > 250 && switched <= 9
+        // It was 65 before the hand's shape counted. Lower it with every improvement.
+        assert tried > 250 && switched <= 3
     }
 }
 

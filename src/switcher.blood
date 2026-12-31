@@ -554,7 +554,6 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
         if layout.count > layout.columns && state.keyboard is .Some(tap) {
             std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys =>
                 if keys.swipe.open {
-                    keys.swipe.second_step = std.f64.min(keys.swipe.second_step, 0.11)
                     keys.swipe.grid_total = session.choices.len()
                     keys.swipe.grid_current = session.choices[0].rank == 0
                 }
