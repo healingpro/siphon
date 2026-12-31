@@ -78,15 +78,11 @@ For cross-app coverage, switch between two disposable apps, then repeat with a w
 
 ### Dock clicks
 
-This check runs separately from `make test-live`. Use an unlocked Mac with a disposable, non-excluded app running in the background. Give it two visible, minimizable windows on the current desktop and a Dock icon on the main display. Stop other Dock click utilities, then replace the bundle ID below with the fixture’s ID.
+Run `make test-click` separately from `make test-live`. It also runs in the graphical GUI jobs and the full harness. The harness creates disposable apps with unique bundle IDs and records the OS, Dock settings and commit. Keep the desktop idle.
 
-```sh
-SIPHON_CLICK_FIXTURE=com.example.fixture BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k 'live Dock click'
-```
+The click test verifies the icon URL, foreground PID, hide and reactivation, indicator placement and mouse pass-through. It checks both original window IDs in a complete minimized scan, turns off interception and verifies a standard click activates the fixture.
 
-The test checks the icon URL before each click, then verifies activation, hiding and reactivation using the foreground PID and hidden state. It then checks the active indicator’s position and mouse pass-through, minimizes both windows, and verifies their original IDs and minimized state in a complete scan. Switching back to the default removes the tap when Quick quit is off.
-
-Test **Quick quit** separately with a disposable app. Check that Command-right-click sends a normal quit request and respects a cancelled save prompt. Use a fresh disposable process with no unsaved work to check Command-Option-right-click. Verify the original PID exits. Never test force quit on a working app.
+Quick quit uses two new fixtures. Command-right-click opens an edited document’s save sheet. The fixture clicks Cancel and reports the sheet response, and the observer checks the original process and both windows survived. Command-Option-right-click targets a fresh process with no edits that refuses normal quit. The harness requires its abnormal exit. Never test force quit on a working app.
 
 ### Dock visibility and exclusions
 

@@ -22,6 +22,9 @@ test "live Dock click activates, hides and minimizes" {
         defer Mac.release(delegate)
         let token = key(delegate)
         let original = cg_mouse()
+        let quick = save_default(ns("quickQuit"))
+        defer restore_default(ns("quickQuit"), quick)
+        Mac.save_integer(defaults(), 0, ns("quickQuit"))
         let indicator = Mac.get(defaults(), ns("activeIndicator"))
         let saved = Mac.get(defaults(), ns("dockClick"))
         defer {
@@ -103,6 +106,18 @@ test "live Dock click activates, hides and minimizes" {
             update_indicator(mut state)
             assert state.indicator.is_none()
         }
+        let _ = Mac.activate_app(home, 0)
+        assert (wait_for_transition("standard click source", 2.0) { front_pid() == Mac.pid(home) })
+        hover_dock_icon(edge, screen, icon, center(bounds(icon)))
+        let p = cg_mouse()
+        let .Some(dock) = desktop_dock() else { assert false; return }
+        let event = Mac.mouse_event(0, 1, p, 0)
+        defer Mac.cf_release(event)
+        assert (
+            clicked_url(Mac.pid(dock), event) is .Some(hit) && Mac.bundle_url(target) is .Some(url) && Mac.equal(hit, url))
+        click_button(p, 0)
+        assert (wait_for_transition("standard click activated fixture", 2.0) { front_pid() == pid })
+        live_passed("Dock click modes")
     } }
 }
 
@@ -121,4 +136,71 @@ test "active indicator follows all three Dock edges and disappears offscreen" {
     assert indicator_frame(rect(0.0, 200.0, 50.0, 50.0), screen) == rect(2.0, 212.0, 4.0, 26.0)
     assert indicator_frame(rect(950.0, 200.0, 50.0, 50.0), screen) == rect(994.0, 212.0, 4.0, 26.0)
     assert indicator_frame(rect(300.0, -40.0, 50.0, 50.0), screen) == EMPTY
+}
+
+test "live Dock quit respects Cancel and forces only the fresh fixture" {
+    provide { std.sys.Host, std.Unsafe } { provide { Mac, Private, Pointer, LiveAx, objc.BlockSys, KeyFixture } {
+        let .Some(normal) = std.sys.Env.var("SIPHON_QUIT_NORMAL") else { std.test.skip("make test-click"); return }
+        let .Some(force) = std.sys.Env.var("SIPHON_QUIT_FORCE") else { assert false; return }
+        let .Some(cancelled) = std.sys.Env.var("SIPHON_QUIT_CANCELLED") else { assert false; return }
+        let .Some(expected) = std.sys.Env.var("SIPHON_QUIT_PID") else { assert false; return }
+        assert normal != force && !(std.sys.Fs.exists(cancelled) ?? true)
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        let _ = Mac.policy(app(), 1)
+        assert Mac.trusted() && Mac.can_post()
+        let .Some(home) = Mac.frontmost(workspace()) else { assert false; return }
+        let .Some(dock) = desktop_dock() else { assert false; return }
+        let original = cg_mouse()
+        let quick = save_default(ns("quickQuit"))
+        let delegate = new_delegate()
+        defer Mac.release(delegate)
+        let token = key(delegate)
+        defer {
+            std.hot.with_box_mut<App, ()>(token) { state => stop_clicks(mut state) }
+            restore_default(ns("quickQuit"), quick)
+            let _ = Mac.activate_app(home, 0)
+            move_pointer(original, 0.05)
+        }
+        Mac.save_integer(defaults(), 1, ns("quickQuit"))
+        std.hot.with_box_mut<App, ()>(token) { state =>
+            state.trusted = true
+            refresh_clicks(mut state)
+            assert state.clicks.is_some()
+        }
+        for bundle in [normal, force.clone()] {
+            assert bundle.starts_with("local.siphon.fixture.")
+            let apps = Mac.apps(Mac.class_named(c"NSRunningApplication"), ns(bundle))
+            assert Mac.count(apps) == 1
+            let target = Mac.at(apps, 0)
+            let pid = Mac.pid(target)
+            let forced = bundle == force
+            assert !forced || "$pid" == expected
+            let .Some(icon) = dock_icon(target) else { assert false; return }
+            let screen = flip(Mac.frame(Mac.at(screens(), 0)), screen_top())
+            let edge = edge_for(flip(bounds(icon), screen_top()), screen)
+            if dock_flag("autohide") { reveal_dock_icon(edge, screen, icon) }
+            hover_dock_icon(edge, screen, icon, center(bounds(icon)))
+            let point = cg_mouse()
+            std.sys.Stdio.eprintln("Quick quit target=$pid force=$forced")
+            for kind in 3..5 {
+                let event = Mac.mouse_event(0, kind.to_u32(), point, 1)
+                defer Mac.cf_release(event)
+                KeyFixture.flags(event, if forced { 0x180000 } else { 0x100000 })
+                assert quit_target(Mac.pid(dock), event) is .Some(hit) && Mac.pid(hit) == pid
+                Mac.post(Mac.pid(dock), event)
+            }
+            if forced {
+                assert (wait_for_transition("force quit pid=$pid", 5.0) { Mac.terminated(target) })
+            } else {
+                let until = now() + 5.0
+                while !(std.sys.Fs.exists(cancelled) ?? false) {
+                    assert !Mac.terminated(target) && now() < until
+                    pump_events(0.05)
+                }
+                assert !Mac.terminated(target) && all_windows(target, true, false).len() == 2
+            }
+        }
+        live_passed("Dock Quick quit")
+    } }
 }

@@ -90,8 +90,8 @@ test-switcher:
 test-touch:
 	SIPHON_TOUCH=first $(GUI_TEST) -k 'live simulated trackpad'
 
-.PHONY: test-preflight test-matrix test-full test-record test-restore
-test-preflight test-matrix test-full test-record test-restore:
+.PHONY: test-click test-preflight test-matrix test-full test-record test-restore
+test-click test-preflight test-matrix test-full test-record test-restore:
 	python3 -B tests/harness/run.py $(@:test-%=%)
 
 .PHONY: ci-preflight ci-graphical ci-report ci-diagnose

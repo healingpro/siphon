@@ -77,7 +77,7 @@ jobs:
       - name: Test AppKit windows, panels, capture and settings
         if: matrix.check == 'gui'
         run: |
-          make test-gui test-switcher test-touch 2>&1 | tee test.log
+          make test-gui test-switcher test-touch test-click 2>&1 | tee test.log
           python3 tests/contract.py test.log gui switcher touch
 
       - name: Test Spaces and frozen-app recovery

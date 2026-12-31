@@ -57,12 +57,18 @@ class Harness(unittest.TestCase):
     def test_click_fixtures_retired_before_dock_restart(self):
         active = set()
 
-        def fixture(stack, work, index):
+        def fixture(stack, work, index, *options):
             active.add(index)
             stack.callback(active.remove, index)
-            return str(index), Mock(pid=index)
+            return str(index), Mock(pid=index, **{"poll.return_value": None, "wait.return_value": -9})
 
         def observe(command, log, fixtures, recorder):
+            if log.stem == "quit":
+                self.assertEqual(active, {5, 6})
+                self.assertEqual([p.pid for p in fixtures], [5])
+                self.assertIn("SIPHON_QUIT_PID=6", command)
+                (work / "cancelled").touch()
+                return
             self.assertEqual(active, {1, 2})
             if log.stem == "click":
                 self.assertIn("SIPHON_CLICK_FIXTURE=2", command)
@@ -78,6 +84,15 @@ class Harness(unittest.TestCase):
                                                native=lambda *args: b"1", MARKERS={}))
             run.suite("full", work, lambda message: None, {}, stack, work)
         self.assertFalse(active)
+
+    def test_warp_returns_integral_coordinates(self):
+        run.checkpoint({"pointer": ["801.109375", "808.46875"]})
+        with patch.object(run, "native", return_value=b"802.0 808.0"):
+            with self.assertRaisesRegex(RuntimeError, "Pointer"):
+                run.restore()
+        with patch.object(run, "native", return_value=b"801.0 808.0"):
+            run.restore()
+        self.assertFalse(run.SNAPSHOT.exists())
 
     def test_matrix(self):
         run.settings({})

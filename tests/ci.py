@@ -83,7 +83,7 @@ def coverage(check, lines):
                 label = f"== auto-hide {hide}, magnification {zoom}".lower()
                 expected[label] = names(["dock"])
     else:
-        expected[check] = names(["gui", "switcher", "touch"] if check == "gui" else ["spaces", "actions"])
+        expected[check] = names(["gui", "switcher", "touch", "click", "quit"] if check == "gui" else ["spaces", "actions"])
 
     errors = []
     scope = check
