@@ -1,0 +1,152 @@
+namespace siphon
+
+// Keep the cards stationary until the selection crosses a visible edge.
+@derive(Copy)
+priv struct StripLayout { frame: Rect, count: u64, pitch: f64 }
+
+priv fn strip_layout(area: Rect, placement: i64, total: u64) -> StripLayout {
+    let available = std.f64.max(1.0, area.w - 48.0)
+    let capacity = std.num.clamp((available / 190.0).floor().to_u64(), 1, 5)
+    let count = std.num.min(capacity, total)
+    let pitch = std.f64.min(232.0, available / count.to_f64())
+    let width = pitch * count.to_f64() + 16.0
+    let frame = switch_frame(area, placement, 216.0)
+    frame.w = width
+    frame.x = area.x + (area.w - width) / 2.0
+    StripLayout { frame, count, pitch }
+}
+
+// Keep the signed displacement across wraparound. A move from window
+// zero to the last window is one slot left, even with only two windows.
+priv fn strip_slot(previous: Option<u64>, count: u64, delta: i64) -> u64 {
+    let origin = previous ?? (if count == 2 && delta < 0 { 1 } else { (count - 1) / 2 })
+    std.num.clamp(origin.to_i64() + delta, 0, count.to_i64() - 1).to_u64()
+}
+
+@derive(Copy)
+priv struct SwipeCard {
+    view: Obj, preview: Obj, icon: Obj, title: Obj, app_name: Obj
+    index: Option<u64> = .None
+}
+
+priv struct SwipeStrip {
+    cards: Vec<SwipeCard>, help: Obj, counter: Obj, snapshots: Obj
+    slot: Option<u64> = .None, displacement: i64 = 0, cancel: bool = false
+    allowed: bool, requested: Set<u64> = Set.new()
+}
+
+priv fn new_strip(panel: Obj, layout: StripLayout) -> SwipeStrip needs { Mac } {
+    let root = view(c"NSView", rect(0.0, 0.0, layout.frame.w, layout.frame.h))
+    let body = panel_body(root, .Frosted, false)
+    let colors = Mac.class_named(c"NSColor")
+    let cards: Vec<SwipeCard> = []
+    let w = layout.pitch - 8.0
+    for i in 0..layout.count {
+        let card = view(c"NSView", rect(12.0 + layout.pitch * i.to_f64(), 36.0, w, 168.0))
+        rounded(card, 12.0)
+        Mac.border_color(Mac.layer(card), Mac.cg_color(Mac.accent(colors)))
+        let preview = image_view(rect(10.0, 51.0, w - 20.0, 107.0), .None)
+        rounded(preview, 5.0)
+        let icon = image_view(rect(11.0, 10.0, 30.0, 30.0), .None)
+        let title = label(ns(""), rect(48.0, 24.0, w - 58.0, 18.0), 13.0)
+        let app_name = label(ns(""), rect(48.0, 8.0, w - 58.0, 16.0), 11.0)
+        Mac.color(app_name, Mac.secondary(colors))
+        for child in [preview, icon, title, app_name] { Mac.add(card, child) }
+        Mac.add(body, card)
+        cards.push(SwipeCard { view: card, preview, icon, title, app_name })
+    }
+    let help = label(ns(""), rect(20.0, 10.0, layout.frame.w - 100.0, 17.0), 12.0)
+    let counter = label(ns(""), rect(layout.frame.w - 83.0, 10.0, 64.0, 17.0), 12.0)
+    Mac.alignment(counter, 2)
+    Mac.color(counter, Mac.secondary(colors))
+    Mac.add(body, help)
+    Mac.add(body, counter)
+    Mac.content(panel, root)
+    let snapshots = create(c"NSCache")
+    Mac.limit(snapshots, 16)
+    SwipeStrip { cards, help, counter, snapshots, allowed: Mac.recording() }
+}
+
+// Capture only visible windows, off the event tap and main thread. Every
+// begin_switch dismisses the previous generation. Never keep a view across
+// the asynchronous boundary or put a late image into a recycled card.
+priv fn request_snapshot(token: u64, worker: Obj, generation: u64, index: u64, id: u32)
+    needs { Mac, Private, objc.BlockSys } {
+    let task = Mac.task() {
+        let original = grab_image(id, false)
+        if original == 0 { return }
+        let raw = distant_thumbnail(DEFAULT_SIZE, original, 2)
+        Mac.cf_release(original)
+        if raw == 0 { return }
+        let done = Mac.task() {
+            defer Mac.cf_release(raw)
+            let _ = std.hot.try_with_box_mut<App, ()>(token) { state =>
+                if state.generation != generation { return }
+                let .Some(session) = state.switcher else { return }
+                let .Some(strip) = session.strip else { return }
+                if index >= session.choices.len() || session.choices[index].window.id != id { return }
+                let image = frame_image(raw)
+                defer Mac.release(image)
+                Mac.save(strip.snapshots, image, number(index))
+                for card in strip.cards {
+                    if card.index == .Some(index) { Mac.image(card.preview, image) }
+                }
+            }
+        }
+        Mac.enqueue(Mac.main_queue(Mac.class_named(c"NSOperationQueue")), done)
+        objc.release(move done)
+    }
+    Mac.enqueue(worker, task)
+    objc.release(move task)
+}
+
+priv fn update_strip(mut state: App) needs { Mac, Private, objc.BlockSys } {
+    let .Some(current) = state.switcher else { return }
+    let .Some(old) = current.strip else { return }
+    if old.slot.is_some() && old.displacement == current.displacement && old.cancel == current.cancel { return }
+    let .Some(session) = std.mem.take(mut state.switcher) else { return }
+    let .Some(strip) = std.mem.take(mut session.strip) else { state.switcher = .Some(move session); return }
+    let total = session.choices.len()
+    let count = strip.cards.len()
+    let selected_slot = strip_slot(strip.slot, count, session.displacement - strip.displacement)
+    strip.slot = .Some(selected_slot)
+    strip.displacement = session.displacement
+    let first = (session.index + total - selected_slot) % total
+    // A thumbnail may have been evicted when a window comes back into view.
+    strip.requested.retain { index => (index + total - first) % total < count }
+    strip.cancel = session.cancel
+    let colors = Mac.class_named(c"NSColor")
+    let accent = Mac.accent(colors)
+    // Queue the selected preview before its neighbors.
+    for offset in 0..count {
+        let slot = (selected_slot + offset) % count
+        let index = (first + slot) % total
+        let choice = session.choices[index]
+        let selected = index == session.index && (!session.cancel || choice.rank == 0)
+        let card = strip.cards[slot]
+        let layer = Mac.layer(card.view)
+        Mac.border_width(layer, if selected { 2.5 } else { 0.0 })
+        let tint = if selected { Mac.alpha(accent, 0.19) } else { Mac.alpha(Mac.black(colors), 0.06) }
+        Mac.background(layer, Mac.cg_color(tint))
+        if card.index == .Some(index) { continue }
+        let name = Mac.name(choice.application) ?? ns("Window")
+        let title = choice.window.title
+        Mac.text(card.title, if Mac.length(title) == 0 { name } else { title })
+        Mac.text(card.app_name, if Mac.length(title) == 0 { ns("") } else { name })
+        let icon = Mac.icon(choice.application)
+        Mac.clear_image(card.icon, 0)
+        Mac.clear_image(card.preview, 0)
+        if icon is .Some(image) { Mac.image(card.icon, image); Mac.image(card.preview, image) }
+        strip.cards[slot].index = .Some(index)
+        if !strip.allowed { continue }
+        if Mac.get(strip.snapshots, number(index)) is .Some(image) { Mac.image(card.preview, image) }
+        else if strip.requested.insert(index) {
+            request_snapshot(key(state.delegate), state.worker, state.generation, index, choice.window.id)
+        }
+    }
+    Mac.text(strip.help, ns(if session.cancel { "Release to cancel" } else { "Release to switch" }))
+    Mac.text(strip.counter, ns("${session.index + 1} / $total"))
+    if !Mac.visible(session.panel) { Mac.show(session.panel) }
+    session.strip = .Some(move strip)
+    state.switcher = .Some(move session)
+}

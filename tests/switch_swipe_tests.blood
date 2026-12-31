@@ -238,6 +238,23 @@ priv fn check_picker(token: u64, original: Obj, selected: Obj, panel: i64) -> i6
         assert drive_switcher(mut state)
         let .Some(session) = state.switcher else { return 0 }
         assert session.trackpad && Mac.visible(session.panel)
+        let .Some(tap) = state.keyboard else { return 0 }
+        assert session.strip.is_some() == !tap.config.vertical
+        if session.strip is .Some(strip) {
+            let .Some(slot) = strip.slot else { return 0 }
+            assert strip.cards[slot].index == .Some(session.index)
+            let right = 0.0
+            for i in 0..strip.cards.len() {
+                let card = strip.cards[i]
+                let frame = Mac.frame(card.view)
+                assert frame.x >= right && frame.y == Mac.frame(strip.cards[0].view).y
+                right = frame.x + frame.w
+                assert card.index == .Some((session.index + session.choices.len() - slot + i) % session.choices.len())
+                let highlighted = Mac.get_border(Mac.layer(card.view)) > 0.0
+                assert highlighted == (i == slot)
+            }
+            assert right <= Mac.frame(session.panel).w
+        }
         let id = Mac.window_number(session.panel)
         assert panel == 0 || panel == id
         assert session.choices[session.index].window.id.to_i64() == Mac.window_number(selected)
@@ -396,6 +413,30 @@ test "live simulated trackpad contacts switch windows through the session tap" {
             }
         }
         assert Mac.key_window(app()) == .Some(c)
+        let permitted = std.hot.with_box<App, bool>(token) { state =>
+            state.switcher is .Some(s) && s.strip is .Some(strip) && strip.allowed
+        }
+        if permitted {
+            assert wait_for_transition("selected window snapshot", 2.0) {
+                std.hot.with_box<App, bool>(token) { state =>
+                    let .Some(s) = state.switcher else { return false }
+                    let .Some(strip) = s.strip else { return false }
+                    let .Some(image) = Mac.get(strip.snapshots, number(s.index)) else { return false }
+                    let .Some(slot) = strip.slot else { return false }
+                    let card = strip.cards[slot]
+                    card.index == .Some(s.index) && Mac.get_image(card.preview) == .Some(image)
+                        && Mac.visible(s.panel) && Mac.get_border(Mac.layer(card.view)) > 0.0
+                }
+            }
+            std.sys.Stdio.eprintln("Verified selected window snapshot in horizontal picker")
+        } else {
+            assert std.hot.with_box<App, bool>(token) { state =>
+                let .Some(s) = state.switcher else { return false }
+                let .Some(strip) = s.strip else { return false }
+                strip.requested.is_empty() && strip.cards.all({ card => Mac.get_image(card.preview) == Mac.get_image(card.icon) })
+            }
+            std.sys.Stdio.eprintln("Screen Recording unavailable, verified icon fallback")
+        }
         let target = std.hot.with_box<App, i64>(token) { state =>
             let .Some(s) = state.switcher else { return 0 }
             s.choices[s.index].window.id.to_i64()

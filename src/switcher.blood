@@ -388,6 +388,8 @@ priv struct Candidate { application: Obj, window: Window, rank: u64 }
 priv struct Switcher {
     panel: Obj, choices: Vec<Candidate>, index: u64, front: i32
     trackpad: bool = false, cancel: bool = false
+    strip: Option<SwipeStrip> = .None
+    displacement: i64 = 0
     lines: Vec<str>, matches: Vec<u64>, query: str = ""
 }
 
@@ -428,6 +430,7 @@ priv fn chosen(session: Switcher) -> Option<u64> {
 priv fn update_selection(mut session: Switcher, command: SwitchCommand) {
     if command is .Swipe(steps) {
         let current = session.choices[0].rank == 0
+        session.displacement = swipe_offset(current, steps)
         session.index = swipe_index(session.choices.len(), current, steps)
         session.cancel = steps == 0 || (current && session.index == 0)
         return
@@ -449,6 +452,7 @@ priv fn update_selection(mut session: Switcher, command: SwitchCommand) {
 
 priv fn close_switcher(mut state: App) needs { Mac } {
     let .Some(session) = std.mem.take(mut state.switcher) else { return }
+    if session.strip is .Some(strip) { Mac.release(strip.snapshots) }
     Mac.hide(session.panel, 0)
     Mac.release(session.panel)
     for choice in session.choices {
@@ -488,9 +492,13 @@ priv fn switch_index(count: u64, current: Option<u64>, backwards: bool) -> u64 {
     0
 }
 
+priv fn swipe_offset(current: bool, steps: i64) -> i64 {
+    if !current && steps > 0 { steps - 1 } else { steps }
+}
+
 priv fn swipe_index(count: u64, current: bool, steps: i64) -> u64 {
     let n = count.to_i64()
-    let offset = if !current && steps > 0 { steps - 1 } else { steps }
+    let offset = swipe_offset(current, steps)
     ((offset % n + n) % n).to_u64()
 }
 
@@ -504,7 +512,11 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
     let choices = switch_choices(Mac.running(workspace()), state.recent, front)
     if choices.is_empty() { return }
     let trackpad = command is .Swipe(_)
-    let frame = switch_frame(switch_area(), integer_setting("switchPosition", 0, 0, 2), if trackpad { SWIPE_HEIGHT } else { 96.0 })
+    let area = switch_area()
+    let placement = integer_setting("switchPosition", 0, 0, 2)
+    let horizontal = trackpad && state.keyboard is .Some(tap) && !tap.config.vertical
+    let layout = strip_layout(area, placement, choices.len())
+    let frame = if horizontal { layout.frame } else { switch_frame(area, placement, if trackpad { SWIPE_HEIGHT } else { 96.0 }) }
     let panel = floating_panel(frame)
     Mac.ignore_mouse(panel, true)
     let lines: Vec<str> = []
@@ -514,7 +526,9 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
             lines.push("${string_value(name)} ${string_value(choice.window.title)}")
         }
     }
-    state.switcher = .Some(start_session(panel, move choices, front, move lines, command))
+    let session = start_session(panel, move choices, front, move lines, command)
+    if horizontal { session.strip = .Some(new_strip(panel, layout)) }
+    state.switcher = .Some(move session)
 }
 
 // The key that goes back when Shift is held, with its name for the hint.
@@ -529,7 +543,7 @@ priv fn switch_help(session: Switcher, config: SwitchConfig) -> str {
 
 priv fn display_switch(session: Switcher, config: SwitchConfig) needs { Mac } {
     if session.trackpad {
-        display_swipe(session)
+        if session.strip.is_none() { display_swipe(session) }
         return
     }
     let root = view(c"NSView", rect(0.0, 0.0, 420.0, 96.0))
@@ -582,8 +596,10 @@ priv fn accept_switch(mut state: App) needs { Mac, Private, Ax, SwitchHost } {
 
 priv fn drive_switcher(mut state: App) -> bool needs { Mac, Private, Ax, objc.BlockSys } {
     provide { LiveSwitchHost } {
-        run_commands(mut state, { mut s, command => begin_switch(mut s, command) },
-                     { mut s => accept_switch(mut s) })
+        let active = run_commands(mut state, { mut s, command => begin_switch(mut s, command) },
+                                  { mut s => accept_switch(mut s) })
+        if active { update_strip(mut state) }
+        active
     }
 }
 
