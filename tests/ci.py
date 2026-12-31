@@ -63,7 +63,7 @@ def preflight(number, sha, branch):
     if tree.returncode:
         sys.exit("Local merge simulation failed. Inspect the base and head before landing.")
     print("Expected tree", tree.stdout.splitlines()[0])
-    print("Check required CI and any separate graphical evidence before merging.")
+    print("Check verify and local macOS 27 evidence before merging.")
 
 
 
@@ -182,8 +182,8 @@ def read_job(job, diagnose):
 def assess(run, graphical, diagnose):
     jobs = api(f"runs/{run['id']}/jobs?per_page=100")["jobs"]
     expected = list(JOBS) if graphical else ["changes", *BUILDS, "verify"]
-    if not graphical and any(j["name"] == "build" and j["conclusion"] == "skipped" for j in jobs):
-        # GitHub can skip the matrix before expanding its OS rows.
+    if not graphical and any(j["name"] == "build" for j in jobs):
+        # Portable CI has one build. Older runs used a macOS matrix.
         if not any(j["name"] in BUILDS for j in jobs):
             expected = ["changes", "build", "verify"]
     builds = expected[1:-1]
@@ -263,12 +263,9 @@ def main(mode):
         if not match or api("runs/" + match[1])["head_sha"] != sha:
             sys.exit("Cannot confirm dispatch on the intended commit")
         return
-    regular, docs = report("ci", sha, branch, mode == "diagnose")
-    if docs:
-        print("Graphical verification exempt for documentation-only changes")
-        return
-    graphical, _ = report("graphical", sha, branch, mode == "diagnose")
-    if not (regular and graphical):
+    workflow = "graphical" if os.environ.get("GRAPHICAL") == "1" else "ci"
+    passed, _ = report(workflow, sha, branch, mode == "diagnose")
+    if not passed:
         sys.exit(1)
 
 

@@ -2,6 +2,8 @@
 
 See `AGENTS.md` for the app description, working rules and scope.
 
+**Platform policy.** macOS 27 is the primary development and testing target. macOS 15 and 26 remain available on a best-effort basis. Contributors can test those versions and submit fixes. Their results do not block merges or releases. Historical CI results below describe the listed commits.
+
 **Current state.** Phases 1 through 6 are complete. Phases 7 and 8 have all features implemented, with the manual checks below still open. Phase 9 has folder previews and navigation. Media playback is the next unchecked feature.
 
 **Verification on December 31, 2026.** All ten Graphical regression jobs passed on the first attempt for each of [#42 (c121671)](https://github.com/healingpro/siphon/actions/runs/52985303383), [#43 (6e82d6e)](https://github.com/healingpro/siphon/actions/runs/52985308893), [#45 (7510274)](https://github.com/healingpro/siphon/actions/runs/52985314495) and [#46 (7e0c8e1)](https://github.com/healingpro/siphon/actions/runs/52985319880). These runs tested the individual PR commits before they landed on main at `8328a05`. Each matrix covered GUI, Spaces and three Dock edges on macOS 15 and 26. The Stage Manager step intentionally omits minimized and hidden windows and live Dock frames.

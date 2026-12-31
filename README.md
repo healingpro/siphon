@@ -22,6 +22,8 @@ Close, minimize and restore keep the panel open and never change focus. Closing 
 
 ## Build and run
 
+macOS 27 is the primary development and testing target. macOS 15 and 26 remain available on a best-effort basis. Contributors can test those versions and submit fixes. Their results do not block merges or releases.
+
 On Apple Silicon with macOS 15 or later, install Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) (tested with 0.0.26).
 
 ```sh
@@ -87,9 +89,9 @@ Titles of windows on other Spaces need Screen Recording access. If you turn off 
 
 Run `make test` in a graphical macOS session to check Blood logic, panel placement, click routing, window grouping and sorting, live capture and stream cleanup, settings search, and icon visibility across launches. Run `make run` to rebuild and open the app. To test manually, open two windows in one app, hover over its Dock icon, and select the background window. Repeat with a minimized window and one on another Space. With Screen Recording enabled, play a video, watch its thumbnail update, then hover the thumbnail and check that the full-size preview leaves the active window alone. The Space checks in `make test` need a second desktop, which you can add in Mission Control.
 
-On pull requests and pushes to `main`, CI runs Blood checks, lint and tests on macOS 15 and 26. It builds and signs the app, checks Liquid Glass compatibility, opens Settings and tests Dock previews with Screen Recording denied. Documentation-only changes skip the macOS jobs.
+On pull requests and pushes to `main`, the required `verify` check covers Blood check, lint and portable test infrastructure on Linux. Documentation-only changes can skip these checks. Build and test the native app locally on macOS 27.
 
-The **Graphical regression** workflow runs nightly at 08:17 UTC, on tag pushes and from the Actions tab. It exercises both macOS versions with AppKit, Spaces, Stage Manager and all three Dock edges, including every combination of auto-hide and magnification. Before publishing a release, push the tag and confirm the workflow passed for that commit.
+Two optional workflows are available from the Actions tab. **macOS compatibility** builds and signs the app on macOS 15 and 26 and checks launch and permission behavior. **Graphical regression** exercises AppKit, Spaces, Stage Manager and the Dock on both versions. See [contributor instructions](CONTRIBUTING.md#build-and-test).
 
 Run `make test-switcher` for live Command-Tab previews and `make test-touch` for simulated three- and four-finger contacts. These checks post input to the active desktop. See the [graphical testing guide](tests/README.md#option-tab).
 

@@ -27,14 +27,16 @@ check-pr:
 	python3 -B tests/conventions.py
 
 .NOTPARALLEL:
-.PHONY: test-guards
-test-guards:
+.PHONY: test-guards test-portable
+test-portable:
 	python3 -B tests/conventions.py --test
-	tests/guards.sh
 	python3 -B tests/harness/test_run.py
 	python3 -B tests/test_ci.py
 	python3 -B tests/test_ci_changes.py
 	python3 -B tests/test_workflows.py
+
+test-guards: test-portable
+	tests/guards.sh
 	tests/native.sh -k 'Spaces guard:'
 
 test-unit: test-guards

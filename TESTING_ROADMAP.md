@@ -2,6 +2,8 @@
 
 **Goal.** When CI fails, identify what broke, the last state the test proved, and how to reproduce the failure locally. Exercise most decisions without moving the pointer, restarting the Dock, waiting for animations, or requiring Screen Recording.
 
+**Platform policy.** macOS 27 is the primary development and testing target. macOS 15 and 26 remain available on a best-effort basis. Contributors can test those versions and submit fixes. Their results do not block merges or releases.
+
 **Status.** Proposed work. No phase is signed off. This plan covers testing of existing [product roadmap](ROADMAP.md) behavior. Follow [AGENTS.md](AGENTS.md) and the [graphical testing guide](tests/README.md). Work on one phase at a time. Check the preceding phase's evidence and outstanding graphical jobs before starting the next. Check a box only after verifying the behavior.
 
 Keep the application and deterministic scenarios in Blood. Expand Swift's role in disposable native fixtures and keep Python responsible for supervision. Leave `blood-swift` out of the initial implementation.
@@ -366,7 +368,7 @@ tests/harness/
     test_fixture.py
 ```
 
-**Done when** owned applications launch on both supported macOS versions without personal apps, the runner can create, modify and close identified windows, observe focus and input, change capture patterns, recover suspended fixtures during cleanup, and verify restoration after normal and interrupted execution.
+**Done when** owned applications launch on macOS 27 without personal apps, the runner can create, modify and close identified windows, observe focus and input, change capture patterns, recover suspended fixtures during cleanup, and verify restoration after normal and interrupted execution.
 
 ## Phase 7 — Migrate graphical tests one suite at a time
 
@@ -432,13 +434,13 @@ The trace should identify whether siphon issued the operation, whether macOS del
 - [ ] Keep Finder folder crossings, native document tabs, actual file dragging, physical trackpads and applications with unusual AX behavior as explicit compatibility checks.
 - [ ] Record which apps, displays, Spaces and permissions were exercised and which remain unverified. Simulated contacts cannot certify physical delivery or simultaneous system gestures.
 
-**Done when** every migrated suite shows equivalent or better evidence on the required systems, controlled scenarios can run without unrelated apps, and remaining real-world checks are documented separately.
+**Done when** every migrated suite shows equivalent or better evidence on macOS 27, controlled scenarios can run without unrelated apps, and remaining real-world checks are documented separately.
 
 ## Phase 8 — CI, replay and regression measurement
 
 ### Regular CI
 
-Keep [regular CI](.github/workflows/ci.yml) separate from [Graphical regression](.github/workflows/graphical.yml). For applicable PRs, include the following checks.
+Keep [regular CI](.github/workflows/ci.yml) separate from [Graphical regression](.github/workflows/graphical.yml). Run portable checks in CI and the following native checks locally on macOS 27.
 
 - [ ] Blood check, lint, pure unit tests and deterministic scenarios.
 - [ ] Fixture protocol tests, runner guards and native fixture compilation.
@@ -448,12 +450,12 @@ A hover retry regression should fail a desktop-free test before a full graphical
 
 ### Graphical regression
 
-Retain nightly, manual and release-tag runs. Dispatch separate graphical verification on the intended PR commit when needed. Preserve all ten jobs.
+Keep all ten jobs available by manual dispatch for contributors. The matrix below describes optional coverage.
 
 | System | GUI | Spaces and actions | Dock bottom | Dock left | Dock right |
 |---|---|---|---|---|---|
-| macOS 15 | Required | Required | Required | Required | Required |
-| macOS 26 | Required | Required | Required | Required | Required |
+| macOS 15 | Optional | Optional | Optional | Optional | Optional |
+| macOS 26 | Optional | Optional | Optional | Optional | Optional |
 
 Two systems × three edges × two auto-hide settings × two magnification settings × two timing modes give **48 Dock configurations**. Require default and instant frames and folder crossings in each applicable case. Keep Stage Manager's documented omissions explicit and require the omitted coverage in normal jobs. Preserve GUI, switcher, simulated touch, Spaces, frozen-app and preview-action markers in the [coverage contract](tests/coverage.json).
 
@@ -491,7 +493,7 @@ Preserve existing [Make targets](Makefile). Add focused entry points incremental
 | `make test-full` | Existing | Full local regression with documented exclusions |
 | `make test-matrix` | Existing | Local Dock configuration matrix |
 | `make ci-graphical` | Existing | Dispatch graphical verification for a pushed commit |
-| `make ci-report` | Existing | Audit both workflows on the intended SHA |
+| `make ci-report` | Existing | Audit CI or use `GRAPHICAL=1` for the optional matrix |
 | `make ci-diagnose` | Existing | Investigate failures and prior attempts |
 
 ### Permanent regression replay
@@ -573,7 +575,7 @@ Measure fixture preparation, OS waits and test execution separately. Report firs
 
 For each implementation PR, run the affected check first. Run `blood check` and `blood test` after edits, then `blood lint` and `blood build` before finishing. Reuse passing results for unchanged code. Run the full `make test` once at the end in a graphical macOS session. It includes Blood test, check and lint. Run `make test-live` separately for pointer checks and the relevant switcher, touch, signed-app and matrix checks where applicable. Save settings first and verify restoration on every exit.
 
-For graphical sign-off, link the exact tested SHA and workflow runs. Audit each expected job, configuration and live marker. Report failures, retries, skips, manual checks and remaining gaps. Verify each phase before starting dependent work.
+Record the tested macOS 27 commit and local results. When reporting optional compatibility coverage, link the exact tested SHA and workflow runs. Audit each expected job, configuration and live marker. Report failures, retries, skips, manual checks and remaining gaps. Verify each phase before starting dependent work.
 
 ## Where blood-swift fits
 
