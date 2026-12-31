@@ -2636,3 +2636,28 @@ test "switcher swipe: a trailing finger can drift while the hand moves right" {
     swipe_frame(mut keys, lifts(0.54), false, 0.5)
     assert keys.commands == [.Swipe(1), .Accept]
 }
+
+test "a swipe can accept the next window without building keyboard search text" {
+    let fixture = fake_session(["One", "Two"], true, 1, .Swipe(1))
+    let session = start_session(fixture.panel, move fixture.choices, 1, [], .Swipe(1))
+    assert chosen(session) == .Some(1)
+}
+
+test "a delayed trackpad callback does not stretch a quick flick into browsing" {
+    let desk = std.hot.box_new(Desk { time: 7.0 })
+    provide { std.Unsafe } { provide { Mac, GestureInput, TouchFixture, TouchChange, FakeSwitchHost(desk) } {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        for i in 0..4 {
+            let x: Vec<f64> = [0.3, 0.35, 0.55, 0.64]
+            let ms: Vec<u64> = [7000, 7030, 7140, 7500]
+            let event = gesture_event(hand(x[i]), [], 4)
+            defer Mac.cf_release(event)
+            TouchFixture.stamp(event, ms[i] * 1000000)
+            with_desk(desk) { mut d => d.time = if i < 2 { 7.04 } else { 7.51 } }
+            switch_gesture(mut keys, event)
+            if i == 2 { assert keys.commands == [.Swipe(1)] }
+        }
+        assert keys.commands == [.Swipe(1), .Swipe(2)]
+    } }
+    std.hot.box_drop<Desk>(desk)
+}

@@ -300,7 +300,8 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                             if w.id.to_i64() == Mac.window_number(target) { remember(mut state.recent, w.element ?? me) }
                         }
                     }
-                    refresh_keyboard(mut state)
+                    // Inspect each command before driving the panel by hand.
+                    provide { LiveSwitchHost } { refresh_tap(mut state) }
                     let .Some(tap) = state.keyboard else { return 0 }
                     assert !tap.config.keyboard
                     tap.context
@@ -371,6 +372,31 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                 check_release(token, c)
                 assert Mac.active(me)
                 std.sys.Stdio.eprintln("verified contacts=$count vertical=$vertical sensitivity=$sensitivity")
+            }
+        }
+        // Run the production callback without the repeating Dock timer or
+        // a direct drive_switcher call. Keep the window selected above.
+        Mac.save_integer(defaults(), 1, ns("switchFingers"))
+        Mac.save_integer(defaults(), 10, ns("switchSensitivity"))
+        Mac.save_integer(defaults(), 0, ns("switchVertical"))
+        std.hot.with_box_mut<App, ()>(token) { state => refresh_keyboard(mut state) }
+        post_contacts(3, .Begin, false, 0.0)
+        post_contacts(3, .Move, false, 0.08)
+        assert wait_for_transition("picker without Dock tick", 2.0) {
+            std.hot.with_box<App, bool>(token) { state =>
+                state.switcher is .Some(s) && s.trackpad && Mac.visible(s.panel) && s.lines.is_empty()
+            }
+        }
+        assert Mac.key_window(app()) == .Some(c)
+        let target = std.hot.with_box<App, i64>(token) { state =>
+            let .Some(s) = state.switcher else { return 0 }
+            s.choices[s.index].window.id.to_i64()
+        }
+        assert target != 0 && target != Mac.window_number(c)
+        post_contacts(3, .End, false, 0.08)
+        assert wait_for_transition("activation without Dock tick", 2.0) {
+            std.hot.with_box<App, bool>(token) { state =>
+                state.switcher.is_none() && Mac.key_window(app()) is .Some(w) && Mac.window_number(w) == target
             }
         }
         live_passed("simulated trackpad contacts")

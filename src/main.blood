@@ -66,6 +66,9 @@ priv fn launch_settings(mut state: App, at_login: bool) needs { Mac } {
 
 priv fn dispatch(mut state: App, selector: u64, sender: u64) needs { Mac, Private, Ax, objc.BlockSys } {
     if selector == Mac.sel(c"tick:") { tick(mut state) }
+    else if selector == Mac.sel(c"driveSwipe:") {
+        if state.trusted { let _ = drive_switcher(mut state) }
+    }
     else if selector == Mac.sel(c"expireStreams:") { expire(mut state, now()) }
     else if selector == Mac.sel(c"refresh:") { refresh(mut state) }
     else if selector == Mac.sel(c"appActivated:") { follow(mut state) }
@@ -195,7 +198,7 @@ priv fn delegate_with_output(output: std.ffi.CFn<fn(Obj, u64, Obj, u64, i64) -> 
     register_grid()
     let cls = Mac.allocate(Mac.class_named(c"NSObject"), c"SiphonDelegate", 0)
     let selectors = [
-        c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"refresh:", c"expireStreams:",
+        c"applicationDidFinishLaunching:", c"applicationWillTerminate:", c"tick:", c"driveSwipe:", c"refresh:", c"expireStreams:",
         c"folderAction:", c"playerAction:", c"showSettings:", c"focus:", c"access:", c"record:", c"toggleIcon:", c"changeDelay:", c"changeDockClick:", c"toggleDockOption:", c"toggleSwitcher:", c"changeSwitcher:", c"openTrackpad:", c"openAccessibility:",
         c"changeAppearance:", c"changeCapture:", c"toggleLogin:", c"controlTextDidChange:", c"windowDidBecomeKey:", c"appActivated:",
         c"toggleMinimized:", c"toggleSpace:", c"menuNeedsUpdate:", c"toggleExcluded:"

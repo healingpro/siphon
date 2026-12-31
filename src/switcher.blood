@@ -6,6 +6,7 @@ priv enum SwitchCommand { Swipe(i64), Next, Previous, Accept, Cancel, Type(str),
 priv struct SwitchKeys {
     config: SwitchConfig = SwitchConfig {}
     swipe: SwitchSwipe = SwitchSwipe {}
+    wake: Option<Obj> = .None
     active: bool = false
     consumed: Set<i64> = Set.new()
     // Consumed keys whose release goes to the app. See the table above handle_key.
@@ -201,7 +202,7 @@ priv fn reset_keys(mut keys: SwitchKeys, config: SwitchConfig, was_off: bool) ->
     spend_fingers(mut keys)
     let unsure = if was_off { keys.consumed.clone() } else { std.mem.take(mut keys.unsure) }
     SwitchKeys {
-        config, swipe: std.mem.replace(mut keys.swipe, SwitchSwipe {}), taps: keys.taps, mask: keys.mask, retried: keys.retried
+        config, wake: keys.wake, swipe: std.mem.replace(mut keys.swipe, SwitchSwipe {}), taps: keys.taps, mask: keys.mask, retried: keys.retried
         resets: keys.resets + 1
         consumed: std.mem.take(mut keys.consumed), unsure
     }
@@ -301,7 +302,17 @@ priv fn handle_key(mut keys: SwitchKeys, kind: u32, event: u64) -> bool needs { 
 @c_fn("siphon_switch_key")
 pub fn switch_key(_proxy: u64, kind: u32, event: u64, context: u64) -> u64 {
     provide { std.Unsafe } { provide { Mac, GestureInput, LiveSwitchHost } {
-        let handled = std.hot.try_with_box_mut<SwitchKeys, bool>(context) { keys => handle_key(mut keys, kind, event) }
+        let handled = std.hot.try_with_box_mut<SwitchKeys, bool>(context) { keys =>
+            let empty = keys.commands.is_empty()
+            let swiping = keys.swipe.open
+            let consumed = handle_key(mut keys, kind, event)
+            // Wake once per batch, including a lift or Escape. Leave the
+            // window scan outside the event tap and the Dock timer unchanged.
+            if empty && !keys.commands.is_empty() && (swiping || keys.swipe.open) && keys.wake is .Some(delegate) {
+                let _ = Mac.timer(Mac.class_named(c"NSTimer"), 0.0, delegate, Mac.sel(c"driveSwipe:"), 0, false)
+            }
+            consumed
+        }
         if handled ?? false { 0 } else { event }
     } }
 }
@@ -319,6 +330,10 @@ priv fn stop_tap(mut state: App) needs { SwitchHost } {
 
 priv fn refresh_keyboard(mut state: App) needs { Mac } {
     provide { LiveSwitchHost } { refresh_tap(mut state) }
+    if state.keyboard is .Some(tap) {
+        let delegate = state.delegate
+        std.hot.with_box_mut<SwitchKeys, ()>(tap.context) { keys => keys.wake = .Some(delegate) }
+    }
 }
 
 // Make the new tap before the old one goes. If macOS won't, the old one keeps
@@ -398,7 +413,7 @@ priv fn start_session(panel: Obj, move choices: Vec<Candidate>, front: i32, move
     let current: Option<u64> = if choices[0].rank == 0 { .Some(0) } else { .None }
     let index = switch_index(choices.len(), current, command == .Previous)
     let trackpad = command is .Swipe(_)
-    let matches = search_windows(lines, "")
+    let matches = [i for i in 0..choices.len()]
     let session = Switcher { panel, choices: move choices, index, front, lines: move lines, matches, trackpad }
     if trackpad { update_selection(mut session, command) }
     session
@@ -493,9 +508,11 @@ priv fn begin_switch(mut state: App, command: SwitchCommand) needs { Mac, Privat
     let panel = floating_panel(frame)
     Mac.ignore_mouse(panel, true)
     let lines: Vec<str> = []
-    for choice in choices {
-        let name = Mac.name(choice.application) ?? ns("")
-        lines.push("${string_value(name)} ${string_value(choice.window.title)}")
+    if !trackpad {
+        for choice in choices {
+            let name = Mac.name(choice.application) ?? ns("")
+            lines.push("${string_value(name)} ${string_value(choice.window.title)}")
+        }
     }
     state.switcher = .Some(start_session(panel, move choices, front, move lines, command))
 }

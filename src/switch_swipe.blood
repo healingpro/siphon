@@ -230,6 +230,7 @@ priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, 
 // outside the foreground view. Read the digitizer children of a gesture
 // instead. Resolve the private functions at runtime as we do for Spaces.
 priv extern service GestureInput {
+    fn timestamp(event: u64) -> u64 = "CGEventGetTimestamp"
     @indirect fn copy_hid(fp: u64, event: u64) -> Option<Obj>
     @indirect fn children(fp: u64, hid: Obj) -> Option<Obj>
     @indirect fn kind(fp: u64, hid: Obj) -> u32
@@ -248,10 +249,19 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
     defer Mac.cf_release(hid.raw)
     // Digitizer type 11, field numbers start at type << 16. Skip displays.
     if GestureInput.kind(kind, hid) != 11 || GestureInput.integer(integer, hid, 0xb0019) != 0 { return }
+    // Quartz records nanoseconds since startup. Window enumeration can
+    // delay delivery of a whole batch, but must not change its duration.
+    let received = SwitchHost.time()
+    let sampled = GestureInput.timestamp(event).to_f64() / 1000000000.0
+    let time = if sampled <= 0.0 || sampled > received { received } else { std.f64.max(sampled, keys.swipe.time) }
+    if received - time >= 5.0 {
+        expire_swipe(mut keys, received)
+        return
+    }
     let cancelled = GestureInput.integer(integer, hid, 0xb0007) & 128 != 0
     let .Some(touches) = GestureInput.children(children, hid) else {
         // Nobody knows whether a trackpad sends these during a normal swipe, so only a cancel counts.
-        if cancelled { swipe_frame(mut keys, [], true, SwitchHost.time()) }
+        if cancelled { swipe_frame(mut keys, [], true, time) }
         return
     }
     let fingers: Vec<Touch> = []
@@ -268,7 +278,7 @@ priv fn switch_gesture(mut keys: SwitchKeys, event: u64) needs { Mac, GestureInp
             mask: GestureInput.integer(integer, touch, 0xb0007), touching: GestureInput.integer(integer, touch, 0xb0009) != 0
         })
     }
-    swipe_frame(mut keys, fingers, cancelled, SwitchHost.time())
+    swipe_frame(mut keys, fingers, cancelled, time)
 }
 
 // Recover from a lost lift without committing a stale selection. Fingers that
