@@ -201,24 +201,37 @@ priv fn show_preview_live(mut state: App, target: Target, p: Point, live: bool,
                           probe: Point -> Option<DockHit>) needs { Mac, Private, Ax, objc.BlockSys } {
     end_jump(mut state, .Replaced)
     clear_pending(mut state)
-    let until = now() + 2.5
-    let scan = Scan { first_response_timeout: 0.08 }
-    let listed = scan_windows(mut scan, target.application, state.recent, show_minimized(), current_space_only(), 0.2)
+    let first = first_scan(state, target.application) { now() }
     let .Apply(_, active_target) = check_live_after_read(mut state, p, live, target, probe) else {
-        release_scan(move scan)
+        release_scan(move first.scan)
         return
     }
-    let pause = now() + 0.2
-    open_preview(mut state, active_target, listed.windows)
-    if !listed.complete && pause < until {
+    let time = now()
+    open_preview(mut state, active_target, first.listed.windows)
+    keep_scan(mut state, move first, active_target, time)
+}
+
+priv struct FirstScan { scan: Scan, listed: WindowList, until: f64 }
+
+// Production passes now(). Tests pass a clock they control.
+priv fn first_scan(state: App, application: Obj, clock: () -> f64) -> FirstScan needs { Mac, Private, Ax } {
+    let until = clock() + 2.5
+    let scan = Scan { first_response_timeout: 0.08 }
+    let listed = scan_windows(mut scan, application, state.recent, show_minimized(), current_space_only(), 0.2)
+    FirstScan { scan: move scan, listed: move listed, until }
+}
+
+priv fn keep_scan(mut state: App, move first: FirstScan, target: Target, time: f64) needs { Mac } {
+    let pause = time + 0.2
+    if !first.listed.complete && pause < first.until {
         state.pending = .Some(Pending {
-            scan: move scan
-            application: Mac.retain(active_target.application)
-            icon: active_target.icon
-            screen: Mac.retain(active_target.screen)
-            pause, until
+            scan: move first.scan
+            application: Mac.retain(target.application)
+            icon: target.icon
+            screen: Mac.retain(target.screen)
+            pause, until: first.until
         })
-    } else { release_scan(move scan) }
+    } else { release_scan(move first.scan) }
 }
 
 @derive(Copy)
@@ -257,8 +270,8 @@ priv fn check_live_after_read(mut state: App, p: Point, live: bool, fallback: Ta
 
 priv struct RetryResult { listed: WindowList, target: Target, expired: bool, repeat: bool }
 
-priv fn retry_scan(mut state: App) -> Option<RetryResult> needs { Mac, Private, Ax } {
-    let time = now()
+priv fn retry_scan(mut state: App, clock: () -> f64) -> Option<RetryResult> needs { Mac, Private, Ax } {
+    let time = clock()
     if state.pending is .Some(pending) {
         if Mac.terminated(pending.application) || time >= pending.until {
             clear_pending(mut state)
@@ -269,7 +282,7 @@ priv fn retry_scan(mut state: App) -> Option<RetryResult> needs { Mac, Private, 
     let .Some(pending) = std.mem.take(mut state.pending) else { return .None }
     let listed = scan_windows(mut pending.scan, pending.application, state.recent, show_minimized(), current_space_only(), 0.2)
     let fallback = Target { application: pending.application, icon: pending.icon, screen: pending.screen }
-    pending.pause = now() + (if listed.complete { 0.05 } else { 0.2 })
+    pending.pause = clock() + (if listed.complete { 0.05 } else { 0.2 })
     let expired = pending.pause >= pending.until
     let repeat = pending.repeat
     state.pending = .Some(move pending)
@@ -285,7 +298,7 @@ priv fn restart_scan(mut state: App) needs { Mac } {
 
 priv fn continue_preview(mut state: App, p: Point, live: bool,
                          probe: Point -> Option<DockHit>) needs { Mac, Private, Ax, objc.BlockSys } {
-    let .Some(retry) = retry_scan(mut state) else { return }
+    let .Some(retry) = (retry_scan(mut state) { now() }) else { return }
     let visible = if state.preview is .Some(pv) { pv.tiles.len() } else { 0 }
     if (retry.listed.complete || retry.listed.windows.len() > visible)
         && check_live_after_read(mut state, p, live, retry.target, probe) is .Apply(current_p, target) {
