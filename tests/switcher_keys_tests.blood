@@ -1001,8 +1001,9 @@ test "switcher swipe: only fingers that lifted since a cancel swipe again" {
             ("1 2 3 4r | 1 2 3 4r @40 | 1 2 3l 4r @40", 1, 1)
             ("4r 1 2 | 4r 1 2 @40 | 4r 1l 2 @40", 0, 0)
             ("1 4r 2 | 1 4r 2 @40 | 1l 4r 2 @40", 0, 0)
-            // Coming to rest isn't a lift.
-            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l", 1, 0)
+            // Resting holds the choice. Escape still cancels and a later lift accepts.
+            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | escape | 1 2 3 @52 | 1l 2l 3l", 1, 0)
+            ("1 2 3 | 1 2 3 @40 | 1r 2 3 @40 | 1 2 3 @40 | 1 2 3 @52 | 1l 2l 3l", 1, 1)
             ("1 2 3 | 1 2 3 @40 | 1r 2l 3 @40", 1, 1)
             // A lift only counts without a cancel on any finger or the frame.
             ("1 2 3 | 1 2 3 @40 | 1x 2l 3l @40", 1, 0)
@@ -1985,6 +1986,9 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
     }
     if touching.len() < model.config.fingers {
         if swiping {
+            if touching.len() == 2 && same && !lifted && swipe.all({ id => model.prints.any({ p => p.id == id }) }) {
+                return false
+            }
             model.expected.push(if lifted && same && model.steps != 0 { .Accept } else { .Cancel })
             model.showing = .Nothing
             model_spend(mut model)
@@ -2004,12 +2008,13 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
     let distance = (x - model.from).abs() * 10
     if distance != 0 && !swiping { model.flick_time = time; model.reach = 0 }
     if time == model.flick_time { model.reach = std.num.max(model.reach, distance) }
-    let boundary: i64 = std.num.max(150, model.reach + 75)
+    let boundary: i64 = std.num.max(90, model.reach + 50)
     let sign: i64 = if x < model.from { -1 } else { 1 }
     let prior = sign * model.steps
     let steps: i64 = if distance == 0 { 0 } else { sign }
     if distance >= boundary - (if prior >= 2 { 12 } else { 0 }) { steps = 2 * sign }
     if distance >= boundary + 50 - (if prior >= 3 { 12 } else { 0 }) { steps = 3 * sign }
+    if distance >= boundary + 100 - (if prior >= 4 { 12 } else { 0 }) { steps = 4 * sign }
     if steps != model.steps {
         model.steps = steps
         model.showing = .Swiping
