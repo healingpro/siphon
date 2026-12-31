@@ -1,6 +1,6 @@
 ---
 name: trackpad-gestures
-description: How to build, tune and test trackpad gestures in siphon in Blood, taking ideas from mrkai77/Subsurface. Use for anything involving fingers on a trackpad - three- or four-finger swipes, two-finger thumbnail swipes, pinch, rotate, palm or resting-finger handling, haptics, swipe sensitivity or thresholds, gestures that misfire, cancel, jump or fight with Spaces and Mission Control - and before editing switch_swipe.blood, gesture_conflicts.blood, track_swipe in actions.blood or their tests. Also use when someone mentions Subsurface, MultitouchSupport, MTDevice, MTContact or digitizer events, even if they only ask to "make the swipe feel better".
+description: Build, tune and test siphon's trackpad gestures in Blood. Use for swipes, pinches, haptics, sensitivity, or gestures that misfire or conflict with macOS, and before editing switch_swipe.blood, gesture_conflicts.blood or track_swipe. Also use for Subsurface, MultitouchSupport or digitizer events.
 ---
 
 # Trackpad gestures
