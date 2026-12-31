@@ -145,57 +145,291 @@ test "switcher keys: a press after a missed release starts over" {
     } }
 }
 
+// macOS stops sending events to a tap that it disabled, then says so.
+priv fn disable_tap(context: u64) needs { SwitchKeyEvent, Mac } {
+    let event = SwitchKeyEvent.make(0, 0, true)
+    assert event != 0
+    defer Mac.cf_release(event)
+    assert SwitchKeyEvent.deliver(Mac.switch_handler().raw(), 0, 0xfffffffe, event, context) == event
+}
+
+// Move to a new context the way a settings change does.
+priv fn rebuild_context(context: u64, config: SwitchConfig) -> u64 {
+    let keys = std.hot.with_box_mut<SwitchKeys, SwitchKeys>(context) { keys => reset_keys(mut keys, config) }
+    std.hot.box_drop<SwitchKeys>(context)
+    std.hot.box_new(move keys)
+}
+
+test "switcher keys: a disabled tap or new settings keep a swallowed key from the app" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        for fault in 0..3 {
+            let context = std.hot.box_new(SwitchKeys {})
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert !send_key(context, 10, 122, 0, false)
+            let _ = sent_commands(context)
+            if fault == 0 {
+                disable_tap(context)
+                assert sent_commands(context) == [.Cancel]
+            } else {
+                // New navigation keys, or a tap that stays only for swipes.
+                context = rebuild_context(context, SwitchConfig { navigation: 1, keyboard: fault == 1, fingers: 3 })
+            }
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert !send_key(context, 10, 122, 0x80000, true)
+            assert !send_key(context, 11, 122, 0x80000, false)
+            assert !send_key(context, 12, 58, 0, false)
+            // The switcher closed and the held key didn't open it again.
+            assert sent_commands(context).is_empty()
+            // The next press belongs to the app.
+            assert !send_key(context, 10, 48, 0, false)
+            assert !send_key(context, 11, 48, 0, false)
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a key the app holds still cancels the switcher" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        // Return, a letter, Delete, an arrow and Escape.
+        let codes: Vec<i64> = [36, 0, 51, 124, 53]
+        for code in codes {
+            let context = std.hot.box_new(SwitchKeys {})
+            assert !send_key(context, 10, code, 0, false)
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert !send_key(context, 10, code, 0x80000, true)
+            assert !send_key(context, 11, code, 0x80000, false)
+            assert !send_key(context, 12, 58, 0, false)
+            assert sent_commands(context) == [.Next, .Cancel]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+test "switcher keys: a held shortcut stays canceled until a new press" {
+    provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
+        // Escape, a click, another modifier, or Option released and pressed again.
+        for cancel in 0..4 {
+            let context = std.hot.box_new(SwitchKeys {})
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 10, 48, 0x80000, true)
+            if cancel == 0 { assert send_key(context, 10, 53, 0x80000, false) }
+            else if cancel == 1 { assert !send_key(context, 1, 0, 0x80000, false) }
+            else {
+                assert !send_key(context, 12, 58, if cancel == 2 { 0xc0000 } else { 0 }, false)
+                assert !send_key(context, 12, 58, 0x80000, false)
+            }
+            let closed: SwitchCommand = if cancel == 3 { .Accept } else { .Cancel }
+            assert send_key(context, 10, 48, 0x80000, true)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert sent_commands(context) == [.Next, .Next, move closed]
+            assert send_key(context, 10, 48, 0x80000, false)
+            assert send_key(context, 11, 48, 0x80000, false)
+            assert !send_key(context, 12, 58, 0, false)
+            assert sent_commands(context) == [.Next, .Accept]
+            std.hot.box_drop<SwitchKeys>(context)
+        }
+    } }
+}
+
+// With no window to show, the shortcut opens nothing. Delete stands in for it
+// here because the shortcut itself would scan the desktop's windows.
+test "switcher keys: a held shortcut can't open a switcher that found no windows" {
+    provide { std.Unsafe } { provide { Mac, Private, LiveAx, objc.BlockSys, SwitchKeyEvent } {
+        let config = SwitchConfig {}
+        let context = std.hot.box_new(SwitchKeys { config })
+        let none = Obj { raw: 0 }
+        let state = App {
+            delegate: none, system: none, folders: none, players: none, tv: none, worker: none, cache: none, captures: none
+            menu: Menu { status: none, access: none, record: none }, style: Appearance {}
+            keyboard: .Some(Keyboard { config, port: 0, source: 0, context })
+        }
+        assert send_key(context, 10, 48, 0x80000, false)
+        std.hot.with_box_mut<SwitchKeys, ()>(context) { keys => keys.commands = [.Delete] }
+        assert drive_switcher(mut state)
+        assert send_key(context, 10, 48, 0x80000, true)
+        assert send_key(context, 11, 48, 0x80000, false)
+        assert sent_commands(context).is_empty()
+        std.hot.box_drop<SwitchKeys>(context)
+    } }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Showing { Nothing, Picker, Swiping }
+
+// The A key types another letter on some keyboard layouts.
+priv fn typed_letter(flags: u64) -> str needs { Mac, SwitchKeyEvent } {
+    let event = SwitchKeyEvent.make(0, 0, true)
+    defer Mac.cf_release(event)
+    SwitchKeyEvent.set_flags(event, flags)
+    let .Some(keypress) = Mac.native_event(Mac.class_named(c"NSEvent"), event) else { return "" }
+    let .Some(chars) = Mac.base_chars(keypress) else { return "" }
+    string_value(chars)
+}
+
+// What the table above switch_key promises, written without its code.
+priv struct KeyModel { config: SwitchConfig, flags: u64 = 0, showing: Showing = .Nothing, expected: Vec<SwitchCommand> = [] }
+
+priv fn model_cancel(mut model: KeyModel) {
+    if model.showing != .Nothing { model.expected.push(.Cancel) }
+    model.showing = .Nothing
+}
+
+// Return whether siphon takes the key.
+priv fn model_press(mut model: KeyModel, code: i64, letter: str) -> bool {
+    if model.showing == .Swiping {
+        model_cancel(mut model)
+        if code == 53 { return true }
+    }
+    let option = model.config.activation == 0 || model.config.activation == 1
+    let wanted: u64 = if option { 0x80000 } else { 0x40000 }
+    if !model.config.keyboard || model.flags & 0x1c0000 != wanted { return false }
+    let tab = model.config.activation == 0 || model.config.activation == 2
+    let step: SwitchCommand = if model.flags & 0x20000 != 0 { .Previous } else { .Next }
+    if code == (if tab { 48 } else { 49 }) {
+        model.showing = .Picker
+        model.expected.push(move step)
+        return true
+    }
+    if model.showing != .Picker { return false }
+    let nav = model.config.navigation
+    if nav == 0 && code == 123 || nav == 1 && code == 126 { model.expected.push(.Previous) }
+    else if nav == 0 && code == 124 || nav == 1 && code == 125 { model.expected.push(.Next) }
+    else if nav == 2 && code == 48 { model.expected.push(move step) }
+    else if code == 51 { model.expected.push(.Delete) }
+    else if code == 0 { model.expected.push(.Type(letter.clone())) }
+    else if code == 49 { model.expected.push(.Type(" ")) }
+    else {
+        model_cancel(mut model)
+        return code == 53
+    }
+    true
+}
+
+priv fn model_flags(mut model: KeyModel) {
+    if model.showing != .Picker { return }
+    let wanted: u64 = if model.config.activation < 2 { 0x80000 } else { 0x40000 }
+    if model.flags & wanted == 0 {
+        model.expected.push(.Accept)
+        model.showing = .Nothing
+    } else if model.flags & 0x1c0000 != wanted { model_cancel(mut model) }
+}
+
 // The app gets the release of every press it received and nothing of a press
-// siphon swallowed.
+// siphon swallowed. The commands match the model after every event.
 test "switcher keys: every order keeps a key with whoever got its press" {
     provide { std.Unsafe } { provide { Mac, SwitchKeyEvent } {
         let codes: Vec<i64> = [48, 49, 53, 51, 0, 123, 124, 125, 126, 122]
         let masks: Vec<u64> = [0x80000, 0x40000, 0x100000, 0x20000]
+        let letter = typed_letter(0)
+        let capital = typed_letter(0x20000)
+        assert !letter.is_empty() && !capital.is_empty() && letter != " "
         let random = std.rand.seeded(20261231)
         let kept_by_app: u64 = 0
         let kept_by_siphon: u64 = 0
         let missed: u64 = 0
+        let after_reset: u64 = 0
+        let app_canceled: u64 = 0
+        let stayed_closed: u64 = 0
+        let clicked: u64 = 0
+        let typed: u64 = 0
         for round in 0i64..48 {
             let config = SwitchConfig {
                 activation: round % 4, navigation: round / 4 % 3
                 keyboard: round % 8 != 7, fingers: 3
             }
-            let modifier = switch_modifier(config)
             let context = std.hot.box_new(SwitchKeys { config })
-            let flags: u64 = 0
+            let model = KeyModel { config }
             // Keys that are down, with whether siphon swallowed the press.
             let down: Map<i64, bool> = Map.new()
-            for step in 0..400 {
-                let code = codes[random.below(codes.len())]
-                let action = random.below(20)
+            // Swallowed keys that were down during a reset.
+            let carried: Set<i64> = Set.new()
+            for step in 0..800 {
+                let modifier = switch_modifier(model.config)
+                // Favor the switcher's own shortcut so that it is often open.
+                let code = if random.below(4) == 0 { switch_trigger(model.config) } else { codes[random.below(codes.len())] }
+                let action = random.below(22)
+                let before = model.showing
+                let text = if model.flags & 0x20000 == 0 { letter } else { capital }
                 if action < 14 {
                     if down.lookup(code) is .Some(swallowed) {
                         let repeat = action < 8
-                        let result = send_key(context, if repeat { 10 } else { 11 }, code, flags, repeat)
+                        if repeat {
+                            if swallowed && before == .Picker { let _ = model_press(mut model, code, text) }
+                            else { model_cancel(mut model) }
+                        }
+                        let result = send_key(context, if repeat { 10 } else { 11 }, code, model.flags, repeat)
                         if result != swallowed {
-                            dbg("round $round step $step code $code flags $flags repeat $repeat pressed=$swallowed now=$result")
+                            dbg("round $round step $step code $code flags ${model.flags} repeat $repeat pressed=$swallowed now=$result")
                         }
                         assert result == swallowed
-                        if !repeat { let _ = down.remove(code) }
-                        else if swallowed && flags & modifier == 0 { kept_by_siphon += 1 }
-                        else if !swallowed && flags & 0x1c0000 == modifier && code == switch_trigger(config) { kept_by_app += 1 }
-                    } else { down.insert(code, send_key(context, 10, code, flags, false)) }
-                } else if action < 17 {
-                    // Favor the switcher's own modifier.
-                    flags = flags ^ (if action < 16 { modifier } else { masks[random.below(masks.len())] })
-                    assert !send_key(context, 12, 58, flags, false)
-                } else if action == 17 {
-                    assert !send_key(context, 1, 0, flags, false)
-                } else if action == 18 {
-                    std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
-                        keys.swipe = SwitchSwipe { origin: [Contact { id: 1, slot: 1, x: 0.5, y: 0.5 }], open: true }
+                        let shortcut = model.flags & 0x1c0000 == modifier && code == switch_trigger(model.config)
+                        if carried.contains(code) { after_reset += 1 }
+                        if !repeat {
+                            let _ = down.remove(code)
+                            let _ = carried.remove(code)
+                        } else {
+                            if swallowed && model.flags & modifier == 0 { kept_by_siphon += 1 }
+                            if !swallowed && shortcut { kept_by_app += 1 }
+                            if !swallowed && before == .Picker { app_canceled += 1 }
+                            if swallowed && shortcut && model.config.keyboard && before == .Nothing { stayed_closed += 1 }
+                        }
+                    } else {
+                        let taken = model_press(mut model, code, text)
+                        let result = send_key(context, 10, code, model.flags, false)
+                        if result != taken { dbg("round $round step $step press $code flags ${model.flags} expected=$taken now=$result") }
+                        assert result == taken
+                        down.insert(code, result)
                     }
-                } else if down.remove(code).is_some() { missed += 1 }
+                } else if action < 17 {
+                    if action == 14 { model.flags = modifier }
+                    else { model.flags = model.flags ^ (if action == 15 { modifier } else { masks[random.below(masks.len())] }) }
+                    model_flags(mut model)
+                    assert !send_key(context, 12, 58, model.flags, false)
+                } else if action == 17 {
+                    model_cancel(mut model)
+                    if before == .Picker { clicked += 1 }
+                    assert !send_key(context, 1, 0, model.flags, false)
+                } else if action == 18 {
+                    // A swipe can't start while the switcher is open.
+                    if before == .Nothing {
+                        model.showing = .Swiping
+                        std.hot.with_box_mut<SwitchKeys, ()>(context) { keys =>
+                            keys.swipe = SwitchSwipe { origin: [Contact { id: 1, slot: 1, x: 0.5, y: 0.5 }], open: true }
+                        }
+                    }
+                } else if action == 19 {
+                    if down.remove(code).is_some() { missed += 1 }
+                    let _ = carried.remove(code)
+                } else if random.below(4) == 0 {
+                    // Resets are rarer so that the switcher stays open for a while.
+                    for held in codes { if down.lookup(held) == .Some(true) { let _ = carried.insert(held) } }
+                    model.showing = .Nothing
+                    if action == 20 {
+                        model.expected.push(.Cancel)
+                        disable_tap(context)
+                    } else {
+                        model.config = SwitchConfig {
+                            activation: random.below(4).to_i64(), navigation: random.below(3).to_i64()
+                            keyboard: random.below(8) != 0, fingers: 3
+                        }
+                        context = rebuild_context(context, model.config)
+                    }
+                }
+                let expected = std.mem.take(mut model.expected)
+                let commands = sent_commands(context)
+                for command in commands { if command is .Type(_) { typed += 1 } }
+                if commands != expected {
+                    dbg("round $round step $step action $action code $code flags ${model.flags} $before expected=$expected now=$commands")
+                }
+                assert commands == expected
             }
             std.hot.box_drop<SwitchKeys>(context)
         }
         // Prove the hard orders came up.
         assert kept_by_app > 50 && kept_by_siphon > 50 && missed > 50
+        assert after_reset > 50 && app_canceled > 50 && stayed_closed > 50 && clicked > 50 && typed > 50
     } }
 }
 
