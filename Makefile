@@ -30,12 +30,12 @@ check-pr:
 .PHONY: test-guards test-portable
 test-portable:
 	python3 -B tests/conventions.py --test
-	python3 -B tests/harness/test_run.py
 	python3 -B tests/test_ci.py
 	python3 -B tests/test_ci_changes.py
 	python3 -B tests/test_workflows.py
 
 test-guards: test-portable
+	python3 -B tests/harness/test_run.py
 	tests/guards.sh
 	tests/native.sh -k 'Spaces guard:'
 
