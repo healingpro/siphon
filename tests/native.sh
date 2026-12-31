@@ -36,7 +36,7 @@ set -e
 result=${codes[0]}
 (( result )) || result=${codes[1]}
 (( result )) || result=${codes[2]}
-if (( !result )) && ! grep -Eq '^ok listed=[0-9]+ picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0$' "$log"; then
+if (( !result )) && ! grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0$' "$log"; then
     echo "Expected the selected native tests to run without skips" >&2
     result=1
 fi

@@ -100,7 +100,7 @@ class CicChanges(unittest.TestCase):
         return cls.cic_git("rev-parse", "HEAD")
 
     def cic_skips(self, head, runs=(), *, before=None, event="push", pr_base="", body=None, status=0):
-        """True if the step skips the macOS builds. The step itself must always succeed."""
+        """The commit the step compared with if it skips the macOS builds, else None. The step itself must always succeed."""
         self.cic_git("checkout", "-q", "--detach", head)
         state = Path(tempfile.mkdtemp(dir=self.root))
         (state / "bin").mkdir()
@@ -123,7 +123,12 @@ class CicChanges(unittest.TestCase):
         self.args = (state / "args").read_text().splitlines() if (state / "args").exists() else []
         written = output.read_text().splitlines()
         self.assertIn(written, ([], ["docs_only=true"]))
-        return bool(written)
+        if not written:
+            return None
+        # The log must show which commit made the builds unnecessary.
+        compared = re.findall(r"^Comparing with ([0-9a-f]{40})$", done.stdout, re.M)
+        self.assertEqual(len(compared), 1, done.stdout)
+        return compared[0]
 
     def test_1_first_push_builds(self):
         self.assertFalse(self.cic_skips(self.good_docs, [cic_run(self.good)], before="0" * 40))
@@ -134,8 +139,8 @@ class CicChanges(unittest.TestCase):
         self.assertFalse(skips(head, [cic_run(CIC_MISSING)], before=CIC_MISSING))
         self.assertFalse(skips(head, [cic_run(self.side_other)]))
         # Not an ancestor, but its code is the same as HEAD's, so that code passed.
-        self.assertTrue(skips(head, [cic_run(self.side_same)]))
-        self.assertTrue(skips(head, [cic_run(CIC_MISSING, 2), cic_run(self.good)]))
+        self.assertEqual(skips(head, [cic_run(self.side_same)]), self.side_same)
+        self.assertEqual(skips(head, [cic_run(CIC_MISSING, 2), cic_run(self.good)]), self.good)
         self.assertFalse(skips(self.bad_docs, [cic_run(CIC_MISSING, 2), cic_run(self.good)]))
 
     def test_3_no_passing_commit_builds(self):
@@ -183,12 +188,13 @@ class CicChanges(unittest.TestCase):
     def test_5_the_newest_passing_run_counts_in_any_order(self):
         for runs in ([cic_run(self.good, 7), cic_run(self.side_other, 30)], [cic_run(self.side_other, 30), cic_run(self.good, 7)]):
             self.assertFalse(self.cic_skips(self.good_docs, runs))
-            self.assertTrue(self.cic_skips(self.good_docs, [{**run, "run_number": 40 - run["run_number"]} for run in runs]))
+            runs = [{**run, "run_number": 40 - run["run_number"]} for run in runs]
+            self.assertEqual(self.cic_skips(self.good_docs, runs), self.good)
 
     def test_6_docs_push_after_passing_code_push_skips(self):
         for event in ("push", "workflow_dispatch"):
             with self.subTest(event):
-                self.assertTrue(self.cic_skips(self.good_docs, [cic_run(self.good, event=event)]))
+                self.assertEqual(self.cic_skips(self.good_docs, [cic_run(self.good, event=event)]), self.good)
         self.assertIn("--fail", self.args)
         self.assertEqual(self.args[self.args.index("--max-time") + 1], "30")
         self.assertIn("Authorization: Bearer made-up-token", self.args)
@@ -209,7 +215,7 @@ class CicChanges(unittest.TestCase):
                 self.assertFalse(self.cic_skips(self.bad_docs, [run], before=self.bad))
 
     def test_pull_request_keeps_its_base(self):
-        self.assertTrue(self.cic_skips(self.bad_docs, event="pull_request", pr_base=self.bad))
+        self.assertEqual(self.cic_skips(self.bad_docs, event="pull_request", pr_base=self.bad), self.bad)
         self.assertEqual(self.args, [])
         self.assertFalse(self.cic_skips(self.bad_docs, event="pull_request", pr_base=self.good))
         self.assertFalse(self.cic_skips(self.bad_docs, event="pull_request", pr_base=CIC_MISSING))

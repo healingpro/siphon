@@ -82,7 +82,7 @@ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output -k AppKit >"$l
     exit 1
 }
 cat "$log"
-grep -Eq '^ok .*picked=([1-9][0-9]*) executed=\1 passed=0 failed=0 skipped=\1 refused=0$' "$log"
+grep -Eq '^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=0 failed=0 skipped=\1 refused=0$' "$log"
 reject tests/native.sh -k 'AppKit widgets'
 grep -q 'Expected the selected native tests' "$dir/rejected"
 
@@ -132,7 +132,7 @@ for before in "$good" 'listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 
     printf '%s\n' "$before" "$good" >"$dir/out"
     PATH="$dir:$PATH" reject tests/native.sh
 done
-for change in s/picked=2/picked=3/ s/executed=2/executed=1/ s/passed=2/passed=1/ s/failed=0/failed=1/ \
+for change in s/listed=0/listed=9/ s/picked=2/picked=3/ s/executed=2/executed=1/ s/passed=2/passed=1/ s/failed=0/failed=1/ \
     s/skipped=0/skipped=1/ s/refused=0/refused=1/ s/=2/=0/g; do
     echo "$good" | sed "$change" >"$dir/out"
     PATH="$dir:$PATH" reject tests/native.sh

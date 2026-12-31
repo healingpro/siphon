@@ -33,23 +33,28 @@ CONFIGURATIONS = [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")]
 # BASH_ENV loads them into the step and into the scripts it starts.
 FAKES = r"""
 defaults() {
+    [[ $# -ge 3 ]] || return 64
     local verb=$1 domain=$2 key=$3 value
     shift 3
     case $verb in
     write)
-        case $1 in
-        -array-add)
+        # Only the forms the steps use: the key, the number of arguments and the type.
+        case "$domain $key $# $1" in
+        "com.apple.dock persistent-others 2 -array-add")
             # Only the folder of this run may be added, as a tile the Dock keeps.
-            [[ $domain.$key == com.apple.dock.persistent-others && $2 == "$TILE" ]] ||
-                return 64
+            [[ $2 == "$TILE" ]] || return 64
             : >"$STATE/tile"
             return 0 ;;
-        -bool) if [[ $2 == true ]]; then value=1; else value=0; fi ;;
-        -float) value=$2 ;;
-        *) value=$1 ;;
+        "com.apple.dock autohide 2 -bool" | "com.apple.dock magnification 2 -bool" | \
+            "com.apple.dock minimize-to-application 2 -bool")
+            case $2 in true) value=1 ;; false) value=0 ;; *) return 64 ;; esac ;;
+        "com.apple.dock largesize 2 -float") value=$2 ;;
+        "com.apple.dock orientation 1 "[!-]* | "-g AppleWindowTabbingMode 1 "[!-]*) value=$1 ;;
+        *) return 64 ;;
         esac
         echo "$value" >"$STATE/$domain.$key" ;;
     read)
+        [[ $# == 0 ]] || return 64
         [[ ! -e $STATE/$domain.$key ]] || echo "$(<"$STATE/$domain.$key")"
         [[ $key != "$UNREADABLE" ]] ;;
     *) return 64 ;;
@@ -60,7 +65,7 @@ defaults() {
 # KILL is what killall returns. LATE is how often the old Dock is still seen after that.
 # UNREADABLE names a setting whose read prints its value and fails.
 killall() {
-    [[ $1 == Dock ]] || return 64
+    [[ $# == 1 && $1 == Dock ]] || return 64
     local count=$(($(<"$STATE/kills") + 1)) key
     echo "$count" >"$STATE/kills"
     for key in $WRITEBACK; do echo "$(<"$STATE/loaded.$key")" >"$STATE/$key"; done
@@ -84,10 +89,10 @@ osascript() {
     [[ $# == 2 && $1 == -e && $2 == 'tell application "System Events" to tell process "Dock" to count of UI elements of list 1' ]] || return 64
     return "$SCRIPT"
 }
-sleep() { [[ $1 != "$BROKEN_SLEEP" ]]; }
+sleep() { [[ $# == 1 && $1 != "$BROKEN_SLEEP" ]]; }
 screencapture() { return 0; }
 python3() { echo "$*" >>"$STATE/contracts"; return "$CONTRACT"; }
-mktemp() { mkdir "$STATE/folder" && echo "$STATE/folder"; }
+mktemp() { [[ "$*" == "-d /tmp/siphon-stack.XXXXXX" ]] && mkdir "$STATE/folder" && echo "$STATE/folder"; }
 make() {
     local dock=$STATE/com.apple.dock
     echo "$* $(<"$dock.orientation") $(<"$dock.autohide") $(<"$dock.magnification")" \
@@ -132,7 +137,7 @@ TOOLS = ("bash", "cat", "env", "mkdir", "tee")
 def checked(name, script):
     """Refuse to run a script that could reach a program by another way than its plain name."""
     # The one path in the steps is where they create their folder.
-    found = re.search(r"""(?<![\w.$}/:<-])/(?!tmp/siphon-stack\.XXXXXX\)|dev/null\b)\w|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
+    found = re.search(r"""(?<![\w$}<])/(?!tmp/siphon-stack\.XXXXXX\)|dev/null(?![^\s;&|)]))\w|\.\./|\bPATH=|\b(command|exec|sudo|builtin|enable)\b""",
                       re.sub(r"\A#!/bin/bash\n", "", script))
     if found:
         raise AssertionError(f"{name}: this test does not run a script with {found[0]!r}")
@@ -325,9 +330,36 @@ class Steps(unittest.TestCase):
     def test_a_script_cannot_reach_a_real_program(self):
         for line in ("/usr/bin/defaults read x", "x=$(/usr/bin/pgrep Dock)", "PATH=/usr/bin killall Dock",
                      "command killall Dock", 'open "/Applications/Notes.app"', "sudo killall Dock",
-                     "/private/tmp/tool", "x=$(/tmp/tool)"):
+                     "/private/tmp/tool", "x=$(/tmp/tool)", "/dev/null.bak", "/dev/null-suffix", "/dev/null/extra",
+                     "//usr/bin/killall Dock", "../../usr/bin/killall Dock"):
             with self.subTest(line), self.assertRaises(AssertionError):
                 checked("step", line + "\n")
+        for line in ("pgrep Dock >/dev/null 2>&1", "x=$(pgrep Dock 2>/dev/null)", "pgrep Dock >/dev/null; true"):
+            with self.subTest(line):
+                checked("step", line + "\n")
+
+    def test_the_stand_ins_accept_only_what_the_steps_use(self):
+        dock = "defaults write com.apple.dock "
+        accepted = (dock + "largesize -float 128", dock + "autohide -bool false", dock + "orientation left",
+                    dock + 'persistent-others -array-add "$TILE"', "defaults write -g AppleWindowTabbingMode always",
+                    "killall Dock", "sleep 1", "mktemp -d /tmp/siphon-stack.XXXXXX")
+        refused = ("killall", "killall Dock Finder", "killall -9 Dock", "killall Finder",
+                   dock + "largesize 128", dock + "largesize -int 128", dock + "largesize -float 128 1",
+                   dock + "autohide true", dock + "autohide -bool", dock + "autohide -bool maybe", dock + "autohide -float 1",
+                   dock + "magnification 1", dock + "minimize-to-application true", dock + "orientation -bool true",
+                   dock + "orientation", dock + "orientation left right", dock + "tilesize -float 64",
+                   dock + 'persistent-others -array "$TILE"', dock + "persistent-others -array-add tile",
+                   dock + 'persistent-others -array-add "$TILE" "$TILE"', "defaults write -g AppleWindowTabbingMode -bool true",
+                   "defaults write -g autohide -bool true", "defaults delete com.apple.dock autohide",
+                   "defaults read com.apple.dock", "defaults read com.apple.dock autohide extra")
+        for line, status in [(line, 0) for line in accepted] + [(line, 64) for line in refused]:
+            with self.subTest(line), tempfile.TemporaryDirectory() as folder:
+                for file in ("kills", "pid"):
+                    (Path(folder) / file).write_text("0\n")
+                done = sp.run(["/bin/bash", "-c", FAKES + line], capture_output=True, text=True, timeout=10,
+                              env={"PATH": "/bin", "STATE": folder, "TILE": "a tile", "KILL": "0", "BROKEN_SLEEP": "",
+                                   "WRITEBACK": "", "STUCK": "", "UNREADABLE": ""})
+                self.assertEqual(done.returncode, status, done.stderr)
 
     def docs_only(self, *changed):
         done = self.run_step("ci.yml", DOCS, EVENT="pull_request", PR_BASE="base", CHANGED="\n".join(changed))
