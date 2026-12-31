@@ -5,12 +5,14 @@ test "a folder panel has room for its title, every row and its footer" {
     let icon = rect(480.0, 0.0, 64.0, 64.0)
     let b = bounds_on_edge(icon, .Bottom, screen, 0.0)
     for rows in [1u64, 3, 8] {
-        // 30-point rows between a 40-point title and a 40-point footer.
-        assert folder_geometry(icon, b, rows).frame.h >= 80.0 + rows.to_f64() * 30.0
+        // The first row ends 44 points below the top. The page buttons reach up to 37.
+        assert folder_geometry(icon, b, rows).frame.h - 44.0 - rows.to_f64() * 30.0 >= 37.0
     }
 }
 
 test "a folder uses the icon's edge when the Dock list frame is unavailable" {
     let screen = rect(0.0, 0.0, 1024.0, 768.0)
     assert folder_edge(rect(480.0, 0.0, 64.0, 64.0), screen, EMPTY) == Edge.Bottom
+    assert folder_edge(rect(0.0, 352.0, 64.0, 64.0), screen, EMPTY) == Edge.Left
+    assert folder_edge(rect(960.0, 352.0, 64.0, 64.0), screen, EMPTY) == Edge.Right
 }

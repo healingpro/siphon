@@ -1,64 +1,80 @@
 namespace siphon
 
-// Every input here is decided before a title or element is compared, which needs macOS.
-priv fn plain_tile(id: u32, here: bool, element: Option<Obj>) -> Tile {
-    let o = Obj { raw: 1 }
+// Give every tile and window the same title, frame and picture, so that only the
+// difference a test names can decide. The objects are real: any may be compared.
+priv fn plain_tile(id: u32, here: bool, element: Option<Obj>) -> Tile needs { Mac } {
+    let title = ns("Report")
     let r = rect(0.0, 0.0, 200.0, 200.0)
-    Tile { element, title: o, frame: r, id, here, minimized: false, status: .Open, active: false,
-           place: .Unknown, captured: true, container: o, image: o, button: o, area: r, controls: .None }
+    let image = image_view(r, Mac.symbol(Mac.class_named(c"NSImage"), ns("doc"), ns("Report")))
+    Tile { element, title, frame: r, id, here, minimized: false, status: .Open, active: false,
+           place: .Unknown, captured: true, container: image, image, button: image, area: r, controls: .None }
 }
 
-priv fn plain_window(id: u32) -> Window {
-    Window { element: .None, id, title: Obj { raw: 2 }, frame: rect(0.0, 0.0, 200.0, 200.0),
-             status: .Open, active: false, spot: NOWHERE }
+priv fn plain_window(id: u32) -> Window needs { Mac } {
+    Window { element: .None, id, title: ns("Report"), frame: rect(0.0, 0.0, 200.0, 200.0),
+             status: .Open, active: false, spot: Spot { place: .Unknown, here: true } }
 }
 
 test "known window IDs decide a match on their own" {
-    provide { Mac } {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
         assert strong_match(plain_tile(5, true, .None), plain_window(5))
         assert !strong_match(plain_tile(5, true, .None), plain_window(6))
         assert !strong_match(plain_tile(5, true, .None), plain_window(0))
-    }
+        // Even one element can't join two IDs. It decides only if an ID is missing.
+        let element: Option<Obj> = .Some(ns("element"))
+        let window = plain_window(6)
+        window.element = element
+        assert !strong_match(plain_tile(5, true, element), window)
+        assert strong_match(plain_tile(0, true, element), window)
+    } }
 }
 
 test "title fallback rejects known IDs, paired elements and another Space" {
-    provide { Mac } {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
+        assert fallback_match(plain_tile(5, true, .None), plain_window(0))
         assert !fallback_match(plain_tile(5, true, .None), plain_window(6))
         assert !fallback_match(plain_tile(5, false, .None), plain_window(0))
-        let element: Option<Obj> = .Some(Obj { raw: 3 })
         let paired = plain_window(0)
-        paired.element = element
-        assert !fallback_match(plain_tile(0, true, element), paired)
-    }
+        paired.element = .Some(ns("other element"))
+        assert !fallback_match(plain_tile(0, true, .Some(ns("element"))), paired)
+    } }
 }
 
 test "a reordered, shorter, resized or minimized list is a change" {
-    provide { Mac } {
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
         let pair: Vec<Tile> = [plain_tile(5, true, .None), plain_tile(6, true, .None)]
-        let swapped: Vec<Window> = [plain_window(6), plain_window(5)]
-        let one: Vec<Window> = [plain_window(5)]
-        assert !same_windows(pair, swapped)
-        assert !same_windows(pair, one)
+        assert same_windows(pair, [plain_window(5), plain_window(6)])
+        assert !same_windows(pair, [plain_window(6), plain_window(5)])
+        assert !same_windows(pair, [plain_window(5)])
         let single: Vec<Tile> = [plain_tile(5, true, .None)]
         let resized = plain_window(5)
         resized.frame = rect(0.0, 0.0, 201.0, 200.0)
+        assert !same_windows(single, [move resized])
         let minimized = plain_window(5)
         minimized.status = .Minimized
-        let bigger: Vec<Window> = [move resized]
-        let lowered: Vec<Window> = [move minimized]
-        assert !same_windows(single, bigger)
-        assert !same_windows(single, lowered)
-    }
+        assert !same_windows(single, [move minimized])
+    } }
 }
 
 test "an unmatched or uncaptured tile lends no saved picture" {
-    provide { Mac } {
-        let other: Vec<Window> = [plain_window(7)]
-        assert saved_image([plain_tile(5, true, .None)], plain_window(7), other).is_none()
+    provide { std.Unsafe } { provide { Mac } {
+        let pool = Mac.pool()
+        defer Mac.drain(pool)
         let blank = plain_tile(5, true, .None)
         blank.captured = false
-        let uncaptured: Vec<Tile> = [blank]
+        let uncaptured: Vec<Tile> = [move blank]
+        let captured: Vec<Tile> = [plain_tile(5, true, .None)]
         let same: Vec<Window> = [plain_window(5)]
+        let other: Vec<Window> = [plain_window(7)]
+        let picture = Mac.get_image(captured[0].image)
+        assert picture.is_some() && saved_image(captured, plain_window(5), same) == picture
+        assert saved_image(captured, plain_window(7), other).is_none()
         assert saved_image(uncaptured, plain_window(5), same).is_none()
-    }
+    } }
 }

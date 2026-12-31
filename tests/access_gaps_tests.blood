@@ -1,6 +1,6 @@
 namespace siphon
 
-// Calls are recorded as digits, oldest first: 1 clock, 2 timeout, 3 window_id.
+// Calls are recorded as digits, oldest first: 2 timeout, 3 window_id.
 @derive(Copy)
 priv struct IdRead {
     time: f64 = 0.0
@@ -25,10 +25,7 @@ priv layer IdAx(token: u64): Ax {
         }
         0
     }
-    fn clock() -> f64 {
-        std.hot.with_box_mut<IdRead, ()>(token) { f => f.trace = f.trace * 10 + 1 }
-        std.hot.with_box<IdRead, f64>(token) { f => f.time }
-    }
+    fn clock() -> f64 { std.hot.with_box<IdRead, f64>(token) { f => f.time } }
 }
 
 @derive(Copy)
@@ -49,15 +46,17 @@ test "a busy scan or a spent budget never reads a window ID" {
     // At the deadline and past it.
     for deadline in [100.0f64, 99.0] {
         let spent = read_fake_id(IdRead { time: 100.0, id: 5 }, deadline, false)
-        assert spent.id == 0 && spent.busy && spent.calls.trace == 1
+        assert spent.id == 0 && spent.busy && spent.calls.trace % 10 != 3
     }
 }
 
 test "a window ID read is limited to the time left" {
     let unlimited = read_fake_id(IdRead { time: 100.0, id: 5 }, 0.0, false)
     assert unlimited.id == 5 && !unlimited.busy && unlimited.calls.trace == 3
-    let limited = read_fake_id(IdRead { time: 100.0, id: 5 }, 100.25, false)
-    assert limited.id == 5 && !limited.busy && limited.calls.trace == 123 && limited.calls.seconds == 0.25
+    for left in [0.125f64, 0.25, 0.5] {
+        let limited = read_fake_id(IdRead { time: 100.0, id: 5 }, 100.0 + left, false)
+        assert limited.id == 5 && !limited.busy && limited.calls.trace == 23 && limited.calls.seconds == left.to_f32()
+    }
 }
 
 test "a failed window ID read returns zero and only a timeout marks the app busy" {

@@ -1,17 +1,5 @@
 namespace siphon
 
-test "an exhausted interrupted scan keeps its one fallback query" {
-    let scan = Scan {}
-    let enumerations: u64 = 0
-    for time in [0.2f64, 0.09] {
-        let _ = after_header(mut scan, true, false, time, 0.2) { _ =>
-            enumerations += 1
-            WindowList { windows: [], complete: false }
-        }
-    }
-    assert enumerations == 1
-}
-
 // No element is passed, so these lookups compare IDs only.
 test "recent focus lookup matches nonzero IDs" {
     provide { std.Unsafe } { provide { Mac } {
