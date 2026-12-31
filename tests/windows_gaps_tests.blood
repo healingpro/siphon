@@ -1,0 +1,12 @@
+namespace siphon
+
+// No element is passed, so these lookups compare IDs only.
+test "recent focus lookup matches nonzero IDs" {
+    provide { std.Unsafe } { provide { Mac } {
+        let element = Obj { raw: 1 }
+        let recent: Vec<Focus> = [Focus { element, id: 0 }, Focus { element, id: 7 }]
+        assert position(recent, .None, 7) == 1
+        assert position(recent, .None, 0) == 2
+        assert position(recent, .None, 9) == 2
+    } }
+}

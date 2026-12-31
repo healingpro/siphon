@@ -1,0 +1,42 @@
+namespace siphon
+
+test "diagonal swipes to the other side or on a left Dock do nothing" {
+    assert swipe_command(.Bottom, -40.0, 60.0).is_none()
+    assert swipe_command(.Left, -60.0, 45.0).is_none()
+}
+
+test "each command follows only its own ability" {
+    let commands = [Command.Close, Command.Minimize, Command.Restore, Command.Maximize, Command.FullScreen]
+    for bits in 0u32..16 {
+        let close = bits & 1 != 0
+        let minimize = bits & 2 != 0
+        let maximize = bits & 4 != 0
+        let full = bits & 8 != 0
+        let can = Abilities { close, minimize, maximize, full }
+        assert [allows(can, command) for command in commands] == [close, minimize, true, maximize, full]
+    }
+}
+
+test "only success and a timeout count as sent" {
+    assert sent(0) && sent(AX_CANNOT_COMPLETE)
+    for error in [-25200i32, -25201, -25202, -25203, -25205, -25206, -25211, -25212, -1, 1, 25204] {
+        assert !sent(error)
+    }
+}
+
+test "controls name and wire each window state" {
+    for minimized in [false, true] {
+        for full in [false, true] {
+            let options = choices(minimized, full)
+            let titles = ["Close", if minimized { "Restore" } else { "Minimize" }, "Maximize",
+                if full { "Exit Full Screen" } else { "Enter Full Screen" }]
+            let actions = ["closeWindow:", if minimized { "restoreWindow:" } else { "minimizeWindow:" },
+                "maximizeWindow:", "fullScreenWindow:"]
+            assert options.len() == 4
+            for i in 0u64..4 {
+                assert options[i].title == titles[i]
+                assert options[i].action.to_str()? == actions[i]
+            }
+        }
+    }
+}

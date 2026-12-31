@@ -1,0 +1,13 @@
+namespace siphon
+
+// The quality setting goes up to three times the thumbnail size on each side.
+test "the frame cache takes the largest quality thumbnail and nothing larger" {
+    let s = DEFAULT_SIZE
+    assert fits_cache(s, s.w * 3.0, s.h * 3.0)
+    assert !fits_cache(s, s.w * 3.0 + 1.0, s.h)
+    assert !fits_cache(s, s.w, s.h * 3.0 + 1.0)
+}
+
+test "the lowest capture quality fits a wide window inside the thumbnail" {
+    assert thumbnail_scale(DEFAULT_SIZE, 640.0, 250.0, 1, 1.0) == DEFAULT_SIZE.w / 640.0
+}

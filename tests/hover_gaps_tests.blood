@@ -1,0 +1,7 @@
+namespace siphon
+
+test "a zero hover delay still enumerates a parked app only once" {
+    let h = Hover {}
+    assert update(mut h, 12, 0, 1.0, 0, 0) is .Show
+    assert update(mut h, 12, 0, 1.5, 0, 0) is .Wait
+}

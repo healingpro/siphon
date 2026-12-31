@@ -1,0 +1,8 @@
+namespace siphon
+
+test "a pointer in the bottom-left corner stays clear of the hot corner" {
+    let display = rect(-1440.0, -200.0, 1440.0, 900.0)
+    let p = Point { x: -1439.0, y: 699.0 }
+    assert edge_point(.Bottom, display, p) == Point { x: -1408.0, y: 699.0 }
+    assert edge_point(.Left, display, p) == Point { x: -1440.0, y: 668.0 }
+}

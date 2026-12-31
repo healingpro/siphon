@@ -1,0 +1,12 @@
+namespace siphon
+
+// Folders use negative ids in place of an app's pid.
+test "switching between an app and an open folder is immediate" {
+    assert action(12, -1, 0, 1000, 350) is .Show
+    assert action(-1, 12, 0, 1000, 350) is .Show
+}
+
+test "a tick that lands after the delay still shows or hides" {
+    assert action(12, 0, 251, 250, 350) is .Show
+    assert action(0, 12, 351, 250, 350) is .Hide
+}
