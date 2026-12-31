@@ -1,0 +1,22 @@
+namespace siphon
+
+test "active indicator stays on an icon that is inset from the screen edge" {
+    let screen = rect(-1000.0, -800.0, 1000.0, 800.0)
+    assert indicator_frame(rect(-700.0, -794.0, 50.0, 50.0), screen) == rect(-688.0, -792.0, 26.0, 4.0)
+    assert indicator_frame(rect(-994.0, -500.0, 50.0, 50.0), screen) == rect(-992.0, -488.0, 4.0, 26.0)
+    assert indicator_frame(rect(-56.0, -500.0, 50.0, 50.0), screen) == rect(-12.0, -488.0, 4.0, 26.0)
+}
+
+test "active indicator shrinks and stays centred on a small icon" {
+    let screen = rect(0.0, 0.0, 1000.0, 800.0)
+    let icon = rect(300.0, 0.0, 20.0, 20.0)
+    let bar = indicator_frame(icon, screen)
+    assert bar.w > 0.0 && bar.w < icon.w
+    assert center(bar).x == center(icon).x
+}
+
+test "active indicator allows rounding but hides for a clipped icon" {
+    let screen = rect(0.0, 0.0, 1000.0, 800.0)
+    assert indicator_frame(rect(300.0, -0.01, 50.0, 50.0), screen) != EMPTY
+    assert indicator_frame(rect(300.0, -1.0, 50.0, 50.0), screen) == EMPTY
+}

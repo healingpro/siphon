@@ -1,0 +1,53 @@
+namespace siphon
+
+test "a window on several Spaces is here when any of them is current" {
+    // Two displays can each have a current Space.
+    let two: Vec<Space> = [
+        Space { id: 3, place: .Desktop(1), current: true },
+        Space { id: 4, place: .Desktop(2), current: false },
+        Space { id: 7, place: .Desktop(3), current: true }
+    ]
+    assert spot([3, 4, 7], two) == .Some(Spot { place: .All, here: true })
+    let last: Vec<Space> = [
+        Space { id: 3, place: .Desktop(1), current: false },
+        Space { id: 4, place: .Desktop(2), current: false },
+        Space { id: 7, place: .Desktop(3), current: true }
+    ]
+    assert spot([3, 4, 7], last) == .Some(Spot { place: .All, here: true })
+    assert spot([3, 4], last) == .Some(Spot { place: .All, here: false })
+}
+
+test "all-desktop and full-screen windows are labeled" {
+    assert place_label(.All) == "All Desktops"
+    assert place_label(.FullScreen) == "Full Screen"
+}
+
+test "a parent or a missing document tag each rule a window out of previews" {
+    // Tag values from the recorded windows: a document and a streaming child.
+    let document: u64 = 0x300000100482001
+    let child: u64 = 0x20000001000c2080
+    assert !is_previewable(24254, document, 3, false)
+    assert !is_previewable(0, child, 3, false)
+    assert !attached_helper(0, child, [], true)
+}
+
+// Entries are (step, window): 1 resign, 2 gain, 3 request.
+priv fn transfer_steps(current: u32, answer: bool) -> Vec<(u8, u32)> {
+    let log = std.sync.Mutex.new(Vec<(u8, u32)>.new())
+    let accepted = transfer_key(true, current, 49u32,
+        { id, gain => log.with { mut steps => steps.push((if gain { 2u8 } else { 1u8 }, id)) } },
+        { id => log.with { mut steps => steps.push((3u8, id)) }; answer })
+    assert accepted == answer
+    std.sync.Mutex.into_inner(move log)
+}
+
+test "the new key window is queued before activation is requested" {
+    let answers: Vec<bool> = [true, false]
+    for answer in answers {
+        assert transfer_steps(48, answer) == [(1u8, 48u32), (2u8, 49u32), (3u8, 49u32)]
+    }
+}
+
+test "no resign is sent without a current window" {
+    assert transfer_steps(0, true) == [(2u8, 49u32), (3u8, 49u32)]
+}

@@ -1,0 +1,10 @@
+namespace siphon
+
+test "the taller swipe switcher keeps its placement margins" {
+    let area = rect(-1440.0, -100.0, 1440.0, 900.0)
+    let middle = switch_frame(area, 0, SWIPE_HEIGHT)
+    assert center(middle) == center(area) && middle.h == SWIPE_HEIGHT
+    let top = switch_frame(area, 1, SWIPE_HEIGHT)
+    assert top.y + top.h == area.y + area.h - 32.0
+    assert switch_frame(area, 2, SWIPE_HEIGHT).y == area.y + 32.0
+}

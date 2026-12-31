@@ -1,0 +1,8 @@
+namespace siphon
+
+test "quick quit ignores device bits and Caps Lock in event flags" {
+    // 0x100 non-coalesced, 0x8 left Command, 0x20 left Option, 0x10000 Caps Lock.
+    assert quit_modifier(0x100108) == .Some(false)
+    assert quit_modifier(0x180128) == .Some(true)
+    assert quit_modifier(0x110108) == .Some(false)
+}
