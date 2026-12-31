@@ -40,7 +40,7 @@ priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f
         let resting = phase == .Rest && i == count
         let offset = if resting { 0.0 } else { distance }
         let x = 0.32 + 0.05 * i.to_f64() + (if vertical { 0.0 } else { offset })
-        let y = 0.45 + dy + (if vertical { offset } else { 0.0 })
+        let y = 0.45 + dy - (if vertical { offset } else { 0.0 })
         let id = if phase == .Replace && i == 1 || phase == .ForeignLift { 42 } else { i }
         let edge = phase == .Edge && i == count
         let flags: u32 = if edge { 66 } else if phase == .Return && i == count { 98 } else if resting { 512 } else { mask }
@@ -87,7 +87,7 @@ test "swipe sensitivity scales activation and cycling on both axes at every slid
                 let time = 0.1
                 for step in [0.029f64, 0.031, 0.089, 0.091, 0.139, 0.141, 0.139, 0.135, 0.11, 0.07, 0.025, 0.01] {
                     let d = step * sign * 10.0 / speed.to_f64()
-                    let hand = if vertical { hand_at(3, 0.0, d) } else { hand_at(3, d, 0.0) }
+                    let hand = if vertical { hand_at(3, 0.0, -d) } else { hand_at(3, d, 0.0) }
                     swipe_sample(mut keys, hand, time, false, false)
                     time += 0.3
                 }
@@ -125,7 +125,7 @@ test "swipe tracks identities through reordering, skipped steps, reversal and st
 test "swipe rejects stationary, opposing, diagonal, duplicate and out of range contacts" {
     let hand = hand_at(3, 0.1, 0.0)
     let origin = hand_at(3, 0.0, 0.0)
-    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.1, 0.08)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
+    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.1, 0.14)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
         let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
         swipe_sample(mut keys, origin, 0.0, false, false)
         swipe_sample(mut keys, [c, hand[1], hand[2]], 0.1, false, false)
@@ -151,6 +151,19 @@ test "delayed Escape release cannot accept a canceled gesture" {
     }
 }
 
+test "a sideways swipe may tilt as far as the trackpad's shape allows" {
+    for fingers in [3u64, 4] {
+        // The limit is 1.6 times as far along as across, or 32 degrees on glass.
+        let cases: Vec<(f64, bool, bool)> = [(0.09, false, true), (0.10, false, false), (0.07, true, false), (-0.09, false, true), (-0.10, false, false)]
+        for (dy, vertical, opens) in cases {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+            swipe_sample(mut keys, hand_at(fingers, 0.0, 0.0), 0.0, false, false)
+            swipe_sample(mut keys, hand_at(fingers, 0.1, dy), 0.1, false, false)
+            assert keys.swipe.open == opens
+        }
+    }
+}
+
 test "interrupted swipes cannot accept or reopen before release" {
     for fault in 0..9 {
         let keys = SwitchKeys { config: SwitchConfig { keyboard: false, fingers: 3 } }
@@ -160,7 +173,7 @@ test "interrupted swipes cannot accept or reopen before release" {
         if fault == 0 {
             assert switch_key_event(mut keys, 10, 53, 0)
             assert switch_key_event(mut keys, 11, 53, 0)
-        } else if fault == 1 { assert !switch_key_event(mut keys, 1, 0, 0) }
+        } else if fault == 1 { assert !switch_key_event(mut keys, 10, 0, 0) }
         else if fault == 2 { assert !switch_key_event(mut keys, 10, 48, 0x80000) }
         else if fault == 3 { swipe_sample(mut keys, hand_at(4, 0.2, 0.0), 0.2, false, false) }
         else if fault == 4 { swipe_sample(mut keys, hand_at(2, 0.2, 0.0), 0.2, false, false) }
@@ -305,6 +318,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
         }
         defer restore_swipe_preferences(prefs)
         Mac.remove_key(defaults(), ns("switchReverseRows"))
+        Mac.remove_key(defaults(), ns("switchReverseVertical"))
         defer std.hot.with_box_mut<App, ()>(token) { state => stop_keyboard(mut state) }
         for name in ["optionTab", "switchPosition", "switchDisplay"] { Mac.save_integer(defaults(), 0, ns(name)) }
         let counts: Vec<u32> = [3, 4]

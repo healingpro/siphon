@@ -1,6 +1,6 @@
 namespace siphon
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Contact { id: i64, slot: i64, x: f64, y: f64 }
 
 // Follow fingers, not hands. One frame can hold fingers of a canceled hand next
@@ -69,6 +69,11 @@ priv fn swipe_steps(travel: f64, previous: i64, second_step: f64) -> i64 {
     steps * sign
 }
 
+// Coordinates run from 0 to 1 on both axes, but trackpads are wider than tall, so
+// a slight tilt of a sideways swipe looks steep. A MacBook Pro's is 0.62 as tall
+// as wide, a Magic Trackpad's 0.72.
+priv const TRACKPAD_ASPECT: f64 = 0.65
+
 // Contacts touch. Resting fingers can't swipe, but they haven't lifted either.
 priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, lifted: bool, cancelled: bool,
                      resting: Vec<Contact> = [], landed: bool = false) {
@@ -128,6 +133,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     let lowest = 1.0
     let highest = -1.0
     let cross_total = 0.0
+    let tilt_total = 0.0
     let cross_low = 1.0
     let cross_high = -1.0
     let off_axis: u64 = 0
@@ -143,28 +149,31 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         let dy = c.y - start.y
         let along = if keys.config.vertical { dy } else { dx }
         let across = if keys.config.vertical { dx } else { dy }
-        if across.abs() >= 0.10 {
-            // Once locked on, one trailing finger can arc across the pad.
+        let tilt = if keys.config.vertical { across } else { across * TRACKPAD_ASPECT }
+        if !keys.swipe.open && tilt.abs() >= 0.10 { cancel_swipe(mut keys); return }
+        if keys.swipe.open && across.abs() >= 0.10 {
+            // Once locked on, one trailing finger can arc across the pad. Real
+            // four-finger flicks drifted 0.19 sideways while moving 0.27 along.
             // Cancel if most fingers turn away from the selected axis.
-            if !keys.swipe.open || required != 3 { cancel_swipe(mut keys); return }
             // During reversal the along-axis distance goes through zero.
             // Judge drift against the hand's reach before that reversal.
-            if keys.config.vertical && across.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
+            if (keys.config.vertical || required == 4) && across.abs() >= std.f64.max(along.abs(), keys.swipe.reach) { off_axis += 1 }
         }
         cross_low = std.f64.min(cross_low, across)
         cross_high = std.f64.max(cross_high, across)
         cross_total += across
-        let aligned = along.abs() >= (if required == 3 { 1.3 } else { 2.0 }) * across.abs()
+        tilt_total += tilt
+        let aligned = along.abs() >= 1.3 * tilt.abs()
         forward = forward && aligned && along * scale >= 0.03
         backward = backward && aligned && along * scale <= -0.03
         total += along
         lowest = std.f64.min(lowest, along)
         highest = std.f64.max(highest, along)
     }
-    if off_axis >= 2 { cancel_swipe(mut keys); return }
+    if off_axis * 2 > required { cancel_swipe(mut keys); return }
     if !keys.swipe.open {
         if !forward && !backward { return }
-        if required == 3 && total.abs() < 1.6 * cross_total.abs() { return }
+        if total.abs() < 1.6 * tilt_total.abs() { return }
         keys.swipe.browse_after = time + 0.25
         if required == 3 { keys.swipe.second_step = 0.09 }
     }
@@ -191,7 +200,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     keys.swipe.travel = travel
     keys.swipe.reach = std.f64.max(keys.swipe.reach, travel.abs())
     let scaled = travel * scale
-    if required == 3 && time < keys.swipe.browse_after {
+    if time < keys.swipe.browse_after {
         keys.swipe.second_step = std.f64.max(keys.swipe.second_step, scaled.abs() + 0.05)
     }
     let steps = swipe_steps(scaled, keys.swipe.steps, keys.swipe.second_step)
@@ -212,44 +221,18 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     keys.swipe.lower = lower
     keys.swipe.open = true
     keys.swipe.steps = steps
-    keys.commands.push(if lower { .Lower(steps) } else { .Swipe(steps) })
+    // Digitizer y grows downward, and moving up is next unless reversed.
+    let flipped = keys.config.vertical && !keys.config.reverse_vertical
+    keys.commands.push(if lower { .Lower(steps) } else { .Swipe(if flipped { -steps } else { steps }) })
 }
 
 // A finger as the trackpad reports it. Mask bit 1 marks a change of touching, 7 a
 // canceled touch and 9 a resting one.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Touch { contact: Contact, mask: i64, touching: bool }
 
 priv fn three_slots(hand: Vec<Contact>) -> bool {
     hand.len() == 3 && hand[0].slot != hand[1].slot && hand[0].slot != hand[2].slot && hand[1].slot != hand[2].slot
-}
-
-// A built-in trackpad can reassign one or all three identities while
-// the same slots keep touching. Require an explicit identity update
-// (0x20) and continuous positions. A stationary finger can be renumbered too.
-priv fn renumbered_hand(previous: Vec<Contact>, fingers: Vec<Touch>) -> bool {
-    if fingers.len() != 3 || !three_slots(previous) { return false }
-    if !fingers.any({ f => f.mask & 0x20 != 0 }) { return false }
-    let changed = false
-    for f in fingers {
-        let c = f.contact
-        if !f.touching || (f.mask & (1 | 2 | 128 | 512)) != 0 || c.id <= 0 { return false }
-        let .Some(i) = previous.find_index({ old => old.slot == c.slot }) else { return false }
-        let old = previous[i]
-        if fingers.any({ other => other.contact.slot != c.slot && other.contact.id == c.id }) { return false }
-        if (old.x - c.x).abs() > 0.05 || (old.y - c.y).abs() > 0.05 { return false }
-        if c.id != old.id {
-            if f.mask != 0x20 && f.mask != 0x60 && f.mask != 0x24 && f.mask != 0x64 { return false }
-            changed = true
-        }
-    }
-    changed && previous.all({ c => fingers.any({ f => f.contact.slot == c.slot }) })
-}
-
-priv fn update_identities(mut contacts: Vec<Contact>, fingers: Vec<Touch>) {
-    for c in mut contacts {
-        if fingers.find_index({ f => f.contact.slot == c.slot }) is .Some(i) { c.id = fingers[i].contact.id }
-    }
 }
 
 // Leaving range can clear the identity in the same frame as the lift.
@@ -264,28 +247,40 @@ priv fn cleared_lift(origin: Vec<Contact>, fingers: Vec<Touch>, up: Touch) -> bo
     true
 }
 
-// Following a partial lift, macOS can renumber the remaining slots
-// together. Only follow explicit, position-continuous identity changes.
-priv fn renumber_survivors(mut swipe: SwitchSwipe, fingers: Vec<Touch>) {
-    if !swipe.open || swipe.origin.len() >= 3 { return }
-    for c in mut swipe.origin {
-        let .Some(i) = fingers.find_index({ f => f.contact.slot == c.slot }) else { continue }
-        let f = fingers[i]
-        if fingers.any({ other => other.contact.slot == c.slot && other.contact.id != f.contact.id }) { continue }
-        let cleared = !f.touching && f.contact.id == 0 && (f.mask == 3 || f.mask == 67)
-        let changed = f.contact.id > 0 && f.contact.id != c.id && (f.mask == 32 || f.mask == 96
-            || f.mask == 36 || f.mask == 100 || (!f.touching && (f.mask == 34 || f.mask == 98)))
-        if !cleared && !changed { continue }
-        if fingers.any({ other => other.contact.slot != c.slot && other.touching && other.contact.id == f.contact.id }) { continue }
-        let .Some(j) = swipe.here.find_index({ old => old.slot == c.slot && old.id == c.id }) else { continue }
-        let old = swipe.here[j]
-        if (old.x - f.contact.x).abs() <= 0.05 && (old.y - f.contact.y).abs() <= 0.05 { c.id = f.contact.id }
+// How far a finger can move between two frames, as a part of the trackpad.
+// Real three-finger swipes reached 0.12.
+priv const FINGER_JUMP: f64 = 0.15
+
+// macOS renumbers fingers that never lifted, often in the frame where another
+// one lifts, and clears the identity of the one that does. The slot stays.
+// Follow it only when the frame says so: an identity change without a landing,
+// or a lift. Escape and tap resets must still block these fingers until lift.
+priv fn follow_slots(mut swipe: SwitchSwipe, fingers: Vec<Touch>) {
+    for old in swipe.here.clone() {
+        let same = fingers.filter { f => f.contact.slot == old.slot }
+        if same.len() != 1 { continue }
+        let f = same[0]
+        if f.contact.id == old.id { continue }
+        let cleared = f.contact.id == 0 && f.mask & 1 != 0
+        let lifting = !f.touching && f.mask & 2 != 0 && (cleared || f.mask & 0x20 != 0)
+        let renumbered = f.touching && f.contact.id > 0 && f.mask & 0x20 != 0 && f.mask & (1 | 2 | 128 | 512) == 0
+        if !lifting && !renumbered { continue }
+        // Two fingers in one frame can't share a number.
+        if f.contact.id != 0 && fingers.any({ o => o.contact.slot != old.slot && o.contact.id == f.contact.id }) { continue }
+        if (old.x - f.contact.x).abs() > FINGER_JUMP || (old.y - f.contact.y).abs() > FINGER_JUMP { continue }
+        for c in mut swipe.origin { if c.slot == old.slot && c.id == old.id { c.id = f.contact.id } }
+        for c in mut swipe.spent { if c.slot == old.slot && c.id == old.id { c.id = f.contact.id } }
     }
 }
 
 // Only a finger that reports its own lift can accept. A finger that is missing,
 // canceled or no longer touching without that report is gone too, but cancels.
 priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, time: f64) {
+    // Right after a lift, macOS can repeat the frame from before it, 0.2 to 0.4 ms
+    // later. The finger that lifted would seem to be back.
+    let since = time - keys.swipe.time
+    if !cancelled && since > 0.0 && since < 0.002 && fingers == keys.earlier && keys.frame.any({ f => !f.touching && f.mask & 2 != 0 }) { return }
+    keys.earlier = std.mem.replace(mut keys.frame, fingers.clone())
     if cancelled && fingers.is_empty() {
         // It names no finger, so those from the last frame still have to lift.
         expire_swipe(mut keys, time)
@@ -293,12 +288,7 @@ priv fn swipe_frame(mut keys: SwitchKeys, fingers: Vec<Touch>, cancelled: bool, 
         cancel_swipe(mut keys)
         return
     }
-    if !cancelled && keys.config.fingers == 3 && renumbered_hand(keys.swipe.here, fingers) {
-        // Escape and tap resets must still block these fingers until lift.
-        update_identities(mut keys.swipe.origin, fingers)
-        update_identities(mut keys.swipe.spent, fingers)
-    }
-    if !cancelled && keys.config.fingers == 3 { renumber_survivors(mut keys.swipe, fingers) }
+    if !cancelled { follow_slots(mut keys.swipe, fingers) }
     let contacts: Vec<Contact> = []
     let resting: Vec<Contact> = []
     let landed: bool = false
