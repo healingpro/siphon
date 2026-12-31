@@ -12,7 +12,7 @@ Use a conventional commit title in plain language, such as "fix(web): new thread
 - **After:** <!-- Show the same case after the change. -->
 
 <!-- For graphical changes, name the tested commit and macOS/Dock settings.
-Link regular CI and Graphical regression separately. Note skipped checks, failed
+Link regular CI and any optional compatibility runs separately. Note skipped checks, failed
 attempts, retries and anything still unverified. See tests/README.md. -->
 
 ## Merge Danger
