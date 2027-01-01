@@ -1877,6 +1877,9 @@ priv struct KeyModel {
     last_frame: f64 = 0.0
     flick_time: f64 = 0.0
     reach: i64 = 0
+    // Where and when its speed was last read.
+    mark: i64 = 0
+    mark_time: f64 = 0.0
 }
 
 // The swipe is over. Every finger that siphon knows has to lift.
@@ -2020,13 +2023,20 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
     }
     // The model sends frames together or several seconds apart. Treat the
     // first batch as a flick, then count further travel in thousandths.
-    let distance = (x - model.from).abs() * 10
-    if distance != 0 && !swiping { model.flick_time = time; model.reach = 0 }
-    if time == model.flick_time { model.reach = std.num.max(model.reach, distance) }
-    let boundary: i64 = std.num.max(90, model.reach + 50)
-    let sign: i64 = if x < model.from { -1 } else { 1 }
+    let travel = (x - model.from) * 10
+    if travel != 0 && !swiping { model.flick_time = time; model.reach = 0; model.mark = travel; model.mark_time = time }
+    // A hand that hardly moved for seconds rests, and a rest on the next window ends the flick there.
+    let rests = model.steps.abs() == 1 && (travel - model.mark).abs().to_f64() < 20.0 * (time - model.mark_time)
+    if time > model.mark_time { model.mark = travel; model.mark_time = time }
+    if (rests || time == model.flick_time) && travel.abs() > model.reach.abs() { model.reach = travel }
+    let sign: i64 = if travel < 0 { -1 } else { 1 }
+    let distance = travel * sign
     let prior = sign * model.steps
-    let steps: i64 = if distance == 0 { 0 } else { sign }
+    // The flick ends on the next window. More than halfway back is the original, and so is
+    // as much past the start.
+    let home: i64 = std.num.max(30, model.reach.abs() / 2)
+    let boundary: i64 = std.num.max(90, std.num.max(home, model.reach * sign) + 50)
+    let steps: i64 = if distance < home - (if prior >= 1 { 12 } else { 0 }) { 0 } else { sign }
     if distance >= boundary - (if prior >= 2 { 12 } else { 0 }) { steps = 2 * sign }
     if distance >= boundary + 50 - (if prior >= 3 { 12 } else { 0 }) { steps = 3 * sign }
     if distance >= boundary + 100 - (if prior >= 4 { 12 } else { 0 }) { steps = 4 * sign }
@@ -2696,9 +2706,11 @@ test "a finger slipping over the edge holds the highlighted window and can rejoi
     for edge in [0u64, 2] {
         for vertical in [false, true] {
             let keys = SwitchKeys { config: SwitchConfig { fingers: 3, vertical } }
+            // A window is 0.05 of the width away, whichever way the hand swipes.
+            let unit = if vertical { TRACKPAD_ASPECT } else { 1.0 }
             for x in [0.3f64, 0.36] {
                 let frame = hand(x)
-                if vertical { for f in mut frame { f.contact.y = 1.0 - x; f.contact.x = 0.3 } }
+                if vertical { for f in mut frame { f.contact.y = 0.7 - (x - 0.3) / unit; f.contact.x = 0.3 } }
                 swipe_frame(mut keys, frame, false, x)
             }
             let pair = hand(0.36)
@@ -2714,7 +2726,7 @@ test "a finger slipping over the edge holds the highlighted window and can rejoi
             assert keys.commands == [.Swipe(1)] && keys.swipe.open
             for f in mut back {
                 f.mask = 4
-                if vertical { f.contact.y -= 0.06 } else { f.contact.x += 0.06 }
+                if vertical { f.contact.y -= 0.06 / unit } else { f.contact.x += 0.06 }
             }
             swipe_frame(mut keys, back, false, 0.75)
             assert keys.commands == [.Swipe(1), .Swipe(2)]

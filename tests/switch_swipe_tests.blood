@@ -40,7 +40,8 @@ priv fn post_contacts(count: u32, phase: TouchPhase, vertical: bool, distance: f
         let resting = phase == .Rest && i == count
         let offset = if resting { 0.0 } else { distance }
         let x = 0.32 + 0.05 * i.to_f64() + (if vertical { 0.0 } else { offset })
-        let y = 0.45 + dy - (if vertical { offset } else { 0.0 })
+        // Swipes up cover the same distance on the glass, so they need more room.
+        let y = if vertical { 0.7 - offset / TRACKPAD_ASPECT } else { 0.45 + dy }
         let id = if phase == .Replace && i == 1 || phase == .ForeignLift { 42 } else { i }
         let edge = phase == .Edge && i == count
         let flags: u32 = if edge { 66 } else if phase == .Return && i == count { 98 } else if resting { 512 } else { mask }
@@ -84,14 +85,20 @@ test "swipe sensitivity scales activation and cycling on both axes at every slid
             for sign in [-1.0f64, 1.0] {
                 let keys = SwitchKeys { config: SwitchConfig { vertical, fingers: 3, sensitivity: speed } }
                 swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
-                let time = 0.1
-                for step in [0.029f64, 0.031, 0.089, 0.091, 0.139, 0.141, 0.139, 0.135, 0.11, 0.07, 0.025, 0.01] {
+                let time = 0.0
+                // The second window is 6.2 mm or more past the first, also on a sensitive trackpad.
+                let second = std.f64.max(0.09, 0.031 + 0.005 * speed.to_f64())
+                // Cross each boundary within 20 ms, because a hand that waits below one rests there.
+                for (step, wait) in [(0.029f64, 0.1f64), (0.031, 0.02), (second - 0.001, 0.3), (second + 0.001, 0.02)
+                                     (second + 0.049, 0.3), (second + 0.051, 0.02), (second + 0.049, 0.3), (second + 0.045, 0.3)
+                                     (second + 0.02, 0.3), (second - 0.02, 0.3), (0.025, 0.3), (0.01, 0.3)] {
+                    time += wait
                     let d = step * sign * 10.0 / speed.to_f64()
-                    let hand = if vertical { hand_at(3, 0.0, -d) } else { hand_at(3, d, 0.0) }
+                    // The same distance on the glass both ways.
+                    let hand = if vertical { hand_at(3, 0.0, -d / TRACKPAD_ASPECT) } else { hand_at(3, d, 0.0) }
                     swipe_sample(mut keys, hand, time, false, false)
-                    time += 0.3
                 }
-                swipe_sample(mut keys, [], time, true, false)
+                swipe_sample(mut keys, [], time + 0.3, true, false)
                 let s: i64 = if sign < 0.0 { -1 } else { 1 }
                 assert keys.commands == [.Swipe(s), .Swipe(2*s), .Swipe(3*s), .Swipe(2*s), .Swipe(s), .Swipe(0), .Cancel]
             }
@@ -125,7 +132,7 @@ test "swipe tracks identities through reordering, skipped steps, reversal and st
 test "swipe rejects stationary, opposing, diagonal, duplicate and out of range contacts" {
     let hand = hand_at(3, 0.1, 0.0)
     let origin = hand_at(3, 0.0, 0.0)
-    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.1, 0.14)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
+    for c in [origin[0], hand_at(3, -0.04, 0.0)[0], hand_at(3, 0.04, 0.2)[0], hand[1], hand_at(3, 0.7, 0.0)[0]] {
         let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
         swipe_sample(mut keys, origin, 0.0, false, false)
         swipe_sample(mut keys, [c, hand[1], hand[2]], 0.1, false, false)
@@ -153,12 +160,27 @@ test "delayed Escape release cannot accept a canceled gesture" {
 
 test "a sideways swipe may tilt as far as the trackpad's shape allows" {
     for fingers in [3u64, 4] {
-        // The limit is 1.6 times as far along as across, or 32 degrees on glass.
-        let cases: Vec<(f64, bool, bool)> = [(0.09, false, true), (0.10, false, false), (0.07, true, false), (-0.09, false, true), (-0.10, false, false)]
+        // The limit is 55 degrees on glass, or 0.22 across for 0.1 along.
+        let cases: Vec<(f64, bool, bool)> = [(0.21, false, true), (0.23, false, false), (0.07, true, false), (-0.21, false, true), (-0.23, false, false)]
         for (dy, vertical, opens) in cases {
             let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
             swipe_sample(mut keys, hand_at(fingers, 0.0, 0.0), 0.0, false, false)
             swipe_sample(mut keys, hand_at(fingers, 0.1, dy), 0.1, false, false)
+            assert keys.swipe.open == opens
+        }
+    }
+}
+
+test "one steep finger doesn't stop a sideways flick" {
+    // One that leaves the others changes the hand's shape. Vertical swipes stay stricter.
+    let cases: Vec<(f64, bool, bool)> = [(0.15, false, true), (0.40, false, false), (0.084, true, false), (0.07, true, true)]
+    for fingers in [3u64, 4] {
+        for (across, vertical, opens) in cases {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+            swipe_sample(mut keys, hand_at(fingers, 0.0, 0.0), 0.0, false, false)
+            let hand = if vertical { hand_at(fingers, 0.0, 0.1) } else { hand_at(fingers, 0.1, 0.0) }
+            if vertical { hand[0].x += across } else { hand[0].y += across }
+            swipe_sample(mut keys, hand, 0.1, false, false)
             assert keys.swipe.open == opens
         }
     }
@@ -435,7 +457,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                     std.sys.Stdio.eprintln("verified contacts=$count vertical=$vertical sensitivity=$sensitivity grid down and up")
                     continue
                 }
-                let second = if count == 3 { 0.13 } else { 0.16 }
+                let second = if count == 3 { 0.13 } else { 0.18 }
                 touch_frame(extra, .Rest, second, [.Swipe(2)])
                 assert check_picker(token, a, c, panel) == panel
                 touch_frame(extra, .Rest, second + 0.05, [.Swipe(3)])
@@ -552,7 +574,7 @@ test "three fingers can reverse through the starting point on a shallow arc" {
     swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
     swipe_sample(mut keys, hand_at(3, 0.22, 0.04), 0.1, false, false)
     swipe_sample(mut keys, hand_at(3, 0.0, 0.11), 0.5, false, false)
-    swipe_sample(mut keys, hand_at(3, -0.07, 0.11), 0.6, false, false)
+    swipe_sample(mut keys, hand_at(3, -0.12, 0.11), 0.6, false, false)
     swipe_sample(mut keys, [], 0.7, true, false)
     assert keys.commands == [.Swipe(1), .Swipe(0), .Swipe(-1), .Accept]
 }
@@ -627,6 +649,201 @@ test "a staggered lift can clear the last IDs without a premature switch" {
     assert keys.commands == [.Swipe(1), .Accept]
 }
 
+// Move a hand through legs of millimetres a second along, across and seconds, in
+// frames 8 ms apart, then lift it. Along is right or up, across is down or right.
+// It begins off center to leave room for the first leg.
+priv fn glide(mut keys: SwitchKeys, legs: Vec<(f64, f64, f64)>, off: f64 = 0.22) {
+    let fingers = keys.config.fingers
+    let time: f64 = 0.0
+    let along: f64 = if legs[0].0 < 0.0 { off } else { -off }
+    let across: f64 = 0.0
+    for (forward, aside, seconds) in legs {
+        for _ in 0..(seconds / 0.008).to_i64() {
+            let hand = if keys.config.vertical { hand_at(fingers, across, -along / TRACKPAD_ASPECT) }
+                else { hand_at(fingers, along, across / TRACKPAD_ASPECT) }
+            swipe_sample(mut keys, hand, time, false, false)
+            time += 0.008
+            along += forward * 0.008 / 124.8
+            across += aside * 0.008 / 124.8
+        }
+    }
+    swipe_sample(mut keys, [], time, true, false)
+}
+
+test "a flick moves one window until the hand slows, then sliding on browses" {
+    for fingers in [3u64, 4] { for vertical in [false, true] { for sign in [-1.0f64, 1.0] {
+        let s: i64 = if sign < 0.0 { -1 } else { 1 }
+        let config = SwitchConfig { fingers, vertical }
+        // 45 mm in 0.6 s, then a hand that rests and creeps 5 mm on.
+        let flick = SwitchKeys { config }
+        glide(mut flick, [(75.0 * sign, 0.0, 0.6), (0.0, 0.0, 0.3), (10.0 * sign, 0.0, 0.5)])
+        assert flick.commands == [.Swipe(s), .Accept]
+        // The same flick, then 15 mm slowly and a rest. Windows are 6.2 mm apart.
+        let browse = SwitchKeys { config }
+        glide(mut browse, [(75.0 * sign, 0.0, 0.6), (15.0 * sign, 0.0, 1.1), (0.0, 0.0, 0.3)])
+        assert browse.commands == [.Swipe(s), .Swipe(2 * s), .Swipe(3 * s), .Accept]
+    } } }
+}
+
+test "where a flick creeps to a stop, a further window is a full step away" {
+    // 30 mm fast, 5 slowly, a rest, then a nudge of 5 or 8. Windows are 6.2 mm apart.
+    let cases: Vec<(f64, Vec<SwitchCommand>)> = [(5.0, [.Swipe(1), .Accept]), (8.0, [.Swipe(1), .Swipe(2), .Accept])]
+    for (fingers, vertical, total) in [(3u64, false, 0u64), (3, false, 10), (3, true, 0), (4, false, 0), (4, true, 0)] {
+        for (nudge, commands) in cases {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+            keys.swipe.grid_total = total
+            keys.swipe.grid_current = true
+            glide(mut keys, [(200.0, 0.0, 0.15), (15.0, 0.0, 0.33), (0.0, 0.0, 0.1), (40.0, 0.0, nudge / 40.0)])
+            assert keys.commands == commands
+        }
+    }
+}
+
+test "a fading flick is one window at any sensitivity" {
+    // 30 mm fast, then this far at 15 mm a second. A hand fades as far whatever the
+    // setting, so the next window takes 6.2 mm or more. Those after it follow the setting.
+    let cases: Vec<(i64, Vec<(f64, i64)>)> = [
+        (5, [(7.0, 1), (10.0, 1), (16.0, 2)]), (10, [(7.0, 1), (10.0, 2), (13.0, 2), (16.0, 3)])
+        (15, [(7.0, 1), (10.0, 2), (13.0, 3)]), (20, [(7.0, 1), (10.0, 2), (13.0, 3), (16.0, 4)])
+    ]
+    for (sensitivity, slides) in cases { for (fingers, vertical) in [(3u64, false), (3, true), (4, false), (4, true)] {
+        for (slow, windows) in slides {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical, sensitivity } }
+            glide(mut keys, [(200.0, 0.0, 0.15), (15.0, 0.0, slow / 15.0), (0.0, 0.0, 0.1)])
+            let commands: Vec<SwitchCommand> = [.Swipe(i) for i in 1i64..=windows]
+            commands.push(.Accept)
+            assert keys.commands == commands
+        }
+    } }
+}
+
+test "more than halfway back from a flick is the original window, and so is a little past the start" {
+    // 20 mm out, then this far back. A hand that changes its mind rarely stops right where it began.
+    let cases: Vec<(f64, Vec<SwitchCommand>)> = [
+        (7.0, [.Swipe(1), .Accept]), (13.0, [.Swipe(1), .Swipe(0), .Cancel]), (27.0, [.Swipe(1), .Swipe(0), .Cancel])
+        (33.0, [.Swipe(1), .Swipe(0), .Swipe(-1), .Accept]), (38.0, [.Swipe(1), .Swipe(0), .Swipe(-1), .Swipe(-2), .Accept])
+    ]
+    for sensitivity in [10i64, 15, 20] { for (vertical, total) in [(false, 0u64), (false, 5), (false, 10), (true, 0)] {
+        for (back, commands) in cases { for rest in [0.0f64, 0.3] {
+            // Five windows leave one column on either side.
+            if total == 5 && back > 33.0 { continue }
+            let keys = SwitchKeys { config: SwitchConfig { fingers: 3, vertical, sensitivity } }
+            keys.swipe.grid_total = total
+            keys.swipe.grid_current = true
+            glide(mut keys, [(200.0, 0.0, 0.1), (0.0, 0.0, rest), (-100.0, 0.0, back / 100.0), (0.0, 0.0, 0.1)], 0.05)
+            assert keys.commands == commands
+        } }
+    } }
+}
+
+test "a hand that lifts while it moves gets the window it last slowed down on" {
+    for (fingers, vertical) in [(3u64, false), (3, true), (4, false), (4, true)] { for sensitivity in [5i64, 10, 15, 20] {
+        let config = SwitchConfig { fingers, vertical, sensitivity }
+        // Slower than a flick but never still.
+        let steady = SwitchKeys { config }
+        glide(mut steady, [(45.0, 0.0, 0.95)])
+        assert steady.commands.contains(.Swipe(2))
+        assert steady.commands.slice(steady.commands.len() - 2, steady.commands.len()) == [.Swipe(1), .Accept]
+        // A flick, then 1 or 18 mm slowly and a stop. Going on fast for 40 mm changes nothing.
+        for slow in [1.0f64, 18.0] {
+            let legs: Vec<(f64, f64, f64)> = [(150.0, 0.0, 0.1), (15.0, 0.0, slow / 15.0), (0.0, 0.0, 0.3)]
+            let stopped = SwitchKeys { config }
+            glide(mut stopped, legs, 0.28)
+            legs.push((100.0, 0.0, 0.4))
+            let swept = SwitchKeys { config }
+            glide(mut swept, legs, 0.28)
+            assert swept.commands.len() > stopped.commands.len() + 1
+            assert swept.commands[swept.commands.len() - 2] == stopped.commands[stopped.commands.len() - 2]
+        }
+    } }
+    let cases: Vec<(Vec<(f64, f64, f64)>, i64)> = [
+        // Out, back and out again in one touch.
+        ([(150.0, 0.0, 0.1), (0.0, 0.0, 0.3), (-75.0, 0.0, 0.2), (150.0, 0.0, 0.3)], 1)
+        // Only one more window went by, or the hand pulled back. It gets the one it sees.
+        ([(150.0, 0.0, 0.1), (15.0, 0.0, 1.2), (0.0, 0.0, 0.1), (100.0, 0.0, 0.07)], 4)
+        ([(150.0, 0.0, 0.1), (15.0, 0.0, 1.2), (0.0, 0.0, 0.1), (-100.0, 0.0, 0.12)], 1)
+    ]
+    for (legs, window) in cases {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        glide(mut keys, legs)
+        assert keys.commands.contains(.Swipe(3))
+        assert keys.commands.slice(keys.commands.len() - 2, keys.commands.len()) == [.Swipe(window), .Accept]
+    }
+}
+
+test "a pause without frames before the lift is a stop" {
+    // Still fingers go quiet. The hand crossed three windows within 50 ms and lifted later, or at once.
+    let cases: Vec<(f64, Vec<SwitchCommand>)> = [
+        (0.3, [.Swipe(1), .Swipe(4), .Accept]), (0.01, [.Swipe(1), .Swipe(4), .Swipe(1), .Accept])
+    ]
+    for (wait, commands) in cases {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        for (x, time) in [(0.0f64, 0.0f64), (0.04, 0.05), (0.04, 0.4), (0.20, 0.45), (0.21, 0.47)] {
+            swipe_sample(mut keys, hand_at(3, x, 0.0), time, false, false)
+        }
+        swipe_sample(mut keys, [], 0.47 + wait, true, false)
+        assert keys.commands == commands
+    }
+}
+
+test "a hand that never reached 54 mm a second picks windows after a quarter second" {
+    for (fingers, vertical) in [(3u64, false), (3, true), (4, false), (4, true)] { for sensitivity in [10i64, 15, 20] {
+        for (speed, slides) in [(50.0f64, true), (58.0, false)] {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical, sensitivity } }
+            glide(mut keys, [(speed, 0.0, 26.0 / speed), (0.0, 0.0, 0.3)])
+            assert keys.commands.contains(.Swipe(2)) == slides && keys.commands.contains(.Accept)
+        }
+    } }
+}
+
+test "an arc keeps the row and a turn changes it, even within one flick" {
+    let cases: Vec<(f64, Vec<SwitchCommand>)> = [(0.8, [.Swipe(1), .Accept]), (1.7, [.Swipe(1), .Lower(1), .Accept])]
+    for (steep, commands) in cases {
+        for reverse_rows in [false, true] {
+            let keys = SwitchKeys { config: SwitchConfig { fingers: 3, reverse_rows } }
+            keys.swipe.grid_total = 10
+            let down = if reverse_rows { -1.0 } else { 1.0 }
+            // Sideways at first, then 39 or 60 degrees down for 16 mm or more.
+            glide(mut keys, [(150.0, 0.0, 0.08), (100.0, 100.0 * steep * down, 0.2)])
+            assert keys.commands == commands
+        }
+    }
+    // Past the last column the hand still moves sideways.
+    let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+    keys.swipe.grid_total = 5
+    keys.swipe.grid_current = true
+    glide(mut keys, [(150.0, 0.0, 0.08), (0.0, 0.0, 0.3), (100.0, 80.0, 0.4)])
+    assert keys.commands == [.Swipe(1), .Accept]
+}
+
+test "a finger that slips off the edge and returns keeps the row" {
+    // The hand went up or down before one finger slipped.
+    let cases: Vec<(f64, Vec<SwitchCommand>)> = [(-0.15, [.Swipe(1), .Accept]), (0.15, [.Swipe(1), .Lower(1), .Accept])]
+    for (height, commands) in cases {
+        let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
+        keys.swipe.grid_total = 10
+        keys.swipe.grid_current = true
+        swipe_frame(mut keys, hand(0.3), false, 0.0)
+        swipe_frame(mut keys, hand(0.36), false, 0.1)
+        let moved = hand(0.36)
+        for f in mut moved { f.contact.y += height }
+        swipe_frame(mut keys, moved, false, 0.4)
+        let pair = moved.clone()
+        pair[2].touching = false
+        pair[2].mask = 66
+        swipe_frame(mut keys, pair, false, 0.5)
+        moved[2].mask = 98
+        moved[2].contact.id = 9
+        moved[2].contact.slot = 9
+        swipe_frame(mut keys, moved, false, 0.7)
+        moved[2].mask = 4
+        for i in 1..5 { swipe_frame(mut keys, moved, false, 0.7 + i.to_f64() * 0.05) }
+        for f in mut moved { f.touching = false; f.mask = 2 }
+        swipe_frame(mut keys, moved, false, 1.0)
+        assert keys.commands == commands
+    }
+}
+
 test "a long sweep can reverse one column without retracing the overshoot" {
     for sign in [-1.0f64, 1.0] {
         let keys = SwitchKeys { config: SwitchConfig { fingers: 3 } }
@@ -635,7 +852,7 @@ test "a long sweep can reverse one column without retracing the overshoot" {
         keys.swipe.grid_total = 10
         keys.swipe.grid_current = true
         swipe_sample(mut keys, hand_at(3, sign * 0.19, 0.0), 0.2, false, false)
-        assert keys.swipe.steps.abs() == 1 && keys.swipe.second_step <= 0.11
+        assert keys.swipe.steps.abs() == 1
         swipe_sample(mut keys, hand_at(3, sign * 0.32, 0.0), 0.5, false, false)
         assert keys.swipe.steps.abs() == 2
         swipe_sample(mut keys, hand_at(3, sign * 0.27, 0.0), 0.6, false, false)
