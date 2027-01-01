@@ -59,7 +59,7 @@ Along the swipe, as a part of the trackpad's width on both axes, before dividing
 | 0.03 | Opens the picker on the next window |
 | `flick` | Where the opening flick ended. All of it is one window, however long |
 | Half of `flick`, at least 0.03 | Going back to the original window |
-| `flick` + 0.05, at least 0.09 for three fingers and 0.15 for four, then 0.05 each | Further windows |
+| `flick` + 0.05, at least 0.09 for three fingers and 0.15 for four, then 0.05 each | Further windows. Above 1× the first still takes 6.2 mm past the flick, because a hand fades as far at any setting |
 | 0.012 | Hysteresis for all of these |
 
 The rest doesn't depend on sensitivity:

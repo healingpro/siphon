@@ -30,8 +30,8 @@ priv fn real_touches(name: str) -> Vec<Vec<RealFrame>> needs { std.sys.Host } fa
     found
 }
 
-priv fn replay(frames: Vec<RealFrame>, fingers: u64, vertical: bool) -> SwitchKeys {
-    let keys = SwitchKeys { config: SwitchConfig { fingers, vertical } }
+priv fn replay(frames: Vec<RealFrame>, fingers: u64, vertical: bool, sensitivity: i64 = 10) -> SwitchKeys {
+    let keys = SwitchKeys { config: SwitchConfig { fingers, vertical, sensitivity } }
     for f in frames { swipe_frame(mut keys, f.touches, false, 10.0 + f.time) }
     keys
 }
@@ -195,11 +195,12 @@ test "real hands: a flick moves one window and a slow slide browses" {
     provide { std.sys.Host } {
         for fingers in [3u64, 4] {
             for (name, vertical, sign) in (if fingers == 3 { three_swipes() } else { four_swipes() }) {
-                for frames in real_touches(name)? {
-                    let commands = replay(frames, fingers, vertical).commands
-                    if name.starts_with("three-slow") { assert commands.contains(.Swipe(3 * sign)) }
+                for frames in real_touches(name)? { for sensitivity in [5i64, 10, 15, 20] {
+                    let commands = replay(frames, fingers, vertical, sensitivity).commands
+                    let far: i64 = if sensitivity == 5 { 2 } else { 3 }
+                    if name.starts_with("three-slow") { assert commands.contains(.Swipe(far * sign)) }
                     else { assert commands == [.Swipe(sign), .Accept] }
-                }
+                } }
             }
         }
     }

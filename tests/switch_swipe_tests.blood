@@ -86,9 +86,12 @@ test "swipe sensitivity scales activation and cycling on both axes at every slid
                 let keys = SwitchKeys { config: SwitchConfig { vertical, fingers: 3, sensitivity: speed } }
                 swipe_sample(mut keys, hand_at(3, 0.0, 0.0), 0.0, false, false)
                 let time = 0.0
+                // The second window is 6.2 mm or more past the first, also on a sensitive trackpad.
+                let second = std.f64.max(0.09, 0.031 + 0.005 * speed.to_f64())
                 // Cross each boundary within 20 ms, because a hand that waits below one rests there.
-                for (step, wait) in [(0.029f64, 0.1f64), (0.031, 0.02), (0.089, 0.3), (0.091, 0.02), (0.139, 0.3), (0.141, 0.02),
-                                     (0.139, 0.3), (0.135, 0.3), (0.11, 0.3), (0.07, 0.3), (0.025, 0.3), (0.01, 0.3)] {
+                for (step, wait) in [(0.029f64, 0.1f64), (0.031, 0.02), (second - 0.001, 0.3), (second + 0.001, 0.02)
+                                     (second + 0.049, 0.3), (second + 0.051, 0.02), (second + 0.049, 0.3), (second + 0.045, 0.3)
+                                     (second + 0.02, 0.3), (second - 0.02, 0.3), (0.025, 0.3), (0.01, 0.3)] {
                     time += wait
                     let d = step * sign * 10.0 / speed.to_f64()
                     // The same distance on the glass both ways.
@@ -454,7 +457,7 @@ test "live simulated trackpad contacts switch windows through the session tap" {
                     std.sys.Stdio.eprintln("verified contacts=$count vertical=$vertical sensitivity=$sensitivity grid down and up")
                     continue
                 }
-                let second = if count == 3 { 0.13 } else { 0.16 }
+                let second = if count == 3 { 0.13 } else { 0.18 }
                 touch_frame(extra, .Rest, second, [.Swipe(2)])
                 assert check_picker(token, a, c, panel) == panel
                 touch_frame(extra, .Rest, second + 0.05, [.Swipe(3)])
@@ -694,6 +697,24 @@ test "where a flick creeps to a stop, a further window is a full step away" {
             assert keys.commands == commands
         }
     }
+}
+
+test "a fading flick is one window at any sensitivity" {
+    // 30 mm fast, then this far at 15 mm a second. A hand fades as far whatever the
+    // setting, so the next window takes 6.2 mm or more. Those after it follow the setting.
+    let cases: Vec<(i64, Vec<(f64, i64)>)> = [
+        (5, [(7.0, 1), (10.0, 1), (16.0, 2)]), (10, [(7.0, 1), (10.0, 2), (13.0, 2), (16.0, 3)])
+        (15, [(7.0, 1), (10.0, 2), (13.0, 3)]), (20, [(7.0, 1), (10.0, 2), (13.0, 3), (16.0, 4)])
+    ]
+    for (sensitivity, slides) in cases { for (fingers, vertical) in [(3u64, false), (3, true), (4, false), (4, true)] {
+        for (slow, windows) in slides {
+            let keys = SwitchKeys { config: SwitchConfig { fingers, vertical, sensitivity } }
+            glide(mut keys, [(200.0, 0.0, 0.15), (15.0, 0.0, slow / 15.0), (0.0, 0.0, 0.1)])
+            let commands: Vec<SwitchCommand> = [.Swipe(i) for i in 1i64..=windows]
+            commands.push(.Accept)
+            assert keys.commands == commands
+        }
+    } }
 }
 
 test "more than halfway back from a flick is the original window, and past the start the other one" {

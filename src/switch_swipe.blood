@@ -177,7 +177,8 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     }
     // The next window is as far away up or down as it is sideways.
     let unit = if keys.config.vertical { TRACKPAD_ASPECT } else { 1.0 }
-    let scale = unit * keys.config.sensitivity.to_f64() / 10.0
+    let sensitivity = keys.config.sensitivity.to_f64() / 10.0
+    let scale = unit * sensitivity
     let total = 0.0
     let lowest = 1.0
     let highest = -1.0
@@ -274,7 +275,8 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     // and the next where it ended, so more than halfway back selects the original.
     let flick = if scaled < 0.0 { -keys.swipe.flick } else { keys.swipe.flick }
     let first = std.f64.max(0.03, flick / 2.0)
-    let second = std.f64.max(if required == 3 { 0.09 } else { 0.15 }, flick + 0.05)
+    // A hand fades as far at any setting, so leaving the flick takes 6 mm or more.
+    let second = std.f64.max(if required == 3 { 0.09 } else { 0.15 }, flick + 0.05 * std.f64.max(1.0, sensitivity))
     // Discard motion beyond the last column. A small reversal should
     // move back one card even after a sweep to the edge of the pad.
     if keys.swipe.grid_total > 0 {
