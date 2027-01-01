@@ -58,7 +58,7 @@ Along the swipe, as a part of the trackpad's width on both axes, before dividing
 |---|---|
 | 0.03 | Opens the picker on the next window |
 | `flick` | Where the opening flick ended. All of it is one window, however long |
-| Half of `flick`, at least 0.03 | Going back to the original window |
+| Half of `flick`, at least 0.03 | Going back to the original window. It reaches as far past the start, and the window on the other side begins there |
 | `flick` + 0.05, at least 0.09 for three fingers and 0.15 for four, then 0.05 each | Further windows. Above 1× the first still takes 6.2 mm past the flick, because a hand fades as far at any setting |
 | 0.012 | Hysteresis for all of these |
 
@@ -66,7 +66,8 @@ The rest doesn't depend on sensitivity:
 
 | Value | Purpose |
 |---|---|
-| `BROWSE_SPEED`, 0.24 of the width a second (30 mm) | The flick lasts while the hand is faster, plus 0.12 s, and at least 0.25 s |
+| `BROWSE_SPEED`, 0.24 of the width a second (30 mm) | The flick lasts while the hand is faster, plus 0.12 s, and at least 0.25 s. A hand that lifts faster than this gets the window it last slowed down on, or the next one, if more than one went by since |
+| `FLICK_SPEED`, 0.43 (54 mm) | A hand that never got this fast is sliding after 0.25 s. The gap is narrow: one slide ran at up to 52, long flicks at 56 or more |
 | `REST_SPEED`, 0.02 (2.5 mm) | A hand this slow on the next window ends the flick there |
 | 0.75 | To open, the movements of all fingers taken as one arrow must point within 30 degrees of a pure slide |
 | 0.8 of the hand's reach, between 0.10 and 0.16 | How much the distances between fingers may change (root mean square, as a part of the width) before an open swipe cancels |
@@ -96,7 +97,8 @@ From 189 recordings and three live trials on macOS 27.4 with the built-in trackp
 - **macOS can repeat an old frame right after a lift.** An exact copy of the frame from before the lift arrives 0.2 to 0.4 ms later with a newer timestamp, so the lifted finger seems to be back. It canceled 3 of 15 vertical three-finger swipes in a live trial. `swipe_frame` skips it.
 - **Hands arc.** In quick four-finger flicks one finger drifted up to 0.19 sideways while all four moved the right way. Judge most fingers, not the worst one: a rule that canceled on any finger lost 4 of 5 live flicks. Sideways flicks also dropped by up to 28 mm, as far as a turn to the lower row (15 to 33). Direction separates them: flicks stayed under 30 degrees, turns were over 70.
 - **Distance can't tell a flick from browsing.** Single flicks went 13 to 86 mm, slow slides across several windows 23 to 40. Speed can: slow slides averaged 10 to 20 mm a second, sideways flicks over 100. Some flicks then crept on for another 8 to 17 mm, so a rest counts too.
-- **Going back stops short of the start.** Hands that went back on purpose covered 80 to 84 percent of the way. Hands that slipped off the edge and settled again covered 32 to 38, so halfway separates them.
+- **Going back rarely ends at the start.** Hands that went back on purpose stopped up to 10 mm before it or 2.6 mm past it, so the original window needs room on both sides. Hands that slipped off the edge and settled again covered 32 to 38, so halfway separates them.
+- **A hand stops before it picks.** In slow slides the hand moved at 0 to 8 mm a second when it lifted, and lifting moved it by less than 0.5 mm. Swipes that lifted on the way ran at 53 or more. So a fast lift says nothing about the windows that flew by.
 - **Renumbering is normal.** Identities changed about 1,400 times, often for the remaining fingers in the frame where another lifts. Slots stayed.
 - **Fast fingers jump.** A renumbered finger moved up to 0.12 between frames in three-finger swipes, and up to 0.16 in five-finger pinches. An earlier limit of 0.05 lost them and canceled the swipe. Following slots within 0.15 raised the swipes that switch windows from 22 to 58 of 63. The rules above and `TRACKPAD_ASPECT` brought it to 62, and judging a sideways swipe by the whole hand instead of each finger to 63. `real_touches_tests.blood` also replays every swipe turned, stretched, and at half to double speed. Extend it before you change a limit: a value that passes only the recordings may break a few degrees away.
 - **Compare the whole movement with a pure slide,** in which every finger moves alike. Taking all finger movements as one arrow, real swipes pointed at most 22 degrees away from a slide when the picker opened, pinches and twists in place at least 35. A pinch that slides can begin as a pure slide, so the distances between fingers count while the picker is open. Real swipes changed them by up to 18 mm, pinches that slid by 34 or more.

@@ -2028,13 +2028,14 @@ priv fn model_frame(mut model: KeyModel, moves: Vec<(Print, Finger)>, x: i64, ca
     // A hand that hardly moved for seconds rests, and a rest on the next window ends the flick there.
     let rests = model.steps.abs() == 1 && (travel - model.mark).abs().to_f64() < 20.0 * (time - model.mark_time)
     if time > model.mark_time { model.mark = travel; model.mark_time = time }
-    if (rests || time == model.flick_time) && (travel * model.reach <= 0 || travel.abs() > model.reach.abs()) { model.reach = travel }
+    if (rests || time == model.flick_time) && travel.abs() > model.reach.abs() { model.reach = travel }
     let sign: i64 = if travel < 0 { -1 } else { 1 }
     let distance = travel * sign
     let prior = sign * model.steps
-    // The flick ends on the next window. More than halfway back is the original.
-    let home: i64 = std.num.max(30, model.reach * sign / 2)
-    let boundary: i64 = std.num.max(90, model.reach * sign + 50)
+    // The flick ends on the next window. More than halfway back is the original, and so is
+    // as much past the start.
+    let home: i64 = std.num.max(30, model.reach.abs() / 2)
+    let boundary: i64 = std.num.max(90, std.num.max(home, model.reach * sign) + 50)
     let steps: i64 = if distance < home - (if prior >= 1 { 12 } else { 0 }) { 0 } else { sign }
     if distance >= boundary - (if prior >= 2 { 12 } else { 0 }) { steps = 2 * sign }
     if distance >= boundary + 50 - (if prior >= 3 { 12 } else { 0 }) { steps = 3 * sign }

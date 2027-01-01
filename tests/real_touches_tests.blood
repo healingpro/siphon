@@ -132,7 +132,9 @@ test "real hands: swipes still move one window when tilted, stretched, slowed or
                     let commands = replay(frames, fingers, vertical).commands
                     // Slow slides go further.
                     if slow { assert commands.contains(.Swipe(2 * sign)) && commands.contains(.Accept) }
-                    else if commands != [.Swipe(sign), .Accept] { assert commands.is_empty(); continue }
+                    // At half speed a flick can show further windows, but still opens the next one.
+                    else if commands.is_empty() { continue }
+                    else { assert commands.slice(commands.len() - 2, commands.len()) == [.Swipe(sign), .Accept] && (pace < 1.0 || commands.len() == 2) }
                     worked[axis] += 1
                     // A swipe up or down is never a sideways one, until it tilts far.
                     if vertical && turn.abs() <= 15 { assert replay(frames, fingers, false).commands.is_empty() }

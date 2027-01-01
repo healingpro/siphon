@@ -25,6 +25,10 @@ priv struct SwitchSwipe {
     mark_time: f64 = 0.0
     mark_along: f64 = 0.0
     mark_across: f64 = 0.0
+    // Its speed then, the highest so far, and the window it last slowed down on.
+    speed: f64 = 0.0
+    peak: f64 = 0.0
+    picked: i64 = 0
     reach: f64 = 0.0
     steps: i64 = 0
     time: f64 = 0.0
@@ -89,6 +93,10 @@ priv const SIDEWAYS: f64 = 0.7
 // 30 mm a second as a part of the trackpad's width. Slow slides averaged 10 to 20.
 priv const BROWSE_SPEED: f64 = 0.24
 
+// A flick takes up to 0.6 s if the hand was this fast, which is 54 mm a second. Slower
+// hands are sliding after 0.25 s. Slides ran at up to 52, longer flicks at 56 or more.
+priv const FLICK_SPEED: f64 = 0.43
+
 // A hand slower than 2.5 mm a second rests.
 priv const REST_SPEED: f64 = 0.02
 
@@ -115,10 +123,35 @@ priv fn apart(a: Contact, b: Contact) -> f64 {
     std.f64.sqrt(x * x + y * y)
 }
 
+// Read speed over 40 ms or more, because single frames jitter.
+priv fn hand_speed(swipe: SwitchSwipe, travel: f64, unit: f64, time: f64) -> f64 {
+    let took = time - swipe.mark_time
+    if took < 0.04 { swipe.speed } else { (travel - swipe.mark_along).abs() * unit / took }
+}
+
 priv fn mark_hand(mut swipe: SwitchSwipe, time: f64, along: f64, across: f64) {
     swipe.mark_time = time
     swipe.mark_along = along
     swipe.mark_across = across
+}
+
+// A hand that lifts while it moves didn't pick the windows that flew by. If more than
+// one did, it means the one it last slowed down on, or the next one if it never slowed.
+priv fn settle_swipe(mut keys: SwitchKeys, time: f64) {
+    let unit = if keys.config.vertical { TRACKPAD_ASPECT } else { 1.0 }
+    let steps = keys.swipe.steps
+    let way: i64 = if steps < 0 { -1 } else { 1 }
+    let seen = std.num.max(0, keys.swipe.picked * way)
+    if steps * way <= seen + 1 || hand_speed(keys.swipe, keys.swipe.travel, unit, time) <= BROWSE_SPEED { return }
+    keys.swipe.steps = way * std.num.max(1, seen)
+    push_steps(mut keys)
+}
+
+priv fn push_steps(mut keys: SwitchKeys) {
+    let steps = keys.swipe.steps
+    // Digitizer y grows downward, and moving up is next unless reversed.
+    let flipped = keys.config.vertical && !keys.config.reverse_vertical
+    keys.commands.push(if keys.swipe.lower { .Lower(steps) } else { .Swipe(if flipped { -steps } else { steps }) })
 }
 
 // Contacts touch. Resting fingers can't swipe, but they haven't lifted either.
@@ -137,6 +170,7 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         cancel_swipe(mut keys)
         return
     }
+    if lifted && keys.swipe.open && keys.swipe.origin.len() == required && contacts.len() < required { settle_swipe(mut keys, time) }
     if required == 3 && keys.swipe.open {
         let holding = keys.swipe.origin.len() < 3
         if contacts.len() < 3 {
@@ -249,17 +283,19 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
         keys.swipe.browse_after = time + 0.25
         mark_hand(mut keys.swipe, time, travel, across)
     }
-    // Read speed and direction over 40 ms or more, because single frames jitter.
-    let took = time - keys.swipe.mark_time
+    let reading = time - keys.swipe.mark_time >= 0.04
+    let speed = hand_speed(keys.swipe, travel, unit, time)
     let moved = (travel - keys.swipe.mark_along) * unit
     // A flicking hand arcs, but never ran steeper than 30 degrees. Turns to the other
     // row were steeper than 70, so count what is steeper than 50. Ignore motion past
     // either row so that a reversal stays local.
     let fell = if keys.config.reverse_rows { keys.swipe.mark_across - across } else { across - keys.swipe.mark_across }
     let drop = if fell.abs() * TRACKPAD_ASPECT > 1.2 * moved.abs() { std.num.clamp(keys.swipe.drop + fell, -0.02, 0.14) } else { keys.swipe.drop }
-    if took >= 0.04 {
-        // The flick goes on until the hand slows, which took up to 0.6 s.
-        if time < keys.swipe.browse_after && moved.abs() > BROWSE_SPEED * took {
+    if reading {
+        keys.swipe.speed = speed
+        keys.swipe.peak = std.f64.max(keys.swipe.peak, speed)
+        // A fast flick goes on until the hand slows.
+        if time < keys.swipe.browse_after && speed > BROWSE_SPEED && keys.swipe.peak > FLICK_SPEED {
             keys.swipe.browse_after = std.f64.max(keys.swipe.browse_after, time + 0.12)
         }
         keys.swipe.drop = drop
@@ -267,23 +303,23 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     }
     // A fading flick can creep on for 10 mm. It ends where the hand comes to rest, so
     // creeping and a later nudge don't add up to a further window.
-    let rests = took >= 0.04 && moved.abs() < REST_SPEED * took && keys.swipe.steps.abs() == 1
+    let rests = reading && speed < REST_SPEED && keys.swipe.steps.abs() == 1
     let scaled = travel * scale
-    if (rests || time < keys.swipe.browse_after)
-        && (scaled * keys.swipe.flick <= 0.0 || scaled.abs() > keys.swipe.flick.abs()) { keys.swipe.flick = scaled }
-    // However long, a flick moves one window. The original window lies where it began
-    // and the next where it ended, so more than halfway back selects the original.
+    if (rests || time < keys.swipe.browse_after) && scaled.abs() > keys.swipe.flick.abs() { keys.swipe.flick = scaled }
+    // However long, a flick moves one window. The original window lies where it began, and
+    // its neighbors as far away as the flick went. The nearest wins, so more than halfway
+    // back selects the original, also for a hand that ends up a little past it.
     let flick = if scaled < 0.0 { -keys.swipe.flick } else { keys.swipe.flick }
-    let first = std.f64.max(0.03, flick / 2.0)
+    let first = std.f64.max(0.03, flick.abs() / 2.0)
     // A hand fades as far at any setting, so leaving the flick takes 6 mm or more.
-    let second = std.f64.max(if required == 3 { 0.09 } else { 0.15 }, flick + 0.05 * std.f64.max(1.0, sensitivity))
+    let second = std.f64.max(if required == 3 { 0.09 } else { 0.15 }, std.f64.max(first, flick) + 0.05 * std.f64.max(1.0, sensitivity))
     // Discard motion beyond the last column. A small reversal should
     // move back one card even after a sweep to the edge of the pad.
     if keys.swipe.grid_total > 0 {
         let span = (keys.swipe.grid_total + 1) / 2
         let home = (span - 1) / 2
         let limit = if travel < 0.0 { home } else if keys.swipe.grid_current { span - home - 1 } else { span - home }
-        let edge = if limit == 1 { std.f64.max(0.055, flick) } else { second + 0.05 * (limit.to_f64() - 2.0) + 0.02 }
+        let edge = if limit == 1 { std.f64.max(first + 0.025, flick) } else { second + 0.05 * (limit.to_f64() - 2.0) + 0.02 }
         let bounded = std.num.clamp(travel, -edge / scale, edge / scale)
         if bounded != travel {
             for c in mut keys.swipe.origin { c.x += travel - bounded }
@@ -294,15 +330,14 @@ priv fn swipe_sample(mut keys: SwitchKeys, contacts: Vec<Contact>, time: f64, li
     keys.swipe.travel = travel
     keys.swipe.reach = std.f64.max(keys.swipe.reach, travel.abs())
     let steps = swipe_steps(travel * scale, keys.swipe.steps, first, second)
+    if reading && speed <= BROWSE_SPEED { keys.swipe.picked = steps }
     let lower = required == 3 && !keys.config.vertical && keys.swipe.grid_total > 0
         && drop >= (if keys.swipe.lower { 0.045 } else { 0.105 })
     if keys.swipe.steps == steps && keys.swipe.lower == lower { return }
     keys.swipe.lower = lower
     keys.swipe.open = true
     keys.swipe.steps = steps
-    // Digitizer y grows downward, and moving up is next unless reversed.
-    let flipped = keys.config.vertical && !keys.config.reverse_vertical
-    keys.commands.push(if lower { .Lower(steps) } else { .Swipe(if flipped { -steps } else { steps }) })
+    push_steps(mut keys)
 }
 
 // A finger as the trackpad reports it. Mask bit 1 marks a change of touching, 7 a
